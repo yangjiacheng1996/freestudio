@@ -54,7 +54,7 @@
 - `ModelFallbackMiddleware`
 - `ModelCallLimitMiddleware`、`ToolCallLimitMiddleware`
 - `SummarizationMiddleware`、`ContextEditingMiddleware`
-- `HumanInTheLoopMiddleware`（与 freestudio 工具审批页面/审批模式对接）
+- `HumanInTheLoopMiddleware`（保持与 LangChain 兼容的简单审批契约与现有行为，不重写；复杂工具权限与提问由新增能力提供）
 - `PIIMiddleware`（按需启用）
 - `LLMToolSelectorMiddleware`（工具很多时按需启用）
 
@@ -97,8 +97,8 @@
 | 候选缺口 | 现状 | 建议方案 | 是否应上游补充 |
 |---|---|---|---|
 | 文件删除/移动/重命名/补丁应用 | `FilesystemMiddleware` 只有 `ls`、`read_file`、`write_file`、`edit_file`，没有 delete/move/apply_patch | 扩展 `FilesystemMiddleware` 增加 `delete_file`、`move_file`、`apply_patch`（或 `patch_file`）并保持 root 约束 | 建议上游补充（编码智能体高频、通用） |
-| 工具权限策略模型（只读/写入/高风险 + 严格/Smart/宽松 + 会话内记住选择） | `HumanInTheLoopMiddleware` 只提供单次中断审批与 approve/edit/reject，没有风险分级、审批模式、策略持久化与智能体自动判断审批 | 新增 `ToolPermissionPolicyMiddleware` 或扩展 HITL，接入 freechain 审批 interrupt | 建议作为通用中间件候选；若实现较重，freestudio 可先做上层策略但需人类确认是否回流上游 |
-| 通用选择题/自定义输入交互协议与 Question 能力 | `HumanInTheLoopMiddleware` 只处理 `tool_approval` 中断，`respond` 仅是拒绝消息，没有通用提问/表单能力 | 抽象统一的用户交互协议（`tool_approval` 与 `question` 复用同一选择题框/表单 schema，支持单选、多选、自由文本、自定义输入、多字段），HITL 中间件与新增 `Question`/`AskUserQuestion` 中间件或工具共同复用；HITL 现有 API 向后兼容 | 建议上游补充（OpenCode、Claude Code 等均有 question 类能力，行业通用） |
+| 工具权限策略模型（只读/写入/高风险 + 严格/Smart/宽松 + 会话内记住选择） | `HumanInTheLoopMiddleware` 只提供与 LangChain 兼容的简单单次中断审批与 approve/edit/reject，没有风险分级、审批模式、策略持久化与智能体自动判断审批 | **不修改 HITL**；新增 `ToolPermissionPolicyMiddleware`，复用新增的通用用户交互协议发起审批中断 | 建议上游补充（作为独立中间件，与 HITL 并存） |
+| 通用选择题/自定义输入交互协议与 Question 能力 | `HumanInTheLoopMiddleware` 只处理 `tool_approval` 中断，`respond` 仅是拒绝消息，没有通用提问/表单能力；且为保持 LangChain 迁移兼容不应重写 HITL | 新增**通用用户交互协议**（支持单选、多选、自由文本、自定义输入、多字段，版本化 schema）以及独立的 `AskUserQuestionMiddleware`；`ToolPermissionPolicyMiddleware` 与 `AskUserQuestionMiddleware` 共同复用该协议，HITL 保持冻结不动 | 建议上游补充（OpenCode、Claude Code 等均有 question 类能力，行业通用） |
 | 工具结果/状态事件的 UI 呈现协议 | freechain 负责 ToolMessage/事件流，但没有“工具 UI 渲染类型/schema 版本”契约 | 属于 freestudio 前后端协议层，不建议放进 freechain 中间件；由 freestudio runtime 统一转换 | 不需要上游补充 |
 | RAG / 笔记 / 联网搜索工具 | freechain 无对应内置工具或中间件 | 作为 freestudio 内置工具实现；若未来证明跨应用通用，再按条款 23 评估是否上提到 freechain（或作为可选集成包） | 首版不需要上游补充 |
 | Store 的完整 BM25 关键字检索 | `MemoryMiddleware.search_memories` 目前是子串过滤，Store 接口能力需检查 | 首版中期记忆的 BM25 关键字走 SQLite FTS5 RAG；Store 用 key/子串/命名空间检索已够用；若未来要求 Store 全文 BM25，再评估上游增强 | 暂不阻塞首版 |
@@ -107,4 +107,4 @@
 
 1. **直接复用 freechain 中间件**：全部 18 个现有中间件按需组合，其中工具注入类直接提供 Todo、文件读写、文件搜索、Shell、SubAgent、Skills、Store Memory、ToolSearch 等内置工具；适配器直接复用 `MCPToolAdapter`，`SkillsAdapter` 与 `SkillsMiddleware` 二选一。
 2. **freestudio 自研内置 Tool**：`kb_keyword_search`、`kb_semantic_search`、`notes_search`、`notes_read`、`web_search`、`web_fetch`（首版范围可按产品确认裁剪）。
-3. **需 freechain 上游补充的候选**：扩展 `FilesystemMiddleware`（delete/move/apply_patch）、工具权限策略中间件，以及通用用户交互/选择题框协议与 Question 能力（HITL 与 Question 复用同一交互协议且保持 HITL 向后兼容）；其余由 freestudio 应用层实现。
+3. **需 freechain 上游补充的候选**：扩展 `FilesystemMiddleware`（delete/move/apply_patch）、新增通用用户交互/选择题框协议、新增 `ToolPermissionPolicyMiddleware` 与 `AskUserQuestionMiddleware`（后两者共同复用通用交互协议）；现有 `HumanInTheLoopMiddleware` 保持冻结并维持 LangChain 兼容 API，不重写；其余由 freestudio 应用层实现。
