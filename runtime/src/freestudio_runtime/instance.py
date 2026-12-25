@@ -1,18 +1,23 @@
-"""Per-install instance identity and local authentication token."""
+"""Per-install instance identity and local authentication token.
+
+All freestudio instance information is stored in ~/.freestudio.toml.
+"""
 
 from __future__ import annotations
 
-import json
-import os
 import secrets
-import tempfile
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-INSTANCE_CONFIG_DIR = ".config/freestudio"
-INSTANCE_FILENAME = "instance.json"
+from .config import (
+    DEFAULT_STORAGE_DIRNAME,
+    StorageConfigError,
+    pointer_path,
+    read_config_file,
+    write_config_atomic,
+)
 
 
 class InstanceConfigError(RuntimeError):
@@ -25,7 +30,7 @@ class InstanceIdentity:
     token: str
     created_at: str
 
-    def to_json(self) -> dict[str, str]:
+    def to_fields(self) -> dict[str, str]:
         return {
             "instance_id": self.instance_id,
             "token": self.token,
@@ -33,43 +38,25 @@ class InstanceIdentity:
         }
 
 
-def instance_path(home: Path) -> Path:
-    return home / INSTANCE_CONFIG_DIR / INSTANCE_FILENAME
-
-
-def _write_private_json(path: Path, payload: dict[str, str]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix="instance-", suffix=".tmp")
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle, ensure_ascii=False, indent=2)
-        os.replace(tmp_path, path)
-        os.chmod(path, 0o600)
-    except BaseException:
-        try:
-            tmp_path.unlink()
-        except OSError:
-            pass
-        raise
-
-
 def load_or_create_instance(home: Path) -> InstanceIdentity:
-    path = instance_path(home)
-    if path.exists():
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            raise InstanceConfigError(f"无法读取实例配置 {path}: {exc}") from exc
-        instance_id = data.get("instance_id")
-        token = data.get("token")
-        created_at = data.get("created_at")
+    path = pointer_path(home)
+    try:
+        existing = read_config_file(home) if path.exists() else {}
+    except StorageConfigError as exc:
+        raise InstanceConfigError(str(exc)) from exc
+
+    has_instance_fields = any(key in existing for key in ("instance_id", "token", "created_at"))
+    if has_instance_fields:
+        instance_id = existing.get("instance_id")
+        token = existing.get("token")
+        created_at = existing.get("created_at")
         if (
             not isinstance(instance_id, str)
             or not instance_id
             or not isinstance(token, str)
             or not token
             or not isinstance(created_at, str)
+            or not created_at
         ):
             raise InstanceConfigError(f"实例配置缺少必要字段: {path}")
         try:
@@ -83,5 +70,11 @@ def load_or_create_instance(home: Path) -> InstanceIdentity:
         token=secrets.token_urlsafe(32),
         created_at=datetime.now(UTC).isoformat(),
     )
-    _write_private_json(path, identity.to_json())
+    values: dict[str, str] = {
+        key: str(value) for key, value in existing.items() if isinstance(value, str)
+    }
+    if "storage_dir" not in values:
+        values["storage_dir"] = str(home / DEFAULT_STORAGE_DIRNAME)
+    values.update(identity.to_fields())
+    write_config_atomic(home, values)
     return identity
