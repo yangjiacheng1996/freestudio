@@ -459,7 +459,7 @@ v0.1.0 必须端到端跑通以下三条核心场景才算验收通过：
 - freechain 现有 18 个中间件与 2 类适配器的完整调研清单见 `harness/reports/freechain_middleware_inventory.md`；已确认直接复用 freechain 中间件，不重复实现已有能力。
 - 直接复用 freechain 中间件提供的内置工具：`write_todos`、`ls`、`read_file`、`write_file`、`edit_file`、`glob_search`、`grep_search`、`run_command`、`run_background_command`、`wait_background_command`、`task`、`load_skill`、Store 记忆工具、`tool_search`；`MCPToolAdapter` 负责接入 MCP 工具。
 - freestudio 自研内置工具：`kb_keyword_search`、`kb_semantic_search`、`notes_search`、`notes_read`、`web_search`、`web_fetch`（首版可按范围裁剪）。
-- 需 freechain 上游补充的候选能力：扩展 `FilesystemMiddleware` 的删除/移动/补丁工具，以及工具权限策略中间件；独立开发提示词见 `harness/prompt/freechain_add_middleware.md`。
+- 需 freechain 上游补充的候选能力：扩展 `FilesystemMiddleware` 的删除/移动/补丁工具，新增通用用户交互协议、`ToolPermissionPolicyMiddleware` 与 `AskUserQuestionMiddleware`；现有 `HumanInTheLoopMiddleware` 保持与 LangChain 兼容的既有契约不重写；独立开发提示词见 `harness/prompt/freechain_add_middleware.md`。
 - 所有工具必须统一参数 schema、风险分级与工具结果事件契约。
 
 ### 条款 66：Shell 执行工具规范（问题 66）
