@@ -8,12 +8,28 @@
 
 ### 1.1 Base 与版本
 - 前缀：`/api/v1`
-- 请求头：`Authorization: Bearer <runtime-token>`（本地进程启动时生成/注入）
+- 所有 `/api/v1/*` 请求（除明确放行的最小 ping 端点）必须携带：
+  - `Authorization: Bearer <token>`（或浏览器同源 HttpOnly 会话 Cookie）；
+  - `X-Freestudio-Instance: <instanceId>`（实例 UUID，仅用于身份校验，不是密钥）。
+- 所有响应返回 `X-Freestudio-Instance` 响应头；客户端与期望 `instanceId` 不一致时必须断开，不得继续复用会话。
 - 所有事件/响应包含协议版本或由端点保证版本；新增字段向前兼容，客户端忽略未知字段。
 - 请求 ID：`X-Request-Id`，响应与错误回传，便于日志追踪。
 - 时间：ISO-8601 UTC 字符串；ID 使用稳定唯一 ID（UUID/ULID）。
 
-### 1.2 统一错误模型
+### 1.2 鉴权与实例校验规则
+
+- **默认只监听 `127.0.0.1`**，不向局域网/公网暴露。
+- **实例 UUID** 与 **高熵令牌/设备密钥** 分离：UUID 用于核对“是不是同一个实例”，令牌用于证明“有权访问”；令牌保存在系统 keychain 或权限受限文件中，不写日志/导出包，不放进 URL 查询参数。
+- 校验失败语义（对未认证调用方不暴露详细内部原因，详细原因只记服务端日志）：
+  - `401 auth.missing_token` / `auth.invalid_token`：缺失或无效令牌；
+  - `403 auth.instance_mismatch` / `auth.origin_rejected`：实例 UUID 不匹配或 Origin/Host 被拒；
+  - `429 auth.rate_limited`：认证失败过多触发限速。
+- **Origin/CSRF**：默认拒绝跨源请求，不启用宽松 CORS；校验 `Origin`/`Host`；浏览器使用 SameSite Cookie 或一次性配对换取的会话凭证；SSE 使用带认证头的 fetch 流，不把 token 放 URL。
+- **多节点隔离**：A 前端只能连接持有相同 `instanceId` 且接受其令牌的 runtime；连接 B 节点会因 UUID/令牌校验失败被拒；`/health` 认证后返回 `instanceId` 供前端二次确认。
+- **限流与防暴力尝试**：认证失败按 IP/实例维度指数退避，连续失败返回 `429`；限制请求体大小与并发连接；记录认证失败审计事件但不记录密钥。
+- **远程/移动端配对（后续）**：默认关闭；显式开启后使用短有效期一次性配对码/二维码换取会话令牌，要求加密传输与显式用户同意，不能绕过实例校验。
+
+### 1.3 统一错误模型
 ```json
 {
   "error": {
@@ -28,7 +44,7 @@
 错误分类建议：`config`、`auth`、`rate_limit`、`timeout`、`tool`、`context_limit`、`permission_denied`、`storage`、`network`、`validation`、`not_found`、`conflict`、`internal`。
 禁止在错误信息中返回密钥或完整凭据。
 
-### 1.3 分页
+### 1.4 分页
 - 列表接口支持 `limit` / `cursor`（或 `offset`）；返回 `{items, next_cursor}`。
 
 ## 2. REST 端点（v0.1）
@@ -36,7 +52,7 @@
 ### 2.1 系统与存储
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/health` | 返回 `{status:"ok", version, protocolVersion}` |
+| GET | `/health` | 鉴权后返回 `{status:"ok", version, protocolVersion, instanceId}`，前端用于确认连接实例 |
 | GET | `/storage` | 当前存储目录、schemaVersion、锁状态 |
 | POST | `/storage/migrate` | 触发/确认存储目录切换（需无运行任务） |
 | GET | `/events` | SSE 订阅（支持 `session_id`、`Last-Event-ID`/`seq` 重放） |
