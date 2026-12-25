@@ -499,7 +499,7 @@ v0.1.0 必须端到端跑通以下三条核心场景才算验收通过：
 
 - 首批内置四种模板：`code`（编程，能力与 OpenCode 接近）、`general`（非专一用途通用智能体）、`office`（办公智能体，处理 docx、xlsx、pptx 等办公软件）、`research`（科研、计算、论文相关工具与 Skill）。
 - 每套模板都包含四要素：模型配置、系统提示词、自定义工具、Agent Skills，并带有**版本号**随应用发布。
-- 四种模板都必须携带 `web_fetch` 工具，具备由 **chromedriver 驱动浏览器**的能力，并具备联网搜索能力。
+- 四种模板都必须携带 `web_fetch` 工具，具备基于 **内置 Chromium** 的浏览器自动化能力（如通过 Electron 内置 Chromium / BrowserBridge 实现，不强制依赖用户系统 Chrome），并具备联网搜索能力。
 
 ### 条款 71：内置模板的只读与升级规则（问题 71）
 
@@ -509,7 +509,7 @@ v0.1.0 必须端到端跑通以下三条核心场景才算验收通过：
 
 ### 条款 72：默认 code 模板的能力基线与项目规范（问题 72）
 
-- `code` 模板以核心编码闭环为基线：文件读写编辑、目录与 glob 搜索、全文 grep、Shell 前台/后台执行、Todo 规划、Sub Agent 任务委派、Skills、记忆、`web_search` / `web_fetch`、chromedriver 浏览器能力与联网搜索。
+- `code` 模板以核心编码闭环为基线：文件读写编辑、目录与 glob 搜索、全文 grep、Shell 前台/后台执行、Todo 规划、Sub Agent 任务委派、Skills、记忆、`web_search` / `web_fetch`、基于内置 Chromium 的浏览器自动化能力与联网搜索。
 - 启动时必须读取工作区及上层目录链中的 `AGENTS.md` 并合并注入系统上下文；完整能力清单与 OpenCode 2.6.7 对照见 `harness/reports/opencode_code_template_capabilities.md`。
 - 文件与 Shell 操作限定在工作区根目录内，写操作纳入工具权限审批策略。
 - 不追求对齐 OpenCode 的插件生态、Code Mode 与外围多模态生成等 P2 能力；详细优先级见调研报告。

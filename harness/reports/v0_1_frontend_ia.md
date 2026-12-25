@@ -125,17 +125,19 @@ v0.1 聚焦核心闭环，功能入口精简：
   - 托盘/开机自启/全局快捷键作为可配置增强默认关闭；
   - 自动更新后续按签名开启。
 - Electron 安全基线：`contextIsolation=true`、`sandbox=true`、`nodeIntegration=false`，preload 最小 IPC 白名单。
+- **内置 Chromium 浏览器**：Web UI 运行在 Electron 内置 Chromium 中；智能体操作浏览器时使用独立隔离的可见浏览器面板/窗口，人类可实时看到页面、点击、输入与截图；`web_fetch` / `web_search` 也围绕 Chromium 浏览上下文实现（详见 `v0_1_browser_design.md`）。
+- 浏览器面板默认与主界面隔离 session 分区；页面内容视为不可信数据，作为工具结果展示而非指令；上传/下载等敏感动作需要审批。
 - 移动端/VSCode 插件为后续子集端：移动端竖屏优先、瘦客户端扫码配对；VSCode 插件 WebView 复用共享组件，聚焦会话/文件选区/diff。
 
-## 9. 建议的前端工程方案（待评审）
+## 9. 前端工程方案（已确认）
 
-- **状态管理**：建议使用 Zustand 管理应用/会话状态（轻量、适配 React 19）；事件流由独立 SSE 客户端维护并写入 session store；
-- **样式**：CSS 变量 + CSS Modules/原生 CSS，先建立设计 token（颜色/间距/字体/暗色主题），暂不引入重 UI 框架；
+- **状态管理**：使用 Zustand 管理应用/会话状态（轻量、适配 React 19）；事件流由独立 SSE 客户端维护并写入 session store；
+- **样式**：CSS 变量 + CSS Modules/原生 CSS，建立设计 token（颜色/间距/字体/暗色主题），暂不引入重 UI 框架；
 - **路由**：v0.1 可用简单视图状态管理或 React Router，按后续模块数量决定；
 - **测试**：Vitest 单元测试（状态/渲染契约/未知事件兜底）+ Playwright 端到端（三条验收场景）。
 
-## 10. 关键待确认点
+## 10. 已确认默认项
 
-1. `compact` 是否作为 v0.1 默认时间轴档位；
-2. 前端状态管理与样式方案是否采用建议方案（Zustand + CSS 变量/CSS Modules）；
-3. 四模板要求的 chromedriver 浏览器能力是否在 v0.1 提供基础版本（对应条款 70）。
+1. `compact` 作为 v0.1 默认时间轴档位；
+2. 前端采用 Zustand + CSS 变量/CSS Modules；
+3. 浏览器能力基于 Electron 内置 Chromium 实现，v0.1 提供基础浏览器工具与可见浏览器面板（详见 `v0_1_browser_design.md`）。
