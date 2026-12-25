@@ -1,0 +1,7 @@
+appId: app.freestudio.desktop
+productName: freestudio
+directories:
+  output: release
+files:
+  - dist/**/*
+  - package.json
