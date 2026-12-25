@@ -1,9 +1,75 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { runtimeProtocolVersion } from "../src/index";
+import { RuntimeApiError, RuntimeClient, normalizeBaseUrl } from "../src/index";
 
-describe("core package", () => {
-  it("reports the shared protocol version", () => {
-    expect(runtimeProtocolVersion()).toBe(1);
+function jsonResponse(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json", ...headers },
+  });
+}
+
+describe("core RuntimeClient", () => {
+  it("normalizes base URLs", () => {
+    expect(normalizeBaseUrl("http://127.0.0.1:48731///")).toBe("http://127.0.0.1:48731");
+  });
+
+  it("sends instance header and token and verifies health", async () => {
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      const headers = init?.headers as Record<string, string>;
+      expect(url).toBe("http://127.0.0.1:48731/api/v1/health");
+      expect(headers.Authorization).toBe("Bearer token-1");
+      expect(headers["X-Freestudio-Instance"]).toBe("instance-1");
+      return jsonResponse(
+        { status: "ok", version: "0.1.0", protocolVersion: 1, instanceId: "instance-1" },
+        200,
+        { "x-freestudio-instance": "instance-1" },
+      );
+    });
+    const client = new RuntimeClient(
+      { baseUrl: "http://127.0.0.1:48731", instanceId: "instance-1", token: "token-1" },
+      fetchMock as unknown as typeof fetch,
+    );
+    const health = await client.health();
+    expect(health.instanceId).toBe("instance-1");
+  });
+
+  it("rejects a response from another instance", async () => {
+    const fetchMock = vi.fn(async () =>
+      jsonResponse(
+        { status: "ok", version: "0.1.0", protocolVersion: 1, instanceId: "instance-2" },
+        200,
+        { "x-freestudio-instance": "instance-2" },
+      ),
+    );
+    const client = new RuntimeClient(
+      { baseUrl: "http://127.0.0.1:48731", instanceId: "instance-1", token: "token-1" },
+      fetchMock as unknown as typeof fetch,
+    );
+    await expect(client.health()).rejects.toBeInstanceOf(RuntimeApiError);
+  });
+
+  it("maps runtime error payloads", async () => {
+    const fetchMock = vi.fn(async () =>
+      jsonResponse(
+        {
+          error: {
+            code: "auth.invalid_token",
+            message: "认证令牌无效",
+            hint: null,
+            retryable: false,
+          },
+        },
+        401,
+      ),
+    );
+    const client = new RuntimeClient(
+      { baseUrl: "http://127.0.0.1:48731", instanceId: "instance-1", token: "bad" },
+      fetchMock as unknown as typeof fetch,
+    );
+    await expect(client.listProviders()).rejects.toMatchObject({
+      code: "auth.invalid_token",
+      status: 401,
+    });
   });
 });
