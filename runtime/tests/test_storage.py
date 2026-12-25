@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import stat
 from pathlib import Path
 
@@ -69,7 +70,8 @@ def test_instance_info_lives_in_single_toml(tmp_path: Path) -> None:
     content = config_path.read_text(encoding="utf-8")
     assert identity.instance_id in content
     assert identity.token in content
-    assert stat.S_IMODE(config_path.stat().st_mode) == 0o600
+    if os.name != "nt":
+        assert stat.S_IMODE(config_path.stat().st_mode) == 0o600
     assert not (home / ".config" / "freestudio" / "instance.json").exists()
 
     switched = tmp_path / "switched-storage"
