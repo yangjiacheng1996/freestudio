@@ -221,3 +221,13 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Node / frontend / Electron
+node_modules/
+.turbo/
+*.tsbuildinfo
+apps/*/dist/
+apps/*/dist-electron/
+apps/*/release/
+packages/*/dist/
+

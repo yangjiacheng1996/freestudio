@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - "module/**"
+      - "release/**"
+      - "feat/**"
+      - "fix/**"
+  pull_request:
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Enable pnpm via corepack
+        run: corepack enable
+
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Lint JS/TS
+        run: pnpm lint
+
+      - name: Typecheck JS/TS
+        run: pnpm typecheck
+
+      - name: Test JS/TS
+        run: pnpm test
+
+      - name: Build JS/TS
+        run: pnpm build
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v6
+
+      - name: Sync Python runtime
+        working-directory: runtime
+        run: uv sync --frozen
+
+      - name: Lint Python
+        working-directory: runtime
+        run: uv run --frozen ruff check .
+
+      - name: Check Python format
+        working-directory: runtime
+        run: uv run --frozen ruff format --check .
+
+      - name: Test Python runtime
+        working-directory: runtime
+        run: uv run --frozen pytest
