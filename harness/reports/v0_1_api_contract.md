@@ -1,0 +1,179 @@
+# freestudio v0.1 API 与事件契约设计
+
+> 状态：待人类评审
+> 协议版本：`API_PROTOCOL_VERSION = 1`
+> 传输：HTTP REST（请求/管理）+ SSE（服务端事件流）；JSON UTF-8
+
+## 1. 通用约定
+
+### 1.1 Base 与版本
+- 前缀：`/api/v1`
+- 请求头：`Authorization: Bearer <runtime-token>`（本地进程启动时生成/注入）
+- 所有事件/响应包含协议版本或由端点保证版本；新增字段向前兼容，客户端忽略未知字段。
+- 请求 ID：`X-Request-Id`，响应与错误回传，便于日志追踪。
+- 时间：ISO-8601 UTC 字符串；ID 使用稳定唯一 ID（UUID/ULID）。
+
+### 1.2 统一错误模型
+```json
+{
+  "error": {
+    "code": "provider.auth_failed",
+    "message": "Provider 鉴权失败",
+    "hint": "请检查 API Key 与 Base URL",
+    "retryable": false,
+    "details_ref": "err_01..."
+  }
+}
+```
+错误分类建议：`config`、`auth`、`rate_limit`、`timeout`、`tool`、`context_limit`、`permission_denied`、`storage`、`network`、`validation`、`not_found`、`conflict`、`internal`。
+禁止在错误信息中返回密钥或完整凭据。
+
+### 1.3 分页
+- 列表接口支持 `limit` / `cursor`（或 `offset`）；返回 `{items, next_cursor}`。
+
+## 2. REST 端点（v0.1）
+
+### 2.1 系统与存储
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/health` | 返回 `{status:"ok", version, protocolVersion}` |
+| GET | `/storage` | 当前存储目录、schemaVersion、锁状态 |
+| POST | `/storage/migrate` | 触发/确认存储目录切换（需无运行任务） |
+| GET | `/events` | SSE 订阅（支持 `session_id`、`Last-Event-ID`/`seq` 重放） |
+
+### 2.2 Provider 与模型
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET/POST | `/providers` | 列出/创建 Provider |
+| PATCH/DELETE | `/providers/{id}` | 修改/删除（删除前提示关联模型/Agent） |
+| POST | `/providers/{id}/test` | 连接测试，返回延迟/可用性/错误 |
+| GET/POST | `/providers/{id}/models` | 模型列表/手动添加模型 |
+| PATCH/DELETE | `/models/{id}` | 修改/删除模型配置 |
+| GET | `/models/{id}/reasoning-efforts` | 尝试获取/返回可选思考强度列表及默认值 |
+
+响应中的密钥字段永不回传，仅返回 `has_credential: true` 等状态。
+
+### 2.3 模板与 Agent
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/templates` | 内置模板（code/general/office/research）及版本 |
+| POST | `/agents` | 基于模板创建 Agent，或使用自定义配置 |
+| GET | `/agents` | Agent 列表（含类型 main/sub、模板来源/版本） |
+| GET/PATCH/DELETE | `/agents/{id}` | Agent 详情/修改/删除 |
+| POST | `/agents/{id}/clone` | fork/复制为自定义 Agent |
+| GET/PUT | `/agents/{id}/tools` | 工具清单、开关（自定义/Skills）与权限策略配置 |
+| GET/PUT | `/agents/{id}/tool-permissions` | 独立工具权限页面数据：风险等级映射、审批模式（strict/smart/loose）、记住选择开关 |
+| GET/PUT | `/agents/{id}/skills` | 该 Agent 私有技能启用/禁用（不设全局技能） |
+| POST | `/agents/{id}/export` | 导出定义包/完整迁移包（选项：含历史、含默认工作区等） |
+| POST | `/agents/import` | 导入 Agent 压缩包 |
+
+### 2.4 工作区
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/agents/{id}/workspace` | 默认工作区/关联外部工作区 |
+| POST | `/agents/{id}/workspace/external` | 选择外部工作区（显式授权、提示并发风险） |
+| POST | `/agents/{id}/workspace/reset` | 重置/切回默认工作区规则（需确认） |
+| POST | `/workspaces/open` | 请求桌面端打开工作区目录（仅 Electron） |
+
+### 2.5 会话、消息与运行
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET/POST | `/agents/{id}/sessions` | 列表/创建会话（会话代表一个待办任务） |
+| GET/DELETE | `/sessions/{id}` | 会话详情/删除 |
+| GET | `/sessions/{id}/messages` | 历史消息（含引用与工具结果渲染数据） |
+| POST | `/sessions/{id}/prompt` | 发送用户消息（支持 `delivery: "steer" \| "queue"`） |
+| POST | `/sessions/{id}/interrupt` | 暂停/取消当前执行（保留 checkpoint） |
+| POST | `/sessions/{id}/revert/stage` | 暂存编辑重发回滚（stage） |
+| POST | `/sessions/{id}/revert/clear` | 取消暂存回滚（redo） |
+| POST | `/sessions/{id}/revert/commit` | 提交回滚并继续（commit；运行中拒绝） |
+| GET | `/sessions/{id}/interactions` | 待回答/历史交互列表 |
+| POST | `/interactions/{id}/reply` | 提交交互回答（审批/提问统一协议） |
+
+### 2.6 交互统一协议（复用 freechain 协议）
+`interaction.requested` 载荷示例：
+```json
+{
+  "version": 1,
+  "kind": "tool_approval",
+  "id": "perm-call_123",
+  "title": "Approve tool call: destroy",
+  "description": "strict mode requires approval for high tools",
+  "questions": [
+    {
+      "id": "decision",
+      "label": "Allow tool call destroy?",
+      "type": "single_select",
+      "options": [
+        {"value": "approve", "label": "Approve once"},
+        {"value": "approve_session", "label": "Always allow this tool in this session"},
+        {"value": "reject", "label": "Reject"},
+        {"value": "reject_session", "label": "Always reject this tool in this session"}
+      ],
+      "allow_custom": false,
+      "required": true
+    }
+  ],
+  "metadata": {"tool_name": "destroy", "risk": "high", "mode": "strict"}
+}
+```
+回答：
+```json
+{"version": 1, "id": "perm-call_123", "cancelled": false, "answers": {"decision": "approve"}}
+```
+- `kind="question"` 由 `AskUserQuestionMiddleware` 使用，支持多题、单选/多选/文本/布尔、自定义输入。
+- 前端只实现一个统一表单组件协议；非法回答由协议校验拒绝并提示。
+
+## 3. SSE 事件协议
+
+### 3.1 事件信封
+```json
+{
+  "id": "evt_...",
+  "seq": 42,
+  "sessionId": "ses_...",
+  "runId": "run_...",
+  "type": "message.text.delta",
+  "ts": "2026-12-26T00:00:00Z",
+  "payload": {},
+  "protocolVersion": 1
+}
+```
+- `seq` 按会话递增，持久化；SSE 重连带 `Last-Event-ID` 可重放。
+- 未知 event type：前端忽略/通用显示兜底，不得崩溃（条款 94）。
+
+### 3.2 v0.1 事件类型
+- 会话/生命周期：`session.created`、`session.updated`、`session.deleted`、`run.started`、`run.completed`、`run.failed`、`run.cancelled`、`run.interrupted`
+- 消息/流式：`message.user`、`message.assistant.started`、`message.text.delta`、`message.text.completed`、`message.reasoning.delta`、`message.reasoning.completed`、`message.completed`
+- 工具：`tool.call.started`、`tool.call.input.delta`、`tool.call.progress`、`tool.call.completed`、`tool.call.failed`
+- 交互：`interaction.requested`、`interaction.resolved`、`interaction.cancelled`
+- 回滚/状态：`revert.staged`、`revert.cleared`、`revert.committed`
+- 错误：`error`（按统一错误模型）
+- 其他：`usage.recorded` 仅记录上游返回的原始用量元数据（不提供费用估算/统计界面；可选择不展示）
+
+事件 payload 必须包含 UI 所需信息；工具结果包含渲染契约字段（见第 4 节）。
+
+### 3.3 时间轴五档
+事件在 UI 按类别归类：`shell`、`edit`、`thinking`、`subagents`、`notices`、`tools`（对齐条款 35），由前端根据用户选择的五档预设（`text-only`、`quiet`、`compact`、`detailed`、`everything`）决定隐藏/分组/独立展开。
+
+## 4. 工具结果渲染契约
+
+```json
+{
+  "render": {
+    "type": "diff | terminal | file | search | generic | ...",
+    "version": 1,
+    "payload": {}
+  },
+  "raw": {}
+}
+```
+- 每个内置工具声明结果 schema 与可选渲染类型；前端按注册表渲染；
+- 未知 `render.type` 或未知事件使用通用文本/JSON 折叠兜底，不崩溃；
+- render 契约版本化，新增字段可忽略，缺失字段使用默认值；
+- 工具结果必须可追溯 tool_call_id、名称、参数、状态、耗时（可选）。
+
+## 5. 兼容性与测试要求
+
+- 契约测试覆盖未知事件/未知工具渲染兜底、旧字段缺失默认、非法交互回答校验；
+- API 与事件类型变更需版本化并更新本文档；
+- 前后端同一协议版本常量来自 `packages/shared`。
