@@ -1,0 +1,131 @@
+"""Pydantic request/response schemas for the v0.1 HTTP API."""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+
+class ApiModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class HealthOut(ApiModel):
+    status: Literal["ok"] = "ok"
+    version: str
+    protocolVersion: int
+    instanceId: str
+
+
+class StorageOut(ApiModel):
+    storageDir: str
+    pointerFile: str
+    schemaVersion: int
+
+
+class ProviderCreate(ApiModel):
+    name: str = Field(min_length=1, max_length=128)
+    base_url: str = Field(min_length=1, max_length=2048)
+    api_key: str | None = None
+    headers: dict[str, str] = Field(default_factory=dict)
+    extra_params: dict[str, Any] = Field(default_factory=dict)
+    is_local: bool = False
+    enabled: bool = True
+    protocol: Literal["openai_compatible"] = "openai_compatible"
+
+    @field_validator("base_url")
+    @classmethod
+    def validate_base_url(cls, value: str) -> str:
+        if not value.startswith(("http://", "https://")):
+            raise ValueError("base_url must start with http:// or https://")
+        return value.rstrip("/")
+
+
+class ProviderUpdate(ApiModel):
+    name: str | None = Field(default=None, min_length=1, max_length=128)
+    base_url: str | None = Field(default=None, min_length=1, max_length=2048)
+    api_key: str | None = None
+    headers: dict[str, str] | None = None
+    extra_params: dict[str, Any] | None = None
+    is_local: bool | None = None
+    enabled: bool | None = None
+
+    @field_validator("base_url")
+    @classmethod
+    def validate_base_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not value.startswith(("http://", "https://")):
+            raise ValueError("base_url must start with http:// or https://")
+        return value.rstrip("/")
+
+
+class ProviderOut(ApiModel):
+    id: str
+    name: str
+    protocol: str
+    base_url: str
+    headers: dict[str, str]
+    extra_params: dict[str, Any]
+    is_local: bool
+    enabled: bool
+    has_credential: bool
+    last_test_status: str | None = None
+    last_test_at: str | None = None
+    created_at: str
+    updated_at: str
+
+
+class ProviderTestOut(ApiModel):
+    ok: bool
+    status_code: int | None = None
+    latency_ms: int
+    message: str
+
+
+class ModelCreate(ApiModel):
+    provider_id: str = Field(min_length=1)
+    model_id: str = Field(min_length=1, max_length=256)
+    display_name: str = Field(min_length=1, max_length=256)
+    context_length: int = Field(gt=0)
+    max_output: int | None = Field(default=None, gt=0)
+    capabilities: dict[str, Any] = Field(default_factory=dict)
+    reasoning_efforts: list[str] = Field(default_factory=list)
+    default_reasoning_effort: str | None = None
+    settings: dict[str, Any] = Field(default_factory=dict)
+    enabled: bool = True
+
+
+class ModelUpdate(ApiModel):
+    display_name: str | None = Field(default=None, min_length=1, max_length=256)
+    context_length: int | None = Field(default=None, gt=0)
+    max_output: int | None = Field(default=None, gt=0)
+    capabilities: dict[str, Any] | None = None
+    reasoning_efforts: list[str] | None = None
+    default_reasoning_effort: str | None = None
+    settings: dict[str, Any] | None = None
+    enabled: bool | None = None
+
+
+class ModelOut(ApiModel):
+    id: str
+    provider_id: str
+    model_id: str
+    display_name: str
+    context_length: int
+    max_output: int | None
+    capabilities: dict[str, Any]
+    reasoning_efforts: list[str]
+    default_reasoning_effort: str | None
+    settings: dict[str, Any]
+    enabled: bool
+    created_at: str
+    updated_at: str
+
+
+class ReasoningEffortsOut(ApiModel):
+    model_id: str
+    reasoning_efforts: list[str]
+    default_reasoning_effort: str | None
+    preferred_effort: str = "medium"
