@@ -103,7 +103,7 @@ v0.1.0 目标是跑通三条验收场景：
   - `HumanInTheLoopMiddleware` 保持冻结，不修改，不与策略中间件在同一工具上重叠（继承 `create_agent` fail-fast 冲突检测）。
 - `code` 模板装配：
   - 工作区限定 `root_path`；读取工作区及上层目录链 `AGENTS.md` 合并注入上下文；
-  - 默认启用 `web_search` / `web_fetch`、chromedriver 浏览器能力（按模板四要素）；
+  - 默认启用 `web_search` / `web_fetch` 与基于内置 Chromium 的浏览器自动化能力（按模板四要素；见 `v0_1_browser_design.md`）；
   - 工具权限默认策略与审批模式在 Agent 配置中声明。
 
 ### 3.3 Event Log 与流式传输
@@ -179,10 +179,10 @@ v0.1.0 目标是跑通三条验收场景：
 
 建议在实现阶段引入并需人类批准的依赖：
 - Python runtime：FastAPI + uvicorn（HTTP/SSE 服务）；SQLite 使用标准库 `sqlite3`（后续记忆阶段加 sqlite-vec）；freechain==0.1.3；
-- 前端：React/TypeScript/Vite 已有；状态管理建议 Zustand，样式建议 CSS 变量 + 原生 CSS/CSS Modules（或待评审选择组件库）；
-- 浏览器自动化：chromedriver/Python 或 Node 驱动封装（按模板要求实现）。
+- 前端：React/TypeScript/Vite 已有；状态管理采用 Zustand，样式采用 CSS 变量 + 原生 CSS/CSS Modules；
+- 浏览器自动化：基于 Electron 内置 Chromium 与 BrowserBridge 抽象，不额外打包第二份 Chromium；详见 `v0_1_browser_design.md`。
 
-需人类确认的设计点：
-1. 本地 runtime 默认端口策略（固定首选端口 + 冲突回退 vs 每次随机）；
-2. 前端状态管理/样式方案；
-3. `code` 模板是否在 v0.1 就内置 chromedriver 浏览器工具（条款 70 要求四模板具备，需确认 v0.1 实现范围）。
+已确认的设计决策：
+1. 本地 runtime 默认监听 `127.0.0.1` + 固定首选端口，冲突时回退系统分配端口并通过状态文件发现；启用实例 UUID + Bearer token 鉴权；
+2. 前端使用 Zustand + CSS 变量/CSS Modules；
+3. `code` 模板在 v0.1 提供基于内置 Chromium 的基础浏览器工具（开放页面/读取页面/点击/输入/截图等），其余高级能力后置。
