@@ -301,12 +301,18 @@ v0.1.0 必须端到端跑通以下三条核心场景才算验收通过：
 - 顶层目录约定包括：`agents/`（Agent 生产者目录，含各自默认工作区）、`memory/`、`notes/`、`logs/`、`cache/`、`config/`、`data/`（SQLite 数据库如 `freestudio.db`）等。
 - 会话、消息等结构化数据统一存放于 SQLite；SQLite 采用存储目录根下**单一主库** `data/freestudio.db`（开启 WAL 模式，按 `agent_id` 逻辑隔离），Agent 目录内不放运行时数据库。
 - 所有路径由 runtime 统一定义和管理。
+- 独立导出 Agent 时，运行时单一主库原则不变；导出包内可包含 `data/agent.sqlite3` 作为**导出期便携交换介质**（从主库按 `agent_id` 提取的一致性数据子集），不是运行时第二套数据库；导入完成后临时文件必须清理。
 
 ### 条款 43：Agent 存储范围与导入导出（问题 43）
 
 - runtime 只加载存储目录 `agents/` 下的 Agent，禁止将外部路径直接注册为 Agent。
 - 支持**单个 Agent 压缩包导入/导出**作为合法迁移方式：导入时统一解压到 `agents/`，执行 schema 校验与安全检查（防路径穿越、不得自动执行未晋升的工具代码）。
 - 导出内容不得包含 API Key 等敏感凭据。
+- 导出包结构与模式：
+  - `manifest.json`：格式版本、`schemaVersion`、Agent ID、导出选项与校验和；
+  - 默认**定义包**：`agent/`（模型配置、系统提示词、自定义工具、Skills）与可选 `default_workspace/`，不含运行时 SQLite 数据；
+  - 可选**完整迁移包**：在用户显式勾选后附带 `data/agent.sqlite3`，从主库以只读事务/一致性快照按 `agent_id` 导出该 Agent 的会话、消息、Run/Event、checkpoint、Store 命名空间数据、Agent 私有知识库等被选中的表；不包含全局笔记与全局知识库；FTS5 与 sqlite-vec 索引不必原样导出，导入后按需从源数据重建。
+- 导入规则：校验 `manifest.json` 与 `schemaVersion`（高于当前支持版本必须拒绝并提示升级）；安全解压定义到 `agents/<id>/`（按 casefold 检查重名冲突）；若含 `data/agent.sqlite3`，在单一事务中校验并合并进主库 `data/freestudio.db`，ID 冲突时重新分配并保留映射，禁止覆盖其他 Agent 数据；按需重建 FTS/向量索引；导入完成后清理临时 `agent.sqlite3`。
 
 ### 条款 44：默认工作区（问题 44）
 
