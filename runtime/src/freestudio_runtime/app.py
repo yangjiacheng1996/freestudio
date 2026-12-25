@@ -1,0 +1,361 @@
+"""FastAPI application for the freestudio local runtime."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Annotated
+
+from fastapi import Depends, FastAPI, Request, Response, status
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, StreamingResponse
+
+from . import LOCKED_FREECHAIN_VERSION, __version__
+from .config import StoragePaths, ensure_storage, pointer_path
+from .credentials import CredentialCipher
+from .db import Database
+from .errors import ApiError
+from .instance import InstanceIdentity, load_or_create_instance
+from .providers import ProviderService
+from .schemas import (
+    HealthOut,
+    ModelCreate,
+    ModelOut,
+    ModelUpdate,
+    ProviderCreate,
+    ProviderOut,
+    ProviderTestOut,
+    ProviderUpdate,
+    ReasoningEffortsOut,
+    StorageOut,
+)
+from .security import (
+    INSTANCE_HEADER,
+    AuthGuard,
+    extract_cookie_token,
+    is_allowed_origin,
+    origin_rejected_error,
+)
+
+PROTOCOL_VERSION = 1
+
+
+class EventBus:
+    def __init__(self) -> None:
+        self._subscribers: set[asyncio.Queue[dict[str, object]]] = set()
+
+    async def subscribe(self) -> asyncio.Queue[dict[str, object]]:
+        queue: asyncio.Queue[dict[str, object]] = asyncio.Queue(maxsize=256)
+        self._subscribers.add(queue)
+        return queue
+
+    def unsubscribe(self, queue: asyncio.Queue[dict[str, object]]) -> None:
+        self._subscribers.discard(queue)
+
+    async def publish(self, event: dict[str, object]) -> None:
+        for queue in list(self._subscribers):
+            try:
+                queue.put_nowait(event)
+            except asyncio.QueueFull:
+                pass
+
+
+def _require_auth(request: Request) -> None:
+    guard: AuthGuard = request.app.state.auth_guard
+    client_key = request.client.host if request.client else "unknown"
+    guard.verify(
+        client_key=client_key,
+        instance_header=request.headers.get(INSTANCE_HEADER),
+        authorization=request.headers.get("authorization"),
+        cookie_token=extract_cookie_token(request.headers.get("cookie")),
+    )
+
+
+def _provider_service(request: Request) -> ProviderService:
+    service: ProviderService = request.app.state.providers
+    return service
+
+
+ProviderServiceDep = Annotated[ProviderService, Depends(_provider_service)]
+
+
+def create_app(home: Path | None = None, storage_root: Path | None = None) -> FastAPI:
+    home_dir = (home or Path.home()).expanduser()
+    paths: StoragePaths = ensure_storage(home_dir, override_root=storage_root)
+    identity: InstanceIdentity = load_or_create_instance(home_dir)
+    db = Database(paths.db_path)
+    db.migrate()
+    cipher = CredentialCipher(identity.token)
+    providers = ProviderService(db, cipher)
+    auth_guard = AuthGuard(instance_id=identity.instance_id, token=identity.token)
+    event_bus = EventBus()
+    pointer = pointer_path(home_dir)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        yield
+        db.close()
+
+    app = FastAPI(title="freestudio runtime", version=__version__, lifespan=lifespan)
+    app.state.db = db
+    app.state.identity = identity
+    app.state.storage_paths = paths
+    app.state.providers = providers
+    app.state.auth_guard = auth_guard
+    app.state.event_bus = event_bus
+
+    @app.exception_handler(ApiError)
+    async def handle_api_error(_request: Request, exc: ApiError) -> JSONResponse:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content=exc.to_payload(),
+            headers={INSTANCE_HEADER: identity.instance_id},
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def handle_validation_error(
+        _request: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        error = ApiError(
+            code="validation",
+            message="请求参数校验失败",
+            status_code=422,
+            hint="请检查请求字段格式",
+        )
+        payload = error.to_payload()
+        payload["error"]["details"] = [
+            {
+                "type": str(item.get("type", "")),
+                "loc": [str(part) for part in item.get("loc", ())],
+                "msg": str(item.get("msg", "")),
+            }
+            for item in exc.errors()
+        ]
+        return JSONResponse(
+            status_code=error.status_code,
+            content=payload,
+            headers={INSTANCE_HEADER: identity.instance_id},
+        )
+
+    @app.middleware("http")
+    async def auth_headers_and_origin(request: Request, call_next):  # type: ignore[no-untyped-def]
+        if request.url.path.startswith("/api/"):
+            origin = request.headers.get("origin")
+            if not is_allowed_origin(origin):
+                error = origin_rejected_error()
+                return JSONResponse(
+                    status_code=error.status_code,
+                    content=error.to_payload(),
+                    headers={INSTANCE_HEADER: identity.instance_id},
+                )
+        response: Response = await call_next(request)
+        response.headers[INSTANCE_HEADER] = identity.instance_id
+        return response
+
+    @app.get("/api/v1/ping")
+    def ping() -> dict[str, str]:
+        return {"status": "ok"}
+
+    @app.get("/api/v1/health", response_model=HealthOut, dependencies=[Depends(_require_auth)])
+    def health() -> HealthOut:
+        return HealthOut(
+            version=f"{__version__} (freechain {LOCKED_FREECHAIN_VERSION})",
+            protocolVersion=PROTOCOL_VERSION,
+            instanceId=identity.instance_id,
+        )
+
+    @app.get("/api/v1/storage", response_model=StorageOut, dependencies=[Depends(_require_auth)])
+    def storage() -> StorageOut:
+        return StorageOut(
+            storageDir=str(paths.root),
+            pointerFile=str(pointer),
+            schemaVersion=db.schema_version(),
+        )
+
+    @app.get(
+        "/api/v1/providers",
+        response_model=list[ProviderOut],
+        dependencies=[Depends(_require_auth)],
+    )
+    def list_providers(provider_service: ProviderServiceDep) -> list[ProviderOut]:
+        return provider_service.list_providers()
+
+    @app.post(
+        "/api/v1/providers",
+        response_model=ProviderOut,
+        status_code=status.HTTP_201_CREATED,
+        dependencies=[Depends(_require_auth)],
+    )
+    def create_provider(
+        payload: ProviderCreate,
+        provider_service: ProviderServiceDep,
+    ) -> ProviderOut:
+        return provider_service.create_provider(payload)
+
+    @app.get(
+        "/api/v1/providers/{provider_id}",
+        response_model=ProviderOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def get_provider(
+        provider_id: str,
+        provider_service: ProviderServiceDep,
+    ) -> ProviderOut:
+        return provider_service.get_provider(provider_id)
+
+    @app.patch(
+        "/api/v1/providers/{provider_id}",
+        response_model=ProviderOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def update_provider(
+        provider_id: str,
+        payload: ProviderUpdate,
+        provider_service: ProviderServiceDep,
+    ) -> ProviderOut:
+        return provider_service.update_provider(provider_id, payload)
+
+    @app.delete(
+        "/api/v1/providers/{provider_id}",
+        status_code=status.HTTP_204_NO_CONTENT,
+        dependencies=[Depends(_require_auth)],
+    )
+    def delete_provider(
+        provider_id: str,
+        provider_service: ProviderServiceDep,
+    ) -> Response:
+        provider_service.delete_provider(provider_id)
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    @app.post(
+        "/api/v1/providers/{provider_id}/test",
+        response_model=ProviderTestOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def test_provider(
+        provider_id: str,
+        provider_service: ProviderServiceDep,
+    ) -> ProviderTestOut:
+        return provider_service.test_provider(provider_id)
+
+    @app.get(
+        "/api/v1/providers/{provider_id}/models",
+        response_model=list[ModelOut],
+        dependencies=[Depends(_require_auth)],
+    )
+    def list_provider_models(
+        provider_id: str,
+        provider_service: ProviderServiceDep,
+    ) -> list[ModelOut]:
+        provider_service.get_provider_row(provider_id)
+        return provider_service.list_models(provider_id)
+
+    @app.post(
+        "/api/v1/providers/{provider_id}/models",
+        response_model=ModelOut,
+        status_code=status.HTTP_201_CREATED,
+        dependencies=[Depends(_require_auth)],
+    )
+    def create_model(
+        provider_id: str,
+        payload: ModelCreate,
+        provider_service: ProviderServiceDep,
+    ) -> ModelOut:
+        if payload.provider_id != provider_id:
+            raise ApiError(
+                code="validation",
+                message="请求体 provider_id 与路径不一致",
+                status_code=422,
+            )
+        return provider_service.create_model(payload)
+
+    @app.get(
+        "/api/v1/models",
+        response_model=list[ModelOut],
+        dependencies=[Depends(_require_auth)],
+    )
+    def list_models(
+        provider_service: ProviderServiceDep,
+        provider_id: str | None = None,
+    ) -> list[ModelOut]:
+        return provider_service.list_models(provider_id)
+
+    @app.get(
+        "/api/v1/models/{model_pk}",
+        response_model=ModelOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def get_model(
+        model_pk: str,
+        provider_service: ProviderServiceDep,
+    ) -> ModelOut:
+        return provider_service.get_model(model_pk)
+
+    @app.patch(
+        "/api/v1/models/{model_pk}",
+        response_model=ModelOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def update_model(
+        model_pk: str,
+        payload: ModelUpdate,
+        provider_service: ProviderServiceDep,
+    ) -> ModelOut:
+        return provider_service.update_model(model_pk, payload)
+
+    @app.delete(
+        "/api/v1/models/{model_pk}",
+        status_code=status.HTTP_204_NO_CONTENT,
+        dependencies=[Depends(_require_auth)],
+    )
+    def delete_model(
+        model_pk: str,
+        provider_service: ProviderServiceDep,
+    ) -> Response:
+        provider_service.delete_model(model_pk)
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    @app.get(
+        "/api/v1/models/{model_pk}/reasoning-efforts",
+        response_model=ReasoningEffortsOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def reasoning_efforts(
+        model_pk: str,
+        provider_service: ProviderServiceDep,
+    ) -> ReasoningEffortsOut:
+        return provider_service.reasoning_efforts(model_pk)
+
+    @app.get("/api/v1/events", dependencies=[Depends(_require_auth)])
+    async def events(request: Request) -> StreamingResponse:
+        bus: EventBus = request.app.state.event_bus
+
+        async def stream() -> AsyncIterator[str]:
+            queue = await bus.subscribe()
+            try:
+                while True:
+                    if await request.is_disconnected():
+                        break
+                    try:
+                        event = await asyncio.wait_for(queue.get(), timeout=15)
+                        payload = json.dumps(event, ensure_ascii=False)
+                        yield (
+                            f"id: {event.get('id', '')}\n"
+                            f"event: {event.get('type', 'message')}\n"
+                            f"data: {payload}\n\n"
+                        )
+                    except TimeoutError:
+                        yield ": ping\n\n"
+            finally:
+                bus.unsubscribe(queue)
+
+        return StreamingResponse(
+            stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "Connection": "keep-alive"},
+        )
+
+    return app
