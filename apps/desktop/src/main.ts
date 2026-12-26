@@ -1,5 +1,190 @@
-import { app, BrowserWindow, shell } from "electron";
+import { spawn, type ChildProcess } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+
+import { app, BrowserWindow, ipcMain, shell } from "electron";
+
+const RUNTIME_HOST = "127.0.0.1";
+const RUNTIME_PORT = 48731;
+const RUNTIME_BASE_URL = `http://${RUNTIME_HOST}:${RUNTIME_PORT}`;
+const CONFIG_PATH = path.join(os.homedir(), ".freestudio.toml");
+
+interface RuntimeConnection {
+  baseUrl: string;
+  instanceId: string;
+  token: string;
+}
+
+let runtimeProcess: ChildProcess | null = null;
+let connectionPromise: Promise<RuntimeConnection> | null = null;
+
+function projectRoot(): string {
+  return path.resolve(__dirname, "../../..");
+}
+
+function parseFlatToml(text: string): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const line of text.split(/\r?\n/)) {
+    const match = /^\s*([A-Za-z0-9_]+)\s*=\s*"((?:\\.|[^"])*)"\s*$/.exec(line);
+    if (!match) {
+      continue;
+    }
+    const key = match[1];
+    const raw = match[2];
+    if (key === undefined || raw === undefined) {
+      continue;
+    }
+    try {
+      const parsed = JSON.parse(`"${raw}"`) as string;
+      result[key] = parsed;
+    } catch {
+      result[key] = raw.replace(/\\"/g, '"').replace(/\\\\/g, "\\");
+    }
+  }
+  return result;
+}
+
+function readInstanceConfig(): { instanceId: string; token: string } | null {
+  if (!fs.existsSync(CONFIG_PATH)) {
+    return null;
+  }
+  const parsed = parseFlatToml(fs.readFileSync(CONFIG_PATH, "utf8"));
+  const instanceId = parsed["instance_id"];
+  const token = parsed["token"];
+  if (!instanceId || !token) {
+    return null;
+  }
+  return { instanceId, token };
+}
+
+function findPython(): string {
+  const root = projectRoot();
+  const venvPython =
+    process.platform === "win32"
+      ? path.join(root, "runtime", ".venv", "Scripts", "python.exe")
+      : path.join(root, "runtime", ".venv", "bin", "python");
+  if (fs.existsSync(venvPython)) {
+    return venvPython;
+  }
+  return process.platform === "win32" ? "python" : "python3";
+}
+
+async function healthCheck(connection: RuntimeConnection): Promise<void> {
+  const response = await fetch(`${connection.baseUrl}/api/v1/health`, {
+    headers: {
+      Authorization: `Bearer ${connection.token}`,
+      "X-Freestudio-Instance": connection.instanceId,
+    },
+  });
+  if (!response.ok) {
+    throw new Error(`Runtime health check failed (HTTP ${response.status})`);
+  }
+  const body = (await response.json()) as { instanceId?: string };
+  if (body.instanceId !== connection.instanceId) {
+    throw new Error("Runtime instance UUID mismatch");
+  }
+}
+
+async function tryExistingConnection(): Promise<RuntimeConnection | null> {
+  const config = readInstanceConfig();
+  if (!config) {
+    return null;
+  }
+  const connection: RuntimeConnection = {
+    baseUrl: RUNTIME_BASE_URL,
+    instanceId: config.instanceId,
+    token: config.token,
+  };
+  try {
+    await healthCheck(connection);
+    return connection;
+  } catch {
+    return null;
+  }
+}
+
+function startRuntimeProcess(): void {
+  if (runtimeProcess && runtimeProcess.exitCode === null) {
+    return;
+  }
+  const python = findPython();
+  const root = projectRoot();
+  const child = spawn(
+    python,
+    [
+      "-m",
+      "freestudio_runtime",
+      "serve",
+      "--host",
+      RUNTIME_HOST,
+      "--port",
+      String(RUNTIME_PORT),
+    ],
+    {
+      cwd: root,
+      env: { ...process.env, PYTHONUNBUFFERED: "1" },
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
+  child.stdout?.on("data", (chunk: Buffer) => {
+    process.stdout.write(`[runtime] ${chunk.toString()}`);
+  });
+  child.stderr?.on("data", (chunk: Buffer) => {
+    process.stderr.write(`[runtime] ${chunk.toString()}`);
+  });
+  child.on("exit", () => {
+    if (runtimeProcess === child) {
+      runtimeProcess = null;
+    }
+  });
+  runtimeProcess = child;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function ensureRuntimeConnection(): Promise<RuntimeConnection> {
+  if (connectionPromise) {
+    return connectionPromise;
+  }
+  connectionPromise = (async () => {
+    const existing = await tryExistingConnection();
+    if (existing) {
+      return existing;
+    }
+    startRuntimeProcess();
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      await sleep(500);
+      if (runtimeProcess && runtimeProcess.exitCode !== null) {
+        throw new Error("Runtime process exited before becoming ready");
+      }
+      const config = readInstanceConfig();
+      if (!config) {
+        continue;
+      }
+      const connection: RuntimeConnection = {
+        baseUrl: RUNTIME_BASE_URL,
+        instanceId: config.instanceId,
+        token: config.token,
+      };
+      try {
+        await healthCheck(connection);
+        return connection;
+      } catch {
+        // keep waiting
+      }
+    }
+    throw new Error("Timed out waiting for freestudio runtime to start");
+  })();
+  try {
+    return await connectionPromise;
+  } catch (error) {
+    connectionPromise = null;
+    throw error;
+  }
+}
 
 function createWindow(): void {
   const window = new BrowserWindow({
@@ -23,6 +208,7 @@ function createWindow(): void {
 }
 
 void app.whenReady().then(() => {
+  ipcMain.handle("freestudio:get-connection", () => ensureRuntimeConnection());
   createWindow();
 
   app.on("activate", () => {
@@ -30,6 +216,12 @@ void app.whenReady().then(() => {
       createWindow();
     }
   });
+});
+
+app.on("before-quit", () => {
+  if (runtimeProcess && runtimeProcess.exitCode === null) {
+    runtimeProcess.kill();
+  }
 });
 
 app.on("window-all-closed", () => {
