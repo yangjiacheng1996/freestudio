@@ -178,11 +178,32 @@ class PromptIn(ApiModel):
     delivery: Literal["queue", "steer"] = "queue"
 
 
+class InteractionOut(ApiModel):
+    id: str
+    session_id: str
+    run_id: str | None
+    tool_call_id: str | None
+    kind: str
+    status: str
+    request: dict[str, Any]
+    response: dict[str, Any] | None = None
+    created_at: str
+    resolved_at: str | None = None
+
+
+class InteractionReplyIn(ApiModel):
+    version: int = 1
+    id: str
+    cancelled: bool = False
+    answers: dict[str, Any] = Field(default_factory=dict)
+
+
 class PromptOut(ApiModel):
     run_id: str
-    assistant_message_id: str
-    content: str
-    status: Literal["completed"] = "completed"
+    assistant_message_id: str | None = None
+    content: str = ""
+    status: Literal["completed", "interrupted"]
+    interaction: InteractionOut | None = None
 
 
 class MessageOut(ApiModel):
