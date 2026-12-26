@@ -11,6 +11,7 @@ import {
   type RuntimeConnection,
   type SessionApiModel,
   type TemplateApiModel,
+  type ToolCallApiModel,
 } from "@freestudio/core";
 
 function formatError(error: unknown): string {
@@ -37,6 +38,7 @@ interface AppState {
   activeAgentId: string | null;
   activeSessionId: string | null;
   messages: MessageApiModel[];
+  toolCalls: ToolCallApiModel[];
   interactions: InteractionApiModel[];
   sending: boolean;
   connecting: boolean;
@@ -79,6 +81,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   activeAgentId: null,
   activeSessionId: null,
   messages: [],
+  toolCalls: [],
   interactions: [],
   sending: false,
   connecting: false,
@@ -178,6 +181,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         activeSessionId: null,
         sessions: [],
         messages: [],
+        toolCalls: [],
         interactions: [],
         streamAbort: null,
       });
@@ -188,6 +192,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       activeSessionId: null,
       sessions: [],
       messages: [],
+      toolCalls: [],
       interactions: [],
       streamAbort: null,
     });
@@ -240,6 +245,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           activeSessionId: null,
           sessions: [],
           messages: [],
+          toolCalls: [],
           interactions: [],
           streamAbort: null,
         });
@@ -305,6 +311,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         set({
           activeSessionId: null,
           messages: [],
+          toolCalls: [],
           interactions: [],
           streamAbort: null,
         });
@@ -331,6 +338,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({
       activeSessionId: sessionId,
       messages: [],
+      toolCalls: [],
       interactions: [],
       streamAbort: controller,
     });
@@ -365,6 +373,11 @@ export const useAppStore = create<AppState>((set, get) => ({
             event.type === "message.completed" ||
             event.type === "interaction.requested" ||
             event.type === "interaction.resolved" ||
+            event.type === "tool_call.started" ||
+            event.type === "tool_call.updated" ||
+            event.type === "tool_call.awaiting_approval" ||
+            event.type === "tool_call.completed" ||
+            event.type === "tool_call.failed" ||
             event.type === "run.completed" ||
             event.type === "run.failed"
           ) {
@@ -389,15 +402,16 @@ export const useAppStore = create<AppState>((set, get) => ({
       return;
     }
     try {
-      const [messages, interactions, sessions] = await Promise.all([
+      const [messages, toolCalls, interactions, sessions] = await Promise.all([
         client.listMessages(activeSessionId),
+        client.listToolCalls(activeSessionId),
         client.listInteractions(activeSessionId, "pending"),
         activeAgentId ? client.listSessions(activeAgentId) : Promise.resolve(get().sessions),
       ]);
       if (get().activeSessionId !== activeSessionId) {
         return;
       }
-      set({ messages, interactions, sessions, error: null });
+      set({ messages, toolCalls, interactions, sessions, error: null });
     } catch (error) {
       set({ error: formatError(error) });
     }

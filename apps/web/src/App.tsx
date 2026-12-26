@@ -1,3 +1,4 @@
+import type { ToolCallApiModel } from "@freestudio/core";
 import {
   useEffect,
   useState,
@@ -17,6 +18,7 @@ import { Modal } from "./Modal";
 import { ProviderLogo } from "./ProviderLogo";
 import { RenameSessionModal } from "./RenameSessionModal";
 import { SettingsPage } from "./SettingsPage";
+import { ToolPermissionsPage } from "./ToolPermissionsPage";
 import { useAppStore } from "./store";
 
 const SIDEBAR_WIDTH_STORAGE_KEY = "freestudio.sidebarWidth";
@@ -42,6 +44,90 @@ function displaySessionTitle(title: string): string {
   return title.trim() ? title : "新会话";
 }
 
+const TOOL_STATUS_LABELS: Record<string, string> = {
+  awaiting_approval: "等待审批",
+  pending: "等待执行",
+  running: "执行中",
+  completed: "已完成",
+  failed: "失败",
+  rejected: "已拒绝",
+};
+
+function toolCategory(toolName: string): string {
+  if (
+    toolName === "run_command" ||
+    toolName === "run_background_command" ||
+    toolName === "wait_background_command"
+  ) {
+    return "shell";
+  }
+  if (
+    toolName.startsWith("browser_") ||
+    toolName === "web_fetch" ||
+    toolName === "web_search"
+  ) {
+    return "browser";
+  }
+  if (
+    ["write_file", "edit_file", "delete_file", "move_file", "apply_patch"].includes(toolName)
+  ) {
+    return "edit";
+  }
+  if (["ls", "read_file", "glob_search", "grep_search"].includes(toolName)) {
+    return "read";
+  }
+  if (toolName === "write_todos") {
+    return "plan";
+  }
+  if (toolName === "task" || toolName.startsWith("subagent")) {
+    return "subagents";
+  }
+  return "tools";
+}
+
+function formatToolResult(result: unknown): string {
+  if (result === null || result === undefined) {
+    return "";
+  }
+  if (typeof result === "string") {
+    return result;
+  }
+  if (typeof result === "object") {
+    const record = result as Record<string, unknown>;
+    if (typeof record.content === "string") {
+      return record.content;
+    }
+  }
+  return JSON.stringify(result, null, 2);
+}
+
+function ToolCallCard({ call }: { call: ToolCallApiModel }): ReactElement {
+  const category = toolCategory(call.tool_name);
+  const statusLabel = TOOL_STATUS_LABELS[call.status] ?? call.status;
+  const resultText = formatToolResult(call.result);
+  return (
+    <details className={`tool-call-card tool-status-${call.status}`}>
+      <summary>
+        <span className={`tool-category tool-category-${category}`}>{category}</span>
+        <strong>{call.tool_name}</strong>
+        <span className={`tool-status tool-status-${call.status}`}>{statusLabel}</span>
+      </summary>
+      <div className="tool-call-body">
+        <div>
+          <span className="tool-call-label">参数</span>
+          <pre>{JSON.stringify(call.args, null, 2)}</pre>
+        </div>
+        {resultText ? (
+          <div>
+            <span className="tool-call-label">结果</span>
+            <pre>{resultText}</pre>
+          </div>
+        ) : null}
+      </div>
+    </details>
+  );
+}
+
 export function App(): ReactElement {
   const client = useAppStore((state) => state.client);
   const status = useAppStore((state) => state.status);
@@ -58,6 +144,7 @@ export function App(): ReactElement {
   const activeAgentId = useAppStore((state) => state.activeAgentId);
   const activeSessionId = useAppStore((state) => state.activeSessionId);
   const messages = useAppStore((state) => state.messages);
+  const toolCalls = useAppStore((state) => state.toolCalls);
   const interactions = useAppStore((state) => state.interactions);
   const sending = useAppStore((state) => state.sending);
   const connect = useAppStore((state) => state.connect);
@@ -78,7 +165,7 @@ export function App(): ReactElement {
   const [prompt, setPrompt] = useState("");
   const [initPhase, setInitPhase] = useState("正在启动本地运行时并读取实例信息...");
   const [bootstrapAttempt, setBootstrapAttempt] = useState(0);
-  const [activeView, setActiveView] = useState<"agents" | "models">("agents");
+  const [activeView, setActiveView] = useState<"agents" | "models" | "permissions">("agents");
   const [showCreateAgent, setShowCreateAgent] = useState(false);
   const [editAgentId, setEditAgentId] = useState<string | null>(null);
   const [deleteAgentId, setDeleteAgentId] = useState<string | null>(null);
@@ -246,6 +333,27 @@ export function App(): ReactElement {
   const renameTarget = sessions.find((session) => session.id === renameSessionId);
   const deleteTarget = sessions.find((session) => session.id === deleteSessionId);
   const sessionsDisabled = !activeAgentId;
+  const timelineItems = [
+    ...messages.map((message, index) => ({
+      kind: "message" as const,
+      at: message.created_at,
+      order: index * 2,
+      message,
+    })),
+    ...toolCalls.map((call, index) => ({
+      kind: "tool" as const,
+      at: call.started_at ?? call.finished_at ?? "",
+      order: index * 2 + 1,
+      call,
+    })),
+  ].sort((left, right) => {
+    const leftTime = Date.parse(left.at) || 0;
+    const rightTime = Date.parse(right.at) || 0;
+    if (leftTime !== rightTime) {
+      return leftTime - rightTime;
+    }
+    return left.order - right.order;
+  });
 
   return (
     <div
@@ -275,6 +383,13 @@ export function App(): ReactElement {
             }}
           >
             模型管理
+          </button>
+          <button
+            type="button"
+            className={activeView === "permissions" ? "nav-button active" : "nav-button"}
+            onClick={() => setActiveView("permissions")}
+          >
+            工具权限
           </button>
           {window.freestudio?.openBrowser ? (
             <button
@@ -317,7 +432,7 @@ export function App(): ReactElement {
           </section>
         ) : null}
 
-        {activeView === "agents" ? (
+        {activeView === "agents" || activeView === "permissions" ? (
           <>
             <section className="sidebar-section">
               <h2>智能体管理</h2>
@@ -359,6 +474,7 @@ export function App(): ReactElement {
               </button>
             </section>
 
+            {activeView === "agents" ? (
             <section className={sessionsDisabled ? "sidebar-section disabled" : "sidebar-section"}>
               <h2>会话管理</h2>
               <div className="session-list">
@@ -406,6 +522,7 @@ export function App(): ReactElement {
               </button>
               {sessionsDisabled ? <p className="hint">请先选择或创建 Agent</p> : null}
             </section>
+            ) : null}
           </>
         ) : null}
 
@@ -429,6 +546,17 @@ export function App(): ReactElement {
         <main className="settings-main">
           <SettingsPage client={client} />
         </main>
+      ) : activeView === "permissions" ? (
+        <main className="settings-main">
+          {activeAgent ? (
+            <ToolPermissionsPage client={client} agent={activeAgent} />
+          ) : (
+            <div className="settings-page">
+              <h2>工具权限</h2>
+              <p className="hint">请先在左侧选择或创建一个 Agent。</p>
+            </div>
+          )}
+        </main>
       ) : (
         <main className="chat-panel">
           <header className="chat-header">
@@ -440,16 +568,19 @@ export function App(): ReactElement {
           </header>
 
           <section className="message-list">
-            {messages.length === 0 ? <p className="hint">发送一条消息开始对话。</p> : null}
-            {messages.map((message) => {
-              const text = message.content.text ?? JSON.stringify(message.content);
-              return (
-                <article key={message.id} className={`message ${message.role}`}>
-                  <div className="message-role">{message.role}</div>
-                  <div className="message-content">{text}</div>
+            {timelineItems.length === 0 ? <p className="hint">发送一条消息开始对话。</p> : null}
+            {timelineItems.map((item) =>
+              item.kind === "message" ? (
+                <article key={`message-${item.message.id}`} className={`message ${item.message.role}`}>
+                  <div className="message-role">{item.message.role}</div>
+                  <div className="message-content">
+                    {item.message.content.text ?? JSON.stringify(item.message.content)}
+                  </div>
                 </article>
-              );
-            })}
+              ) : (
+                <ToolCallCard key={`tool-${item.call.id}`} call={item.call} />
+              ),
+            )}
           </section>
 
           {interactions.map((interaction) => (
