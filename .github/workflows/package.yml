@@ -1,0 +1,48 @@
+name: Package
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - "release/**"
+    tags:
+      - "v*"
+
+jobs:
+  package-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Enable pnpm via corepack
+        run: corepack enable
+
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v7
+
+      - name: Prepare self-contained Python runtime
+        shell: pwsh
+        run: ./scripts/prepare-windows-runtime.ps1
+
+      - name: Build web and desktop
+        run: pnpm build
+
+      - name: Build Windows installer and portable app
+        run: pnpm --filter @freestudio/desktop package:win
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: freestudio-windows
+          path: |
+            apps/desktop/release/*.exe
+            apps/desktop/release/*.yml
+          if-no-files-found: error

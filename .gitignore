@@ -229,5 +229,6 @@ node_modules/
 apps/*/dist/
 apps/*/dist-electron/
 apps/*/release/
+apps/*/build/
 packages/*/dist/
 
