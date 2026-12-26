@@ -10,6 +10,7 @@ import {
 import { AlertModal } from "./AlertModal";
 import { CreateAgentModal } from "./CreateAgentModal";
 import { DeleteAgentModal } from "./DeleteAgentModal";
+import { EditAgentModal } from "./EditAgentModal";
 import { InitializationScreen } from "./InitializationScreen";
 import { InteractionForm } from "./InteractionForm";
 import { Modal } from "./Modal";
@@ -60,6 +61,7 @@ export function App(): ReactElement {
   const interactions = useAppStore((state) => state.interactions);
   const sending = useAppStore((state) => state.sending);
   const connect = useAppStore((state) => state.connect);
+  const refreshAgents = useAppStore((state) => state.refreshAgents);
   const selectAgent = useAppStore((state) => state.selectAgent);
   const createAgent = useAppStore((state) => state.createAgent);
   const deleteAgent = useAppStore((state) => state.deleteAgent);
@@ -78,6 +80,7 @@ export function App(): ReactElement {
   const [bootstrapAttempt, setBootstrapAttempt] = useState(0);
   const [activeView, setActiveView] = useState<"agents" | "models">("agents");
   const [showCreateAgent, setShowCreateAgent] = useState(false);
+  const [editAgentId, setEditAgentId] = useState<string | null>(null);
   const [deleteAgentId, setDeleteAgentId] = useState<string | null>(null);
   const [deletingAgent, setDeletingAgent] = useState(false);
   const [renameSessionId, setRenameSessionId] = useState<string | null>(null);
@@ -238,6 +241,7 @@ export function App(): ReactElement {
 
   const activeAgent = agents.find((agent) => agent.id === activeAgentId);
   const activeSession = sessions.find((session) => session.id === activeSessionId);
+  const editAgentTarget = agents.find((agent) => agent.id === editAgentId);
   const deleteAgentTarget = agents.find((agent) => agent.id === deleteAgentId);
   const renameTarget = sessions.find((session) => session.id === renameSessionId);
   const deleteTarget = sessions.find((session) => session.id === deleteSessionId);
@@ -328,14 +332,24 @@ export function App(): ReactElement {
                       <span>{agent.name}</span>
                       <small>{agent.template_id}</small>
                     </button>
-                    <button
-                      type="button"
-                      className="icon-button danger"
-                      title="删除 Agent"
-                      onClick={() => setDeleteAgentId(agent.id)}
-                    >
-                      删除
-                    </button>
+                    <div className="agent-actions">
+                      <button
+                        type="button"
+                        className="icon-button"
+                        title="编辑 Agent"
+                        onClick={() => setEditAgentId(agent.id)}
+                      >
+                        编辑
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-button danger"
+                        title="删除 Agent"
+                        onClick={() => setDeleteAgentId(agent.id)}
+                      >
+                        删除
+                      </button>
+                    </div>
                   </div>
                 ))}
                 {agents.length === 0 ? <p className="hint">暂无 Agent，请先创建。</p> : null}
@@ -471,6 +485,18 @@ export function App(): ReactElement {
           onSubmit={(name, templateId, modelPks, defaultModelPk) => {
             setShowCreateAgent(false);
             void createAgent(name, templateId, modelPks, defaultModelPk);
+          }}
+        />
+      ) : null}
+
+      {editAgentTarget ? (
+        <EditAgentModal
+          client={client}
+          agent={editAgentTarget}
+          onCancel={() => setEditAgentId(null)}
+          onSaved={async () => {
+            await refreshAgents();
+            setEditAgentId(null);
           }}
         />
       ) : null}
