@@ -518,6 +518,201 @@ button.secondary.danger {
   line-height: 1.5;
 }
 
+.tool-call-card {
+  border: 1px solid var(--border);
+  border-radius: 0.6rem;
+  background: color-mix(in srgb, var(--panel) 88%, var(--bg));
+  padding: 0.5rem 0.7rem;
+}
+
+.tool-call-card summary {
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  list-style: none;
+}
+
+.tool-call-card summary::-webkit-details-marker {
+  display: none;
+}
+
+.tool-call-card summary::before {
+  content: "▸";
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+
+.tool-call-card[open] summary::before {
+  content: "▾";
+}
+
+.tool-category {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  padding: 0.08rem 0.35rem;
+  border-radius: 0.3rem;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.tool-category-shell {
+  color: #b54708;
+  background: color-mix(in srgb, #f79009 16%, transparent);
+}
+
+.tool-category-edit {
+  color: #1d4ed8;
+  background: color-mix(in srgb, #3b82f6 16%, transparent);
+}
+
+.tool-category-browser {
+  color: #027a48;
+  background: color-mix(in srgb, #12b76a 16%, transparent);
+}
+
+.tool-status {
+  margin-left: auto;
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
+.tool-status-completed {
+  color: #167a43;
+}
+
+.tool-status-failed,
+.tool-status-rejected {
+  color: var(--danger);
+}
+
+.tool-status-awaiting_approval {
+  color: #b54708;
+  font-weight: 600;
+}
+
+.tool-call-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  margin-top: 0.55rem;
+  border-top: 1px solid var(--border);
+  padding-top: 0.55rem;
+}
+
+.tool-call-body > div {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.tool-call-label {
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.tool-call-body pre {
+  margin: 0;
+  padding: 0.45rem 0.55rem;
+  border-radius: 0.4rem;
+  background: color-mix(in srgb, var(--bg) 75%, var(--panel));
+  border: 1px solid var(--border);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.78rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 14rem;
+  overflow: auto;
+}
+
+.permissions-page {
+  max-width: 60rem;
+}
+
+.permissions-form {
+  border-top: none;
+  padding-top: 0;
+}
+
+.permission-mode-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.modal-form .permission-mode-card,
+.permission-mode-card {
+  display: flex;
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 0.55rem;
+  border: 1px solid var(--border);
+  border-radius: 0.55rem;
+  padding: 0.55rem 0.65rem;
+  cursor: pointer;
+  font-size: 0.88rem;
+}
+
+.permission-mode-card.active {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+.permission-mode-card input {
+  margin-top: 0.15rem;
+  accent-color: var(--accent);
+}
+
+.permission-mode-card span {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.permission-mode-card small {
+  color: var(--muted);
+  font-size: 0.8rem;
+  line-height: 1.4;
+}
+
+.permission-default-risk {
+  max-width: 18rem;
+}
+
+.permission-tool-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr));
+  gap: 0.45rem;
+}
+
+.permission-tool-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 0.45rem;
+  padding: 0.35rem 0.5rem;
+  background: color-mix(in srgb, var(--panel) 85%, var(--bg));
+}
+
+.permission-tool-name {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.8rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.permission-tool-row select {
+  padding: 0.2rem 0.35rem;
+  font-size: 0.78rem;
+  flex: 0 0 auto;
+}
+
 .delete-agent-form .delete-warning {
   margin: 0;
   line-height: 1.55;
