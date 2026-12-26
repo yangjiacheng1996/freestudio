@@ -153,14 +153,15 @@ function formatToolResult(result: unknown): string {
 
 function CopyRawButton({
   text,
-  label,
+  tooltip,
   align,
 }: {
   text: string;
-  label: string;
+  tooltip: string;
   align: "left" | "right";
 }): ReactElement {
   const [copied, setCopied] = useState(false);
+  const currentTooltip = copied ? "已复制" : tooltip;
 
   async function copyText(): Promise<void> {
     try {
@@ -197,10 +198,39 @@ function CopyRawButton({
       <button
         type="button"
         className="message-action-button"
-        title="复制原始文本"
+        aria-label={currentTooltip}
+        data-tooltip={currentTooltip}
         onClick={() => void copyText()}
       >
-        {copied ? "已复制" : label}
+        {copied ? (
+          <svg
+            width="14"
+            height="14"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M3 8.5l3 3 7-7" />
+          </svg>
+        ) : (
+          <svg
+            width="14"
+            height="14"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.4"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <rect x="5.5" y="5.5" width="8" height="8" rx="1.2" />
+            <path d="M10.5 3.5V3a1 1 0 0 0-1-1H3a1 1 0 0 0-1 1v6.5a1 1 0 0 0 1 1h.5" />
+          </svg>
+        )}
       </button>
     </div>
   );
@@ -980,14 +1010,14 @@ export function App(): ReactElement {
                   (item.message.content.text ?? "").trim() ? (
                     <CopyRawButton
                       text={item.message.content.text ?? ""}
-                      label="复制 raw text"
+                      tooltip="复制回答"
                       align="left"
                     />
                   ) : null}
                   {item.message.role === "user" && (item.message.content.text ?? "").trim() ? (
                     <CopyRawButton
                       text={item.message.content.text ?? ""}
-                      label="复制提示词"
+                      tooltip="复制提示词"
                       align="right"
                     />
                   ) : null}
