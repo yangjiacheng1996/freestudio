@@ -1,6 +1,7 @@
 import type { ToolCallApiModel } from "@freestudio/core";
 import {
   useEffect,
+  useRef,
   useState,
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -176,6 +177,8 @@ export function App(): ReactElement {
   const [renameSessionId, setRenameSessionId] = useState<string | null>(null);
   const [deleteSessionId, setDeleteSessionId] = useState<string | null>(null);
   const [sidebarWidth, setSidebarWidth] = useState<number>(initialSidebarWidth);
+  const messageListRef = useRef<HTMLElement | null>(null);
+  const stickToBottomRef = useRef(true);
   const autoBootstrap = Boolean(window.freestudio?.getConnection) || import.meta.env.DEV;
 
   useEffect(() => {
@@ -238,10 +241,30 @@ export function App(): ReactElement {
           connection = await window.freestudio.getConnection();
         } else {
           const response = await fetch("/__freestudio/dev-connection", { cache: "no-store" });
+          const rawText = await response.text();
+          let payload: unknown;
+          try {
+            payload = JSON.parse(rawText);
+          } catch {
+            throw new Error(
+              response.ok
+                ? "本地开发连接接口返回了非 JSON 响应，请重启 Web 开发服务器后刷新页面"
+                : `无法读取本地运行时连接信息 (HTTP ${response.status})`,
+            );
+          }
           if (!response.ok) {
             throw new Error(`无法读取本地运行时连接信息 (HTTP ${response.status})`);
           }
-          connection = (await response.json()) as RuntimeConnectionInfo;
+          if (
+            !payload ||
+            typeof payload !== "object" ||
+            typeof (payload as RuntimeConnectionInfo).baseUrl !== "string" ||
+            typeof (payload as RuntimeConnectionInfo).instanceId !== "string" ||
+            typeof (payload as RuntimeConnectionInfo).token !== "string"
+          ) {
+            throw new Error("本地开发连接响应格式无效");
+          }
+          connection = payload as RuntimeConnectionInfo;
         }
         if (cancelled) {
           return;
@@ -260,6 +283,18 @@ export function App(): ReactElement {
       cancelled = true;
     };
   }, [autoBootstrap, connect, bootstrapAttempt]);
+
+  useEffect(() => {
+    stickToBottomRef.current = true;
+  }, [activeSessionId]);
+
+  useEffect(() => {
+    const list = messageListRef.current;
+    if (!list || !stickToBottomRef.current) {
+      return;
+    }
+    list.scrollTop = list.scrollHeight;
+  }, [activeSessionId, messages, toolCalls, interactions]);
 
   function handleManualConnect(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
@@ -570,7 +605,15 @@ export function App(): ReactElement {
             {error ? <span className="error">{error}</span> : null}
           </header>
 
-          <section className="message-list">
+          <section
+            className="message-list"
+            ref={messageListRef}
+            onScroll={(event) => {
+              const element = event.currentTarget;
+              stickToBottomRef.current =
+                element.scrollHeight - element.scrollTop - element.clientHeight < 80;
+            }}
+          >
             {timelineItems.length === 0 ? <p className="hint">发送一条消息开始对话。</p> : null}
             {timelineItems.map((item) =>
               item.kind === "message" ? (
@@ -586,40 +629,49 @@ export function App(): ReactElement {
             )}
           </section>
 
-          {interactions.map((interaction) => (
-            <InteractionForm
-              key={interaction.id}
-              interaction={interaction}
-              disabled={sending}
-              onSubmit={(reply) => void replyInteraction(interaction.id, reply)}
-              onCancel={(reply) => void replyInteraction(interaction.id, reply)}
-            />
-          ))}
+          <div className="chat-dock">
+            {interactions.map((interaction) => (
+              <InteractionForm
+                key={interaction.id}
+                interaction={interaction}
+                disabled={sending}
+                onSubmit={(reply) => void replyInteraction(interaction.id, reply)}
+                onCancel={(reply) => void replyInteraction(interaction.id, reply)}
+              />
+            ))}
 
-          <form className="composer" onSubmit={handleSendPrompt}>
-            <textarea
-              rows={3}
-              placeholder="输入消息..."
-              value={prompt}
-              onChange={(event) => setPrompt(event.target.value)}
-              disabled={!activeSessionId || sending}
-            />
-            <div className="composer-actions">
-              {sending ? (
+            <form className="composer" onSubmit={handleSendPrompt}>
+              <textarea
+                rows={3}
+                placeholder={
+                  interactions.length > 0
+                    ? "请先完成上方的审批或回答..."
+                    : "输入消息..."
+                }
+                value={prompt}
+                onChange={(event) => setPrompt(event.target.value)}
+                disabled={!activeSessionId || sending || interactions.length > 0}
+              />
+              <div className="composer-actions">
+                {sending ? (
+                  <button
+                    type="button"
+                    className="secondary"
+                    disabled={stopping}
+                    onClick={() => void cancelRun()}
+                  >
+                    {stopping ? "停止中..." : "停止"}
+                  </button>
+                ) : null}
                 <button
-                  type="button"
-                  className="secondary"
-                  disabled={stopping}
-                  onClick={() => void cancelRun()}
+                  type="submit"
+                  disabled={!activeSessionId || sending || interactions.length > 0}
                 >
-                  {stopping ? "停止中..." : "停止"}
+                  {sending ? "执行中..." : "发送"}
                 </button>
-              ) : null}
-              <button type="submit" disabled={!activeSessionId || sending}>
-                {sending ? "执行中..." : "发送"}
-              </button>
-            </div>
-          </form>
+              </div>
+            </form>
+          </div>
         </main>
       )}
 
