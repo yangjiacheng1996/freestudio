@@ -52,5 +52,5 @@
 
 ## 发布
 
-- 待合并：`release/v0.1` → `main`，打标签 `v0.1.0`
+- 发布方式：验收通过后将 `release/v0.1` 合并入 `main` 并打标签 `v0.1.0`。
 - Windows NSIS 安装包与 portable 包由 GitHub Actions `Package` 工作流在 `v0.1.0` 标签上重新构建并上传 artifact `freestudio-windows`。
