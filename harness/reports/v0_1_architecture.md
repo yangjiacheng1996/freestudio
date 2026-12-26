@@ -62,7 +62,7 @@ v0.1.0 目标是跑通三条验收场景：
   3. 执行 `schemaVersion` 检查与迁移（迁移前备份）；
   4. 启动 HTTP 服务并注册事件订阅；
   5. 通过运行状态文件/标准输出向启动方暴露端口与一次性认证令牌（不写入日志）。
-- 端口策略建议：默认固定首选端口，冲突时可回退到系统分配端口，并通过状态文件发现；具体端口值在实现阶段确定并文档化。
+- 端口策略：默认从端口 `20001` 开始绑定 `127.0.0.1`；若被占用则 +1 探测直到找到空闲端口，并将实际 `runtime_host` / `runtime_port` 记录到 `~/.freestudio.toml`，前端/Electron/CLI 从该文件读取连接地址。
 
 ### 3.1.1 实例身份与鉴权设计
 
@@ -126,7 +126,7 @@ v0.1.0 目标是跑通三条验收场景：
 ## 4. 存储目录与数据
 
 ```text
-~/.freestudio.toml                 # 统一实例配置：存储目录路径、实例 UUID、认证 token、创建时间（0600）
+~/.freestudio.toml                 # 统一实例配置：存储目录、runtime host/port、实例 UUID、认证 token、创建时间（0600）
 ~/.freestudio/
 ├── config/                       # 静态配置
 ├── agents/<agent-id>/            # Agent 生产者目录
@@ -183,6 +183,6 @@ v0.1.0 目标是跑通三条验收场景：
 - 浏览器自动化：基于 Electron 内置 Chromium 与 BrowserBridge 抽象，不额外打包第二份 Chromium；详见 `v0_1_browser_design.md`。
 
 已确认的设计决策：
-1. 本地 runtime 默认监听 `127.0.0.1` + 固定首选端口，冲突时回退系统分配端口并通过状态文件发现；启用实例 UUID + Bearer token 鉴权；
+1. 本地 runtime 默认监听 `127.0.0.1`，从端口 `20001` 起自动探测空闲端口（+1 递增）并将实际 host/port 写入 `~/.freestudio.toml`；启用实例 UUID + Bearer token 鉴权；
 2. 前端使用 Zustand + CSS 变量/CSS Modules；
 3. `code` 模板在 v0.1 提供基于内置 Chromium 的基础浏览器工具（开放页面/读取页面/点击/输入/截图等），其余高级能力后置。

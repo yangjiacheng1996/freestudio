@@ -11,13 +11,13 @@ function jsonResponse(body: unknown, status = 200, headers: Record<string, strin
 
 describe("core RuntimeClient", () => {
   it("normalizes base URLs", () => {
-    expect(normalizeBaseUrl("http://127.0.0.1:48731///")).toBe("http://127.0.0.1:48731");
+    expect(normalizeBaseUrl("http://127.0.0.1:20001///")).toBe("http://127.0.0.1:20001");
   });
 
   it("sends instance header and token and verifies health", async () => {
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       const headers = init?.headers as Record<string, string>;
-      expect(url).toBe("http://127.0.0.1:48731/api/v1/health");
+      expect(url).toBe("http://127.0.0.1:20001/api/v1/health");
       expect(headers.Authorization).toBe("Bearer token-1");
       expect(headers["X-Freestudio-Instance"]).toBe("instance-1");
       return jsonResponse(
@@ -27,11 +27,38 @@ describe("core RuntimeClient", () => {
       );
     });
     const client = new RuntimeClient(
-      { baseUrl: "http://127.0.0.1:48731", instanceId: "instance-1", token: "token-1" },
+      { baseUrl: "http://127.0.0.1:20001", instanceId: "instance-1", token: "token-1" },
       fetchMock as unknown as typeof fetch,
     );
     const health = await client.health();
     expect(health.instanceId).toBe("instance-1");
+  });
+
+  it("invokes the ambient fetch with globalThis as its receiver", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = function (this: unknown) {
+      if (this !== globalThis) {
+        throw new TypeError("Illegal invocation");
+      }
+      return Promise.resolve(
+        jsonResponse(
+          { status: "ok", version: "0.1.0", protocolVersion: 1, instanceId: "instance-1" },
+          200,
+          { "x-freestudio-instance": "instance-1" },
+        ),
+      );
+    } as typeof fetch;
+    try {
+      const client = new RuntimeClient({
+        baseUrl: "http://127.0.0.1:20001",
+        instanceId: "instance-1",
+        token: "token-1",
+      });
+      const health = await client.health();
+      expect(health.instanceId).toBe("instance-1");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 
   it("rejects a response from another instance", async () => {
@@ -43,7 +70,7 @@ describe("core RuntimeClient", () => {
       ),
     );
     const client = new RuntimeClient(
-      { baseUrl: "http://127.0.0.1:48731", instanceId: "instance-1", token: "token-1" },
+      { baseUrl: "http://127.0.0.1:20001", instanceId: "instance-1", token: "token-1" },
       fetchMock as unknown as typeof fetch,
     );
     await expect(client.health()).rejects.toBeInstanceOf(RuntimeApiError);
@@ -64,7 +91,7 @@ describe("core RuntimeClient", () => {
       ),
     );
     const client = new RuntimeClient(
-      { baseUrl: "http://127.0.0.1:48731", instanceId: "instance-1", token: "bad" },
+      { baseUrl: "http://127.0.0.1:20001", instanceId: "instance-1", token: "bad" },
       fetchMock as unknown as typeof fetch,
     );
     await expect(client.listProviders()).rejects.toMatchObject({
