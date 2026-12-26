@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -45,6 +46,180 @@ def _create_provider_and_model(client: TestClient, headers: dict[str, str]) -> s
         },
     ).json()
     return model["id"]
+
+
+def test_model_sampling_settings_applied_to_chat_model(tmp_path: Path) -> None:
+    app, headers, _home = _setup_runtime(tmp_path)
+    with TestClient(app) as client:
+        model_pk = _create_provider_and_model(client, headers)
+        patched = client.patch(
+            f"/api/v1/models/{model_pk}",
+            headers=headers,
+            json={
+                "max_output": 2048,
+                "capabilities": {"reasoning": True, "tool_calling": True},
+                "settings": {
+                    "temperature": 0.3,
+                    "top_p": 0.9,
+                    "top_k": 40,
+                    "min_p": 0.05,
+                    "frequency_penalty": 0.2,
+                    "presence_penalty": 0.1,
+                    "repetition_penalty": 1.1,
+                    "seed": 42,
+                    "stop": ["END", "STOP"],
+                },
+            },
+        )
+        assert patched.status_code == 200, patched.text
+        provider_service = app.state.providers
+        model_row = provider_service.get_model_row(model_pk)
+        provider_row = provider_service.get_provider_row(model_row["provider_id"])
+        model = app.state.runner._default_model_factory({}, provider_row, model_row)
+        defaults = model._default_request_kwargs
+        assert defaults["temperature"] == 0.3
+        assert defaults["top_p"] == 0.9
+        assert defaults["top_k"] == 40
+        assert defaults["min_p"] == 0.05
+        assert defaults["frequency_penalty"] == 0.2
+        assert defaults["presence_penalty"] == 0.1
+        assert defaults["repetition_penalty"] == 1.1
+        assert defaults["seed"] == 42
+        assert defaults["stop"] == ["END", "STOP"]
+        assert defaults["max_tokens"] == 2048
+        assert defaults["reasoning_effort"] == "medium"
+
+
+def test_completed_run_records_checkpoint_ref(tmp_path: Path) -> None:
+    app, headers, home = _setup_runtime(tmp_path)
+    with TestClient(app) as client:
+        model_pk = _create_provider_and_model(client, headers)
+        agent = client.post(
+            "/api/v1/agents",
+            headers=headers,
+            json={"name": "Checkpoint Coder", "template_id": "code", "model_pk": model_pk},
+        ).json()
+        session = client.post(
+            f"/api/v1/agents/{agent['id']}/sessions",
+            headers=headers,
+            json={"title": "Checkpoint ref"},
+        ).json()
+        fake_model = FakeChatModel([AIMessage(content="done")])
+        app.state.runner.model_factory = lambda _config, _provider, _model: fake_model
+        response = client.post(
+            f"/api/v1/sessions/{session['id']}/prompt",
+            headers=headers,
+            json={"content": "hello"},
+        )
+        assert response.status_code == 200, response.text
+        run_id = response.json()["run_id"]
+        conn = sqlite3.connect(home / ".freestudio" / "data" / "freestudio.db")
+        row = conn.execute("SELECT checkpoint_ref FROM runs WHERE id=?", (run_id,)).fetchone()
+        conn.close()
+        assert row is not None
+        assert row[0]
+
+
+def test_delete_agent_removes_agent_and_files(tmp_path: Path) -> None:
+    app, headers, home = _setup_runtime(tmp_path)
+    with TestClient(app) as client:
+        created = client.post(
+            "/api/v1/agents",
+            headers=headers,
+            json={"name": "Temp Agent", "template_id": "code"},
+        ).json()
+        agent_dir = home / ".freestudio" / "agents" / created["id"]
+        assert agent_dir.is_dir()
+        deleted = client.delete(f"/api/v1/agents/{created['id']}", headers=headers)
+        assert deleted.status_code == 204
+        assert client.get(f"/api/v1/agents/{created['id']}", headers=headers).status_code == 404
+        assert not agent_dir.exists()
+
+
+def test_agent_multiple_models_default_fallback_and_clearing(tmp_path: Path) -> None:
+    app, headers, _home = _setup_runtime(tmp_path)
+    with TestClient(app) as client:
+        model_a = _create_provider_and_model(client, headers)
+        provider_id = client.get(f"/api/v1/models/{model_a}", headers=headers).json()["provider_id"]
+        model_b = client.post(
+            f"/api/v1/providers/{provider_id}/models",
+            headers=headers,
+            json={
+                "provider_id": provider_id,
+                "model_id": "demo-model-b",
+                "display_name": "Demo Model B",
+                "context_length": 32768,
+            },
+        ).json()["id"]
+
+        bad_default = client.post(
+            "/api/v1/agents",
+            headers=headers,
+            json={
+                "name": "Bad Default",
+                "template_id": "code",
+                "model_pks": [model_a],
+                "default_model_pk": model_b,
+            },
+        )
+        assert bad_default.status_code == 422
+        assert bad_default.json()["error"]["message"] == "默认模型必须在已选模型中"
+
+        multi = client.post(
+            "/api/v1/agents",
+            headers=headers,
+            json={
+                "name": "Multi",
+                "template_id": "code",
+                "model_pks": [model_a, model_b],
+            },
+        ).json()
+        config = app.state.agents.read_agent_config(multi["id"])
+        assert config["model_pks"] == [model_a, model_b]
+        assert config["default_model_pk"] is None
+        _provider, primary = app.state.runner._resolve_model_rows(config)
+        assert primary["id"] == model_a
+
+        explicit = client.post(
+            "/api/v1/agents",
+            headers=headers,
+            json={
+                "name": "Multi Default",
+                "template_id": "code",
+                "model_pks": [model_a, model_b],
+                "default_model_pk": model_b,
+            },
+        ).json()
+        explicit_config = app.state.agents.read_agent_config(explicit["id"])
+        assert explicit_config["default_model_pk"] == model_b
+        _provider, explicit_primary = app.state.runner._resolve_model_rows(explicit_config)
+        assert explicit_primary["id"] == model_b
+
+        client.patch(f"/api/v1/models/{model_b}", headers=headers, json={"enabled": False})
+        cleared_config = app.state.agents.read_agent_config(explicit["id"])
+        assert cleared_config["default_model_pk"] is None
+        _provider, fallback_primary = app.state.runner._resolve_model_rows(cleared_config)
+        assert fallback_primary["id"] == model_a
+
+        client.patch(f"/api/v1/models/{model_b}", headers=headers, json={"enabled": True})
+        still_cleared = app.state.agents.read_agent_config(explicit["id"])
+        assert still_cleared["default_model_pk"] is None
+
+        to_delete = client.post(
+            "/api/v1/agents",
+            headers=headers,
+            json={
+                "name": "Multi Delete",
+                "template_id": "code",
+                "model_pks": [model_a, model_b],
+                "default_model_pk": model_b,
+            },
+        ).json()
+        client.delete(f"/api/v1/models/{model_b}", headers=headers)
+        after_delete = app.state.agents.read_agent_config(to_delete["id"])
+        assert after_delete["default_model_pk"] is None
+        _provider, delete_fallback = app.state.runner._resolve_model_rows(after_delete)
+        assert delete_fallback["id"] == model_a
 
 
 def test_builtin_templates_and_agent_creation(tmp_path: Path) -> None:

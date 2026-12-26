@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 import uuid
 from datetime import UTC, datetime
@@ -16,6 +17,7 @@ from .errors import ApiError
 from .schemas import (
     ModelCreate,
     ModelOut,
+    ModelTestOut,
     ModelUpdate,
     ProviderCreate,
     ProviderOut,
@@ -34,6 +36,86 @@ def _json_loads(raw: str, fallback: Any) -> Any:
         return json.loads(raw)
     except (TypeError, json.JSONDecodeError):
         return fallback
+
+
+_VISION_MODEL_HINTS = (
+    "gpt-4o",
+    "gpt-4.1",
+    "gpt-4.5",
+    "gpt-5",
+    "gpt-4-turbo",
+    "gpt-4-vision",
+    "claude-3",
+    "claude-4",
+    "claude-sonnet",
+    "claude-opus",
+    "claude-haiku",
+    "gemini",
+    "qwen-vl",
+    "qwen2-vl",
+    "qwen2.5-vl",
+    "qwen3-vl",
+    "qwen-omni",
+    "glm-4v",
+    "glm-4.1v",
+    "glm-4.5v",
+    "kimi-vl",
+    "moonshot-v1-vision",
+    "llava",
+    "pixtral",
+    "internvl",
+    "minicpm-v",
+    "doubao-vision",
+    "doubao-seed",
+    "step-1v",
+    "step-1.5v",
+    "grok-2-vision",
+    "grok-4",
+    "deepseek-vl",
+)
+
+
+def _looks_like_vision_model(model_id: str) -> bool:
+    """Best-effort vision capability inference when /models has no modality metadata."""
+    lowered = model_id.strip().lower()
+    if "minimax" in lowered:
+        match = re.search(r"minimax[\s\-_/]*m(\d+)(?:\.(\d+))?", lowered)
+        if match:
+            major = int(match.group(1))
+            minor = int(match.group(2) or 0)
+            if (major, minor) >= (3, 0):
+                return True
+    return any(hint in lowered for hint in _VISION_MODEL_HINTS)
+
+
+def _provider_vision_hint(item: dict[str, Any]) -> bool | None:
+    """Read explicit modality metadata when the provider exposes it."""
+    raw_caps = item.get("capabilities")
+    if isinstance(raw_caps, dict) and "vision" in raw_caps:
+        return bool(raw_caps["vision"])
+    for key in ("vision", "supports_vision"):
+        if isinstance(item.get(key), bool):
+            return bool(item[key])
+    for key in ("modalities", "input_modalities", "supported_modalities"):
+        value = item.get(key)
+        if isinstance(value, dict):
+            value = value.get("input") or value.get("inputs")
+        if isinstance(value, list) and any(
+            "image" in str(entry).lower() or "vision" in str(entry).lower() for entry in value
+        ):
+            return True
+    architecture = item.get("architecture")
+    if isinstance(architecture, dict):
+        modality = architecture.get("modality") or architecture.get("input_modalities")
+        if isinstance(modality, str) and (
+            "image" in modality.lower() or "vision" in modality.lower()
+        ):
+            return True
+        if isinstance(modality, list) and any(
+            "image" in str(entry).lower() or "vision" in str(entry).lower() for entry in modality
+        ):
+            return True
+    return None
 
 
 class ProviderService:
@@ -72,7 +154,7 @@ class ProviderService:
                 "SELECT * FROM provider_configs WHERE id=?", (provider_id,)
             ).fetchone()
         if row is None:
-            raise ApiError(code="not_found", message="Provider 不存在", status_code=404)
+            raise ApiError(code="not_found", message="供应商不存在", status_code=404)
         return row
 
     def get_provider(self, provider_id: str) -> ProviderOut:
@@ -131,15 +213,21 @@ class ProviderService:
         data = payload.model_dump(exclude_unset=True, exclude={"api_key"})
         assignments: list[str] = []
         values: list[Any] = []
+        reset_test_status = False
         if "name" in data and data["name"] is not None:
             assignments.append("name=?")
             values.append(data["name"])
         if "base_url" in data and data["base_url"] is not None:
+            if data["base_url"] != row["base_url"]:
+                reset_test_status = True
             assignments.append("base_url=?")
             values.append(data["base_url"])
         if "headers" in data and data["headers"] is not None:
+            headers_json = json.dumps(data["headers"], ensure_ascii=False)
+            if headers_json != row["headers_json"]:
+                reset_test_status = True
             assignments.append("headers_json=?")
-            values.append(json.dumps(data["headers"], ensure_ascii=False))
+            values.append(headers_json)
         if "extra_params" in data and data["extra_params"] is not None:
             assignments.append("extra_params_json=?")
             values.append(json.dumps(data["extra_params"], ensure_ascii=False))
@@ -156,7 +244,11 @@ class ProviderService:
                 )
                 assignments.append("credential_ref=?")
                 values.append(ref)
+                reset_test_status = True
             if assignments:
+                if reset_test_status:
+                    assignments.append("last_test_status=NULL")
+                    assignments.append("last_test_at=NULL")
                 assignments.append("updated_at=?")
                 values.append(_now())
                 values.append(provider_id)
@@ -204,7 +296,7 @@ class ProviderService:
             ok = 200 <= response.status_code < 300
             message = "连接成功" if ok else f"HTTP {response.status_code}"
         except httpx.HTTPError as exc:
-            message = f"无法连接 Provider: {type(exc).__name__}"
+            message = f"无法连接供应商: {type(exc).__name__}"
         latency_ms = int((time.perf_counter() - started) * 1000)
         now = _now()
         with self.db.connection() as conn:
@@ -217,6 +309,154 @@ class ProviderService:
         return ProviderTestOut(
             ok=ok, status_code=status_code, latency_ms=latency_ms, message=message
         )
+
+    def discover_models(self, provider_id: str) -> list[ModelOut]:
+        """Fetch available models from the provisioner's OpenAI-compatible /models."""
+        row = self.get_provider_row(provider_id)
+        headers = _json_loads(row["headers_json"], {})
+        api_key = self._decrypt_provider_key(row)
+        if api_key:
+            headers = {**headers, "Authorization": f"Bearer {api_key}"}
+        url = f"{str(row['base_url']).rstrip('/')}/models"
+        try:
+            with httpx.Client(timeout=20.0) as client:
+                response = client.get(url, headers=headers)
+            if response.status_code >= 400:
+                raise ApiError(
+                    code="provider.discovery_failed",
+                    message=f"获取模型列表失败: HTTP {response.status_code}",
+                    status_code=502,
+                )
+            payload = response.json()
+        except ApiError:
+            raise
+        except (httpx.HTTPError, ValueError) as exc:
+            raise ApiError(
+                code="provider.discovery_failed",
+                message=f"获取模型列表失败: {type(exc).__name__}",
+                status_code=502,
+            ) from exc
+
+        if isinstance(payload, dict):
+            raw_models = payload.get("data", payload.get("models", []))
+        else:
+            raw_models = payload
+        if not isinstance(raw_models, list):
+            raw_models = []
+
+        now = _now()
+        with self.db.connection() as conn:
+            for item in raw_models:
+                if not isinstance(item, dict):
+                    continue
+                model_id = item.get("id") or item.get("model") or item.get("name")
+                if not isinstance(model_id, str) or not model_id.strip():
+                    continue
+                model_id = model_id.strip()
+                vision_hint = _provider_vision_hint(item)
+                inferred_vision = (
+                    vision_hint if vision_hint is not None else _looks_like_vision_model(model_id)
+                )
+                existing = conn.execute(
+                    "SELECT id, capabilities_json FROM models WHERE provider_id=? AND model_id=?",
+                    (provider_id, model_id),
+                ).fetchone()
+                if existing is not None:
+                    existing_caps = _json_loads(existing["capabilities_json"], {})
+                    if not isinstance(existing_caps, dict):
+                        existing_caps = {}
+                    if existing_caps.get("vision") is not True and inferred_vision:
+                        existing_caps["vision"] = True
+                        conn.execute(
+                            "UPDATE models SET capabilities_json=?, updated_at=? WHERE id=?",
+                            (json.dumps(existing_caps, ensure_ascii=False), now, existing["id"]),
+                        )
+                    continue
+                display_name = item.get("display_name") or item.get("name") or model_id
+                limit = item.get("limit") if isinstance(item.get("limit"), dict) else {}
+                context_length = self._first_positive_int(
+                    item.get("context_length"),
+                    item.get("context_window"),
+                    item.get("max_context_length"),
+                    item.get("context"),
+                    limit.get("context"),
+                    default=32768,
+                )
+                max_output = self._first_positive_int(
+                    item.get("max_output"),
+                    item.get("max_output_tokens"),
+                    limit.get("output"),
+                    default=None,
+                )
+                raw_caps = item.get("capabilities")
+                capabilities = dict(raw_caps) if isinstance(raw_caps, dict) else {}
+                default_reasoning = bool(
+                    capabilities.get("reasoning")
+                    or "reason" in model_id.lower()
+                    or model_id.lower().startswith(("o1", "o3", "o4"))
+                )
+                capabilities.setdefault("tool_calling", True)
+                capabilities.setdefault("streaming", True)
+                capabilities["vision"] = (
+                    bool(capabilities["vision"])
+                    if "vision" in capabilities
+                    else bool(inferred_vision)
+                )
+                capabilities.setdefault("reasoning", default_reasoning)
+                raw_efforts = item.get("reasoning_efforts") or item.get(
+                    "supported_reasoning_efforts"
+                )
+                if isinstance(raw_efforts, list):
+                    reasoning_efforts = [str(effort) for effort in raw_efforts if effort]
+                elif default_reasoning:
+                    reasoning_efforts = ["low", "medium", "high"]
+                else:
+                    reasoning_efforts = []
+                default_effort = item.get("default_reasoning_effort")
+                if not isinstance(default_effort, str) or not default_effort:
+                    default_effort = (
+                        "medium"
+                        if "medium" in reasoning_efforts
+                        else (reasoning_efforts[0] if reasoning_efforts else None)
+                    )
+                settings = item.get("settings")
+                settings = dict(settings) if isinstance(settings, dict) else {}
+                conn.execute(
+                    "INSERT INTO models("
+                    "id, provider_id, model_id, display_name, context_length, max_output, "
+                    "capabilities_json, reasoning_efforts_json, default_reasoning_effort, "
+                    "settings_json, enabled, created_at, updated_at) "
+                    "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
+                    (
+                        f"mdl_{uuid.uuid4().hex}",
+                        provider_id,
+                        model_id,
+                        str(display_name),
+                        context_length,
+                        max_output,
+                        json.dumps(capabilities, ensure_ascii=False),
+                        json.dumps(reasoning_efforts, ensure_ascii=False),
+                        default_effort,
+                        json.dumps(settings, ensure_ascii=False),
+                        now,
+                        now,
+                    ),
+                )
+            conn.commit()
+        return self.list_models(provider_id)
+
+    @staticmethod
+    def _first_positive_int(*values: Any, default: int | None) -> int | None:
+        for value in values:
+            if isinstance(value, bool):
+                continue
+            if isinstance(value, int) and value > 0:
+                return value
+            if isinstance(value, float) and value > 0:
+                return int(value)
+            if isinstance(value, str) and value.strip().isdigit() and int(value) > 0:
+                return int(value)
+        return default
 
     # -- models -------------------------------------------------------------
 
@@ -252,11 +492,11 @@ class ProviderService:
         with self.db.connection() as conn:
             if provider_id:
                 rows = conn.execute(
-                    "SELECT * FROM models WHERE provider_id=? ORDER BY created_at, id",
+                    "SELECT * FROM models WHERE provider_id=? ORDER BY rowid",
                     (provider_id,),
                 ).fetchall()
             else:
-                rows = conn.execute("SELECT * FROM models ORDER BY created_at, id").fetchall()
+                rows = conn.execute("SELECT * FROM models ORDER BY rowid").fetchall()
         return [self._model_out(row) for row in rows]
 
     def create_model(self, payload: ModelCreate) -> ModelOut:
@@ -292,7 +532,7 @@ class ProviderService:
             if "UNIQUE constraint failed" in str(exc):
                 raise ApiError(
                     code="conflict",
-                    message="该 Provider 下已存在相同 model_id 的模型",
+                    message="该供应商下已存在相同 model_id 的模型",
                     status_code=409,
                 ) from exc
             raise
@@ -336,6 +576,61 @@ class ProviderService:
         with self.db.connection() as conn:
             conn.execute("DELETE FROM models WHERE id=?", (model_pk,))
             conn.commit()
+
+    def test_model(self, model_pk: str) -> ModelTestOut:
+        """Test connectivity and availability of one specific model via chat completions."""
+        model = self.get_model_row(model_pk)
+        provider = self.get_provider_row(model["provider_id"])
+        headers = _json_loads(provider["headers_json"], {})
+        api_key = self._decrypt_provider_key(provider)
+        if api_key:
+            headers = {**headers, "Authorization": f"Bearer {api_key}"}
+        headers = {**headers, "Content-Type": "application/json"}
+        url = f"{str(provider['base_url']).rstrip('/')}/chat/completions"
+        body = {
+            "model": model["model_id"],
+            "messages": [{"role": "user", "content": "ping"}],
+            "max_tokens": 8,
+            "stream": False,
+        }
+        started = time.perf_counter()
+        ok = False
+        status_code: int | None = None
+        message = "模型连接失败"
+        try:
+            with httpx.Client(timeout=20.0) as client:
+                response = client.post(url, headers=headers, json=body)
+            status_code = response.status_code
+            if 200 <= status_code < 300:
+                ok = True
+                message = "模型连接成功"
+            else:
+                detail = ""
+                try:
+                    payload = response.json()
+                    if isinstance(payload, dict):
+                        error = payload.get("error")
+                        if isinstance(error, dict):
+                            detail = str(error.get("message") or error.get("code") or "")
+                        elif isinstance(error, str):
+                            detail = error
+                        else:
+                            detail = str(payload.get("message") or "")
+                except ValueError:
+                    detail = ""
+                message = f"HTTP {status_code}" + (f": {detail[:200]}" if detail else "")
+        except httpx.HTTPError as exc:
+            message = f"无法连接模型服务: {type(exc).__name__}"
+        latency_ms = int((time.perf_counter() - started) * 1000)
+        now = _now()
+        with self.db.connection() as conn:
+            conn.execute(
+                "UPDATE provider_configs SET last_test_status=?, last_test_at=?, updated_at=? "
+                "WHERE id=?",
+                ("ok" if ok else "failed", now, now, provider["id"]),
+            )
+            conn.commit()
+        return ModelTestOut(ok=ok, status_code=status_code, latency_ms=latency_ms, message=message)
 
     def reasoning_efforts(self, model_pk: str) -> ReasoningEffortsOut:
         model = self.get_model(model_pk)
