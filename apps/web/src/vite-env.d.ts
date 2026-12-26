@@ -11,6 +11,7 @@ interface FreestudioBridge {
   platform: string;
   getConnection(): Promise<RuntimeConnectionInfo>;
   openBrowser?(): Promise<boolean>;
+  selectDirectory?(): Promise<string | null>;
 }
 
 interface Window {
