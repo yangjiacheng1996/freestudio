@@ -235,16 +235,34 @@ textarea {
   padding: 0.5rem 0;
 }
 
+.message-block {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  max-width: 85%;
+  min-width: 0;
+}
+
+.message-block.assistant {
+  align-self: stretch;
+  align-items: stretch;
+}
+
+.message-block.user {
+  align-self: flex-end;
+  align-items: flex-end;
+}
+
 .message {
   border: 1px solid var(--border);
   border-radius: 0.75rem;
   padding: 0.75rem;
   background: var(--panel);
-  max-width: 85%;
+  max-width: 100%;
+  min-width: 0;
 }
 
 .message.user {
-  align-self: flex-end;
   background: color-mix(in srgb, var(--accent) 12%, var(--panel));
 }
 
@@ -1772,8 +1790,15 @@ button.secondary.danger {
 
 .message-actions {
   display: flex;
+  margin-top: 0;
+}
+
+.message-actions-left {
+  justify-content: flex-start;
+}
+
+.message-actions-right {
   justify-content: flex-end;
-  margin-top: 0.55rem;
 }
 
 .message-action-button {

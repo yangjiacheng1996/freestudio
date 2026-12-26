@@ -151,7 +151,15 @@ function formatToolResult(result: unknown): string {
   return JSON.stringify(result, null, 2);
 }
 
-function CopyRawButton({ text }: { text: string }): ReactElement {
+function CopyRawButton({
+  text,
+  label,
+  align,
+}: {
+  text: string;
+  label: string;
+  align: "left" | "right";
+}): ReactElement {
   const [copied, setCopied] = useState(false);
 
   async function copyText(): Promise<void> {
@@ -185,14 +193,14 @@ function CopyRawButton({ text }: { text: string }): ReactElement {
   }
 
   return (
-    <div className="message-actions">
+    <div className={`message-actions message-actions-${align}`}>
       <button
         type="button"
         className="message-action-button"
-        title="复制原始 Markdown 文本（raw text）"
+        title="复制原始文本"
         onClick={() => void copyText()}
       >
-        {copied ? "已复制原文" : "复制 raw text"}
+        {copied ? "已复制" : label}
       </button>
     </div>
   );
@@ -940,33 +948,50 @@ export function App(): ReactElement {
             {timelineItems.length === 0 ? <p className="hint">发送一条消息开始对话。</p> : null}
             {timelineItems.map((item) =>
               item.kind === "message" ? (
-                <article key={`message-${item.message.id}`} className={`message ${item.message.role}`}>
-                  <div className="message-role">{item.message.role}</div>
-                  {item.message.role === "assistant" ? (
-                    <>
+                <div
+                  key={`message-${item.message.id}`}
+                  className={`message-block ${item.message.role}`}
+                >
+                  <article className={`message ${item.message.role}`}>
+                    <div className="message-role">{item.message.role}</div>
+                    {item.message.role === "assistant" ? (
                       <div className="message-content markdown-message">
                         <Markdown content={item.message.content.text ?? ""} />
                       </div>
-                      <CopyRawButton text={item.message.content.text ?? ""} />
-                    </>
-                  ) : (
-                    <div className="message-content">
-                      {item.message.content.text ?? JSON.stringify(item.message.content)}
-                    </div>
-                  )}
-                  {item.message.content.images && item.message.content.images.length > 0 ? (
-                    <div className="message-images">
-                      {item.message.content.images.map((image, imageIndex) => (
-                        <img
-                          key={`${item.message.id}-img-${imageIndex}`}
-                          src={image.data_url}
-                          alt={image.filename ?? `图片 ${imageIndex + 1}`}
-                          title={image.filename ?? undefined}
-                        />
-                      ))}
-                    </div>
+                    ) : (
+                      <div className="message-content">
+                        {item.message.content.text ?? JSON.stringify(item.message.content)}
+                      </div>
+                    )}
+                    {item.message.content.images && item.message.content.images.length > 0 ? (
+                      <div className="message-images">
+                        {item.message.content.images.map((image, imageIndex) => (
+                          <img
+                            key={`${item.message.id}-img-${imageIndex}`}
+                            src={image.data_url}
+                            alt={image.filename ?? `图片 ${imageIndex + 1}`}
+                            title={image.filename ?? undefined}
+                          />
+                        ))}
+                      </div>
+                    ) : null}
+                  </article>
+                  {item.message.role === "assistant" &&
+                  (item.message.content.text ?? "").trim() ? (
+                    <CopyRawButton
+                      text={item.message.content.text ?? ""}
+                      label="复制 raw text"
+                      align="left"
+                    />
                   ) : null}
-                </article>
+                  {item.message.role === "user" && (item.message.content.text ?? "").trim() ? (
+                    <CopyRawButton
+                      text={item.message.content.text ?? ""}
+                      label="复制提示词"
+                      align="right"
+                    />
+                  ) : null}
+                </div>
               ) : (
                 <ToolCallCard key={`tool-${item.call.id}`} call={item.call} />
               ),
