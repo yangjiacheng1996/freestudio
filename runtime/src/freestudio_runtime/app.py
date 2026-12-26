@@ -14,23 +14,33 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from . import LOCKED_FREECHAIN_VERSION, __version__
+from .agents import AgentService
 from .config import StoragePaths, ensure_storage, pointer_path
 from .credentials import CredentialCipher
 from .db import Database
 from .errors import ApiError
 from .instance import InstanceIdentity, load_or_create_instance
 from .providers import ProviderService
+from .runner import AgentRunner
 from .schemas import (
+    AgentCreate,
+    AgentOut,
     HealthOut,
+    MessageOut,
     ModelCreate,
     ModelOut,
     ModelUpdate,
+    PromptIn,
+    PromptOut,
     ProviderCreate,
     ProviderOut,
     ProviderTestOut,
     ProviderUpdate,
     ReasoningEffortsOut,
+    SessionCreate,
+    SessionOut,
     StorageOut,
+    TemplateOut,
 )
 from .security import (
     INSTANCE_HEADER,
@@ -79,7 +89,19 @@ def _provider_service(request: Request) -> ProviderService:
     return service
 
 
+def _agent_service(request: Request) -> AgentService:
+    service: AgentService = request.app.state.agents
+    return service
+
+
+def _agent_runner(request: Request) -> AgentRunner:
+    runner: AgentRunner = request.app.state.runner
+    return runner
+
+
 ProviderServiceDep = Annotated[ProviderService, Depends(_provider_service)]
+AgentServiceDep = Annotated[AgentService, Depends(_agent_service)]
+AgentRunnerDep = Annotated[AgentRunner, Depends(_agent_runner)]
 
 
 def create_app(home: Path | None = None, storage_root: Path | None = None) -> FastAPI:
@@ -90,6 +112,9 @@ def create_app(home: Path | None = None, storage_root: Path | None = None) -> Fa
     db.migrate()
     cipher = CredentialCipher(identity.token)
     providers = ProviderService(db, cipher)
+    agents = AgentService(db, paths)
+    agents.seed_builtin_templates()
+    runner = AgentRunner(db, paths, agents, providers)
     auth_guard = AuthGuard(instance_id=identity.instance_id, token=identity.token)
     event_bus = EventBus()
     pointer = pointer_path(home_dir)
@@ -97,6 +122,7 @@ def create_app(home: Path | None = None, storage_root: Path | None = None) -> Fa
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         yield
+        runner.close()
         db.close()
 
     app = FastAPI(title="freestudio runtime", version=__version__, lifespan=lifespan)
@@ -104,6 +130,8 @@ def create_app(home: Path | None = None, storage_root: Path | None = None) -> Fa
     app.state.identity = identity
     app.state.storage_paths = paths
     app.state.providers = providers
+    app.state.agents = agents
+    app.state.runner = runner
     app.state.auth_guard = auth_guard
     app.state.event_bus = event_bus
 
@@ -328,6 +356,108 @@ def create_app(home: Path | None = None, storage_root: Path | None = None) -> Fa
         provider_service: ProviderServiceDep,
     ) -> ReasoningEffortsOut:
         return provider_service.reasoning_efforts(model_pk)
+
+    @app.get(
+        "/api/v1/templates",
+        response_model=list[TemplateOut],
+        dependencies=[Depends(_require_auth)],
+    )
+    def list_templates(agent_service: AgentServiceDep) -> list[TemplateOut]:
+        return agent_service.list_templates()
+
+    @app.post(
+        "/api/v1/agents",
+        response_model=AgentOut,
+        status_code=status.HTTP_201_CREATED,
+        dependencies=[Depends(_require_auth)],
+    )
+    def create_agent(payload: AgentCreate, agent_service: AgentServiceDep) -> AgentOut:
+        return agent_service.create_agent(payload)
+
+    @app.get(
+        "/api/v1/agents",
+        response_model=list[AgentOut],
+        dependencies=[Depends(_require_auth)],
+    )
+    def list_agents(agent_service: AgentServiceDep) -> list[AgentOut]:
+        return agent_service.list_agents()
+
+    @app.get(
+        "/api/v1/agents/{agent_id}",
+        response_model=AgentOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def get_agent(agent_id: str, agent_service: AgentServiceDep) -> AgentOut:
+        return agent_service.get_agent(agent_id)
+
+    @app.delete(
+        "/api/v1/agents/{agent_id}",
+        status_code=status.HTTP_204_NO_CONTENT,
+        dependencies=[Depends(_require_auth)],
+    )
+    def delete_agent(agent_id: str, agent_service: AgentServiceDep) -> Response:
+        agent_service.delete_agent(agent_id)
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    @app.get(
+        "/api/v1/agents/{agent_id}/sessions",
+        response_model=list[SessionOut],
+        dependencies=[Depends(_require_auth)],
+    )
+    def list_sessions(agent_id: str, agent_service: AgentServiceDep) -> list[SessionOut]:
+        return agent_service.list_sessions(agent_id)
+
+    @app.post(
+        "/api/v1/agents/{agent_id}/sessions",
+        response_model=SessionOut,
+        status_code=status.HTTP_201_CREATED,
+        dependencies=[Depends(_require_auth)],
+    )
+    def create_session(
+        agent_id: str, payload: SessionCreate, agent_service: AgentServiceDep
+    ) -> SessionOut:
+        return agent_service.create_session(agent_id, payload)
+
+    @app.get(
+        "/api/v1/sessions/{session_id}",
+        response_model=SessionOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def get_session(session_id: str, agent_service: AgentServiceDep) -> SessionOut:
+        return agent_service.get_session(session_id)
+
+    @app.get(
+        "/api/v1/sessions/{session_id}/messages",
+        response_model=list[MessageOut],
+        dependencies=[Depends(_require_auth)],
+    )
+    def list_messages(session_id: str, agent_service: AgentServiceDep) -> list[MessageOut]:
+        agent_service.get_session_row(session_id)
+        with db.connection() as conn:
+            rows = conn.execute(
+                "SELECT * FROM messages WHERE session_id=? ORDER BY seq", (session_id,)
+            ).fetchall()
+        return [
+            MessageOut(
+                id=row["id"],
+                session_id=row["session_id"],
+                run_id=row["run_id"],
+                role=row["role"],
+                content=json.loads(row["content_json"]),
+                status=row["status"],
+                created_at=row["created_at"],
+                seq=int(row["seq"]),
+            )
+            for row in rows
+        ]
+
+    @app.post(
+        "/api/v1/sessions/{session_id}/prompt",
+        response_model=PromptOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def prompt(session_id: str, payload: PromptIn, runner: AgentRunnerDep) -> PromptOut:
+        return runner.run_prompt(session_id, payload.content)
 
     @app.get("/api/v1/events", dependencies=[Depends(_require_auth)])
     async def events(request: Request) -> StreamingResponse:
