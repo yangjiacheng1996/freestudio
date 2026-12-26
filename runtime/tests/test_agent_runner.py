@@ -120,6 +120,110 @@ def test_completed_run_records_checkpoint_ref(tmp_path: Path) -> None:
         assert row[0]
 
 
+def test_agent_detail_update_and_validation(tmp_path: Path) -> None:
+    app, headers, _home = _setup_runtime(tmp_path)
+    with TestClient(app) as client:
+        model_a = _create_provider_and_model(client, headers)
+        provider_id = client.get(f"/api/v1/models/{model_a}", headers=headers).json()["provider_id"]
+        model_b = client.post(
+            f"/api/v1/providers/{provider_id}/models",
+            headers=headers,
+            json={
+                "provider_id": provider_id,
+                "model_id": "demo-model-b",
+                "display_name": "Demo Model B",
+                "context_length": 32768,
+            },
+        ).json()["id"]
+        created = client.post(
+            "/api/v1/agents",
+            headers=headers,
+            json={
+                "name": "Editable",
+                "template_id": "code",
+                "model_pks": [model_a, model_b],
+            },
+        ).json()
+        agent_id = created["id"]
+        client.post(
+            "/api/v1/agents",
+            headers=headers,
+            json={"name": "Other", "template_id": "code"},
+        )
+
+        detail = client.get(f"/api/v1/agents/{agent_id}/config", headers=headers)
+        assert detail.status_code == 200, detail.text
+        data = detail.json()
+        assert data["model_pks"] == [model_a, model_b]
+        assert data["default_model_pk"] is None
+        assert data["template_system_prompt"]
+        assert data["system_prompt"] == data["template_system_prompt"]
+
+        conflict = client.patch(
+            f"/api/v1/agents/{agent_id}", headers=headers, json={"name": "other"}
+        )
+        assert conflict.status_code == 409
+
+        updated = client.patch(
+            f"/api/v1/agents/{agent_id}",
+            headers=headers,
+            json={
+                "name": "Edited",
+                "model_pks": [model_a, model_b],
+                "default_model_pk": model_b,
+                "system_prompt": "Custom prompt",
+            },
+        )
+        assert updated.status_code == 200, updated.text
+        updated_data = updated.json()
+        assert updated_data["name"] == "Edited"
+        assert updated_data["default_model_pk"] == model_b
+        assert updated_data["system_prompt"] == "Custom prompt"
+        assert updated_data["template_system_prompt"] != "Custom prompt"
+
+        invalid_default = client.patch(
+            f"/api/v1/agents/{agent_id}",
+            headers=headers,
+            json={"model_pks": [model_a], "default_model_pk": model_b},
+        )
+        assert invalid_default.status_code == 422
+        assert invalid_default.json()["error"]["message"] == "默认模型必须在已选模型中"
+
+        removed_default = client.patch(
+            f"/api/v1/agents/{agent_id}",
+            headers=headers,
+            json={"model_pks": [model_a]},
+        )
+        assert removed_default.status_code == 200
+        assert removed_default.json()["default_model_pk"] is None
+
+        cleared = client.patch(
+            f"/api/v1/agents/{agent_id}",
+            headers=headers,
+            json={"model_pks": [model_a, model_b], "default_model_pk": None},
+        )
+        assert cleared.status_code == 200
+        assert cleared.json()["default_model_pk"] is None
+
+        client.patch(f"/api/v1/models/{model_a}", headers=headers, json={"enabled": False})
+        disabled = client.patch(
+            f"/api/v1/agents/{agent_id}",
+            headers=headers,
+            json={"model_pks": [model_a]},
+        )
+        assert disabled.status_code == 422
+        assert disabled.json()["error"]["message"] == "所选模型不存在或未启用"
+
+        emptied = client.patch(
+            f"/api/v1/agents/{agent_id}",
+            headers=headers,
+            json={"model_pks": []},
+        )
+        assert emptied.status_code == 200
+        assert emptied.json()["model_pks"] == []
+        assert emptied.json()["default_model_pk"] is None
+
+
 def test_delete_agent_removes_agent_and_files(tmp_path: Path) -> None:
     app, headers, home = _setup_runtime(tmp_path)
     with TestClient(app) as client:
