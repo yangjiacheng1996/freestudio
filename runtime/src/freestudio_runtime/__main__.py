@@ -10,6 +10,7 @@ from . import LOCKED_FREECHAIN_VERSION, __version__
 from .app import create_app
 from .config import ensure_storage, pointer_path
 from .instance import load_or_create_instance
+from .network import DEFAULT_RUNTIME_PORT, bind_available_socket
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -18,7 +19,12 @@ def main(argv: list[str] | None = None) -> None:
 
     serve = sub.add_parser("serve", help="start the local runtime HTTP server")
     serve.add_argument("--host", default="127.0.0.1")
-    serve.add_argument("--port", type=int, default=48731)
+    serve.add_argument(
+        "--port",
+        type=int,
+        default=DEFAULT_RUNTIME_PORT,
+        help="starting port; increments until a free port is found",
+    )
     serve.add_argument("--storage-dir", type=Path, default=None)
 
     sub.add_parser("info", help="show runtime storage and instance info")
@@ -34,8 +40,21 @@ def main(argv: list[str] | None = None) -> None:
         print(f"pointer_file: {pointer_path(home)}")
         return
     if args.command == "serve":
-        app = create_app(storage_root=args.storage_dir)
-        uvicorn.run(app, host=args.host, port=args.port, log_level="info")
+        sock, bound_port = bind_available_socket(args.host, args.port)
+        if bound_port != args.port:
+            print(f"port {args.port} is busy, using {bound_port}", file=sys.stderr)
+        try:
+            app = create_app(
+                storage_root=args.storage_dir,
+                runtime_host=args.host,
+                runtime_port=bound_port,
+            )
+            server = uvicorn.Server(
+                uvicorn.Config(app, host=args.host, port=bound_port, log_level="info")
+            )
+            server.run(sockets=[sock])
+        finally:
+            sock.close()
         return
     parser.print_help()
     sys.exit(2)

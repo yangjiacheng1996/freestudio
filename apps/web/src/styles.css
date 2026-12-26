@@ -282,3 +282,127 @@ textarea {
   border-top: 1px solid var(--border);
   padding-top: 0.75rem;
 }
+
+.init-screen {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 2rem;
+  background:
+    radial-gradient(circle at 20% 20%, color-mix(in srgb, var(--accent) 12%, transparent), transparent 45%),
+    radial-gradient(circle at 80% 75%, color-mix(in srgb, var(--accent) 8%, transparent), transparent 45%),
+    var(--bg);
+}
+
+.init-card {
+  width: min(26rem, 100%);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 1.25rem;
+  padding: 2rem 1.75rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.75rem;
+  text-align: center;
+  box-shadow: 0 18px 50px rgba(16, 24, 40, 0.12);
+}
+
+.init-card h1 {
+  margin: 0;
+  font-size: 1.35rem;
+}
+
+.init-logo {
+  width: 3.5rem;
+  height: 3.5rem;
+  border-radius: 1rem;
+  display: grid;
+  place-items: center;
+  font-weight: 700;
+  font-size: 1.1rem;
+  color: #fff;
+  background: var(--accent);
+  animation: init-pulse 1.8s ease-in-out infinite;
+}
+
+.init-logo.failed {
+  background: var(--danger);
+  animation: none;
+}
+
+@keyframes init-pulse {
+  0%,
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 35%, transparent);
+  }
+  50% {
+    transform: scale(1.04);
+    box-shadow: 0 0 0 0.6rem transparent;
+  }
+}
+
+.init-title {
+  margin: 0.25rem 0 0;
+  font-weight: 600;
+}
+
+.init-phase {
+  margin: 0;
+  color: var(--muted);
+  min-height: 1.5em;
+}
+
+.init-error {
+  max-width: 100%;
+  word-break: break-word;
+}
+
+.init-progress {
+  width: 100%;
+  height: 0.4rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--border) 70%, transparent);
+  overflow: hidden;
+}
+
+.init-progress-bar {
+  width: 40%;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--accent) 85%, white),
+    transparent
+  );
+  animation: init-slide 1.5s ease-in-out infinite;
+}
+
+@keyframes init-slide {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(280%);
+  }
+}
+
+.init-tip {
+  margin: 0.25rem 0 0;
+  color: var(--muted);
+  font-size: 0.88rem;
+  animation: init-fade 0.4s ease;
+}
+
+@keyframes init-fade {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
