@@ -281,6 +281,10 @@ function ModelFields({
           />
         </label>
       </div>
+      <p className="hint">
+        上下文长度优先使用供应商返回的元数据；部分 OpenAI-compatible 接口不返回该信息，
+        会根据已知模型规格和供应商推断（例如 MiniMax M3/M4、DeepSeek-Flash 为 1M），也可手动修改。
+      </p>
       <div className="inline-options">
         {(
           [
@@ -457,7 +461,7 @@ function ModelAccordion({
         <strong>{model.display_name}</strong>
         <span className="model-id">{model.model_id}</span>
         <small>
-          context {model.context_length}
+          context {model.context_length.toLocaleString()}
           {vision ? " · 视觉" : ""}
         </small>
         <label className="model-toggle" onClick={(event) => event.stopPropagation()}>
@@ -702,7 +706,7 @@ export function SettingsPage({ client }: SettingsPageProps): ReactElement {
         try {
           const discovered = await client.discoverModels(provider.id);
           await loadProviders(provider.id);
-          setMessage(`已自动获取 ${discovered.length} 个模型`);
+          setMessage(`已自动获取 ${discovered.length} 个模型（同步更新上下文长度等模型信息）`);
         } catch (error) {
           setMessage(`供应商已保存，但获取模型失败：${errorText(error)}`);
         }
@@ -724,7 +728,7 @@ export function SettingsPage({ client }: SettingsPageProps): ReactElement {
     try {
       const discovered = await client.discoverModels(providerId);
       await loadProviders(providerId);
-      setMessage(`已自动获取 ${discovered.length} 个模型`);
+      setMessage(`已自动获取 ${discovered.length} 个模型（同步更新上下文长度等模型信息）`);
     } catch (error) {
       setMessage(`获取模型失败：${errorText(error)}`);
     }
