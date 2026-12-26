@@ -215,8 +215,15 @@ export interface PromptResult {
   run_id: string;
   assistant_message_id: string | null;
   content: string;
-  status: "completed" | "interrupted";
+  status: "completed" | "interrupted" | "cancelled";
   interaction: InteractionApiModel | null;
+}
+
+export interface SessionInterruptResult {
+  session_id: string;
+  cancelled: boolean;
+  run_id: string | null;
+  message: string;
 }
 
 export interface RuntimeEvent {
@@ -511,6 +518,12 @@ export class RuntimeClient {
     return this.request<PromptResult>(`/sessions/${sessionId}/prompt`, {
       method: "POST",
       body: JSON.stringify(input),
+    });
+  }
+
+  async interruptSession(sessionId: string): Promise<SessionInterruptResult> {
+    return this.request<SessionInterruptResult>(`/sessions/${sessionId}/interrupt`, {
+      method: "POST",
     });
   }
 
