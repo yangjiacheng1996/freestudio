@@ -28,6 +28,7 @@ from .schemas import (
     AgentDetailOut,
     AgentOut,
     AgentUpdate,
+    DirectoryListingOut,
     HealthOut,
     InteractionOut,
     InteractionReplyIn,
@@ -52,6 +53,8 @@ from .schemas import (
     ToolCallOut,
     ToolPermissionsOut,
     ToolPermissionsUpdate,
+    WorkspaceExternalIn,
+    WorkspaceOut,
 )
 from .security import (
     INSTANCE_HEADER,
@@ -458,6 +461,45 @@ def create_app(
         return agent_service.update_agent(agent_id, payload)
 
     @app.get(
+        "/api/v1/agents/{agent_id}/workspace",
+        response_model=WorkspaceOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def get_agent_workspace(agent_id: str, agent_service: AgentServiceDep) -> WorkspaceOut:
+        return agent_service.get_workspace(agent_id)
+
+    @app.post(
+        "/api/v1/agents/{agent_id}/workspace/external",
+        response_model=WorkspaceOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def set_agent_external_workspace(
+        agent_id: str,
+        payload: WorkspaceExternalIn,
+        agent_service: AgentServiceDep,
+    ) -> WorkspaceOut:
+        return agent_service.set_external_workspace(agent_id, payload.path)
+
+    @app.post(
+        "/api/v1/agents/{agent_id}/workspace/reset",
+        response_model=WorkspaceOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def reset_agent_workspace(agent_id: str, agent_service: AgentServiceDep) -> WorkspaceOut:
+        return agent_service.reset_workspace(agent_id)
+
+    @app.get(
+        "/api/v1/fs/directories",
+        response_model=DirectoryListingOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def list_directories(
+        agent_service: AgentServiceDep,
+        path: Annotated[str | None, Query()] = None,
+    ) -> DirectoryListingOut:
+        return agent_service.list_directories(path)
+
+    @app.get(
         "/api/v1/agents/{agent_id}/tool-permissions",
         response_model=ToolPermissionsOut,
         dependencies=[Depends(_require_auth)],
@@ -574,7 +616,7 @@ def create_app(
         dependencies=[Depends(_require_auth)],
     )
     def prompt(session_id: str, payload: PromptIn, runner: AgentRunnerDep) -> PromptOut:
-        return runner.run_prompt(session_id, payload.content)
+        return runner.run_prompt(session_id, payload.content, payload.images)
 
     @app.post(
         "/api/v1/sessions/{session_id}/interrupt",

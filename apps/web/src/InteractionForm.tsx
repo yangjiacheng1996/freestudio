@@ -2,7 +2,6 @@ import type {
   InteractionApiModel,
   InteractionQuestion,
   InteractionReply,
-  QuestionOption,
 } from "@freestudio/core";
 import { useState, type FormEvent, type ReactElement } from "react";
 
@@ -29,9 +28,27 @@ function initialAnswers(questions: InteractionQuestion[]): Record<string, unknow
   return answers;
 }
 
-function optionLabel(options: QuestionOption[] | undefined, value: unknown): string {
-  const found = options?.find((option) => option.value === value);
-  return found?.label ?? String(value);
+function effectiveAnswer(
+  question: InteractionQuestion,
+  answers: Record<string, unknown>,
+  customValues: Record<string, string>,
+): unknown {
+  const value = answers[question.id];
+  const custom = (customValues[question.id] ?? "").trim();
+  if (question.type === "single_select") {
+    if (custom) {
+      return custom;
+    }
+    return typeof value === "string" ? value : "";
+  }
+  if (question.type === "multi_select") {
+    const selected = Array.isArray(value) ? value.filter((item) => typeof item === "string") : [];
+    if (custom && !selected.includes(custom)) {
+      return [...selected, custom];
+    }
+    return selected;
+  }
+  return value;
 }
 
 function isRequiredValid(question: InteractionQuestion, value: unknown): boolean {
@@ -47,6 +64,45 @@ function isRequiredValid(question: InteractionQuestion, value: unknown): boolean
   return typeof value === "string" && value.trim().length > 0;
 }
 
+function displayInteractionTitle(request: InteractionApiModel["request"]): string {
+  if (request.kind === "question" && request.title === "Agent question") {
+    return "需要你的回答";
+  }
+  return request.title;
+}
+
+function displayInteractionDescription(request: InteractionApiModel["request"]): string {
+  if (
+    request.kind === "question" &&
+    request.description === "The agent needs your input to continue."
+  ) {
+    return "点击选项直接作为回答，或在下方输入自定义答案后提交。";
+  }
+  return request.description ?? "";
+}
+
+function collectAnswers(
+  questions: InteractionQuestion[],
+  answers: Record<string, unknown>,
+  customValues: Record<string, string>,
+): { answers: Record<string, unknown>; missingLabel: string | null } {
+  const finalAnswers: Record<string, unknown> = {};
+  for (const question of questions) {
+    const value = effectiveAnswer(question, answers, customValues);
+    if (!isRequiredValid(question, value)) {
+      return { answers: finalAnswers, missingLabel: question.label };
+    }
+    if (Array.isArray(value)) {
+      if (value.length > 0) {
+        finalAnswers[question.id] = value;
+      }
+    } else if (value !== "" && value !== undefined) {
+      finalAnswers[question.id] = value;
+    }
+  }
+  return { answers: finalAnswers, missingLabel: null };
+}
+
 export function InteractionForm({
   interaction,
   disabled,
@@ -54,6 +110,7 @@ export function InteractionForm({
   onCancel,
 }: InteractionFormProps): ReactElement {
   const request = interaction.request;
+  const isQuestion = request.kind === "question";
   const [answers, setAnswers] = useState<Record<string, unknown>>(() =>
     initialAnswers(request.questions),
   );
@@ -64,36 +121,58 @@ export function InteractionForm({
     setAnswers((current) => ({ ...current, [questionId]: value }));
   }
 
+  function setCustomValue(questionId: string, value: string): void {
+    setCustomValues((current) => ({ ...current, [questionId]: value }));
+  }
+
+  function handleOptionClick(question: InteractionQuestion, optionValue: string): void {
+    const current = answers[question.id];
+    if (question.type === "single_select") {
+      const nextAnswers = { ...answers, [question.id]: optionValue };
+      const nextCustomValues = { ...customValues, [question.id]: "" };
+      setAnswers(nextAnswers);
+      setCustomValues(nextCustomValues);
+      setValidationError(null);
+      const collected = collectAnswers(request.questions, nextAnswers, nextCustomValues);
+      if (!collected.missingLabel) {
+        onSubmit({
+          version: request.version ?? 1,
+          id: interaction.id,
+          cancelled: false,
+          answers: collected.answers,
+        });
+      }
+      return;
+    }
+    if (question.type === "multi_select") {
+      const selected = Array.isArray(current) ? current.filter((item) => typeof item === "string") : [];
+      const next = selected.includes(optionValue)
+        ? selected.filter((item) => item !== optionValue)
+        : [...selected, optionValue];
+      setAnswer(question.id, next);
+    }
+  }
+
+  function handleCustomChange(question: InteractionQuestion, value: string): void {
+    setCustomValue(question.id, value);
+    if (question.type === "single_select" && value.trim()) {
+      setAnswer(question.id, "");
+    }
+  }
+
   function handleSubmit(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
-    const finalAnswers: Record<string, unknown> = {};
-    for (const question of request.questions) {
-      let value = answers[question.id];
-      if (question.type === "single_select" && value === "__custom__") {
-        value = customValues[question.id] ?? "";
-      }
-      if (question.type === "multi_select") {
-        const selected = Array.isArray(value) ? [...value] : [];
-        const custom = (customValues[question.id] ?? "")
-          .split(",")
-          .map((item) => item.trim())
-          .filter(Boolean);
-        value = [...selected, ...custom];
-      }
-      if (!isRequiredValid(question, value)) {
-        setValidationError(`请回答必填问题：${question.label}`);
-        return;
-      }
-      if (value !== "" && value !== undefined) {
-        finalAnswers[question.id] = value;
-      }
+    const collected = collectAnswers(request.questions, answers, customValues);
+    if (collected.missingLabel) {
+      setValidationError(`请回答必填问题：${collected.missingLabel}`);
+      return;
     }
     setValidationError(null);
     onSubmit({
       version: request.version ?? 1,
       id: interaction.id,
       cancelled: false,
-      answers: finalAnswers,
+      answers: collected.answers,
     });
   }
 
@@ -107,107 +186,124 @@ export function InteractionForm({
   }
 
   return (
-    <form className="interaction-form" onSubmit={handleSubmit}>
+    <form
+      className={isQuestion ? "interaction-form question-interaction" : "interaction-form"}
+      onSubmit={handleSubmit}
+    >
       <div className="interaction-heading">
-        <strong>{request.title}</strong>
-        {request.kind === "tool_approval" ? <span className="badge">工具审批</span> : null}
+        <strong>{displayInteractionTitle(request)}</strong>
+        {request.kind === "tool_approval" ? (
+          <span className="badge">工具审批</span>
+        ) : (
+          <span className="badge">提问</span>
+        )}
       </div>
-      {request.description ? <p className="interaction-description">{request.description}</p> : null}
+      {displayInteractionDescription(request) ? (
+        <p className="interaction-description">{displayInteractionDescription(request)}</p>
+      ) : null}
       {request.questions.map((question) => {
         const value = answers[question.id];
+        const options = (question.options ?? []).slice(0, 4);
+        const showCustomInput = isQuestion && question.type !== "text" && question.type !== "boolean"
+          ? true
+          : question.allow_custom;
         return (
           <div className="question-block" key={question.id}>
-            <label className="question-label">{question.label}</label>
-            {question.type === "single_select" ? (
-              <>
-                <select
-                  value={typeof value === "string" ? value : ""}
-                  onChange={(event) => setAnswer(question.id, event.target.value)}
-                  disabled={disabled}
-                >
-                  <option value="">请选择</option>
-                  {(question.options ?? []).map((option) => (
-                    <option key={option.value} value={option.value}>
-                      {option.label}
-                    </option>
-                  ))}
-                  {question.allow_custom ? <option value="__custom__">其他（自定义输入）</option> : null}
-                </select>
-                {value === "__custom__" ? (
-                  <input
-                    placeholder="请输入自定义答案"
-                    value={customValues[question.id] ?? ""}
-                    onChange={(event) =>
-                      setCustomValues((current) => ({
-                        ...current,
-                        [question.id]: event.target.value,
-                      }))
-                    }
-                    disabled={disabled}
-                  />
-                ) : null}
-              </>
+            <div className="question-label">{question.label}</div>
+
+            {question.type === "single_select" || question.type === "multi_select" ? (
+              <div className="question-options" role="group" aria-label={question.label}>
+                {options.map((option, index) => {
+                  const selected =
+                    question.type === "single_select"
+                      ? value === option.value
+                      : Array.isArray(value) && value.includes(option.value);
+                  return (
+                    <button
+                      key={option.value}
+                      type="button"
+                      className={selected ? "question-option selected" : "question-option"}
+                      aria-pressed={selected}
+                      disabled={disabled}
+                      onClick={() => handleOptionClick(question, option.value)}
+                    >
+                      <span className="question-option-key">{index + 1}</span>
+                      <span className="question-option-content">
+                        <strong>{option.label}</strong>
+                        {option.description ? <small>{option.description}</small> : null}
+                      </span>
+                      {selected ? (
+                        <span className="question-option-check" aria-hidden="true">
+                          ✓
+                        </span>
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </div>
             ) : null}
-            {question.type === "multi_select" ? (
-              <>
-                <div className="options-list">
-                  {(question.options ?? []).map((option) => {
-                    const selected = Array.isArray(value) ? value : [];
-                    const checked = selected.includes(option.value);
-                    return (
-                      <label className="checkbox-option" key={option.value}>
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          disabled={disabled}
-                          onChange={(event) => {
-                            const next = event.target.checked
-                              ? [...selected, option.value]
-                              : selected.filter((item) => item !== option.value);
-                            setAnswer(question.id, next);
-                          }}
-                        />
-                        <span>{option.label}</span>
-                      </label>
-                    );
-                  })}
-                </div>
-                {question.allow_custom ? (
-                  <input
-                    placeholder="自定义值（多个用英文逗号分隔）"
-                    value={customValues[question.id] ?? ""}
-                    onChange={(event) =>
-                      setCustomValues((current) => ({
-                        ...current,
-                        [question.id]: event.target.value,
-                      }))
-                    }
-                    disabled={disabled}
-                  />
-                ) : null}
-              </>
+
+            {showCustomInput ? (
+              <input
+                className="question-custom-input"
+                placeholder={
+                  question.type === "multi_select"
+                    ? "自定义答案（可补充选项）..."
+                    : "或输入自定义答案..."
+                }
+                value={customValues[question.id] ?? ""}
+                onChange={(event) => handleCustomChange(question, event.target.value)}
+                disabled={disabled}
+                aria-label={`${question.label} 自定义答案`}
+              />
             ) : null}
+
             {question.type === "text" ? (
               <textarea
                 rows={3}
+                placeholder="请输入回答..."
                 value={typeof value === "string" ? value : ""}
                 onChange={(event) => setAnswer(question.id, event.target.value)}
                 disabled={disabled}
+                aria-label={question.label}
               />
             ) : null}
+
             {question.type === "boolean" ? (
-              <label className="checkbox-option">
-                <input
-                  type="checkbox"
-                  checked={value === true}
-                  disabled={disabled}
-                  onChange={(event) => setAnswer(question.id, event.target.checked)}
-                />
-                <span>是</span>
-              </label>
+              <div className="question-options" role="group" aria-label={question.label}>
+                {[
+                  { value: true, label: "是" },
+                  { value: false, label: "否" },
+                ].map((option, index) => {
+                  const selected = value === option.value;
+                  return (
+                    <button
+                      key={String(option.value)}
+                      type="button"
+                      className={selected ? "question-option selected" : "question-option"}
+                      aria-pressed={selected}
+                      disabled={disabled}
+                      onClick={() => setAnswer(question.id, option.value)}
+                    >
+                      <span className="question-option-key">{index + 1}</span>
+                      <span className="question-option-content">
+                        <strong>{option.label}</strong>
+                      </span>
+                      {selected ? (
+                        <span className="question-option-check" aria-hidden="true">
+                          ✓
+                        </span>
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </div>
             ) : null}
+
             {Array.isArray(value) && question.type === "multi_select" ? (
-              <small>已选：{value.map((item) => optionLabel(question.options, item)).join("、")}</small>
+              <small className="question-selected-hint">
+                已选：{value.length > 0 ? `${value.length} 项` : "未选择"}
+              </small>
             ) : null}
           </div>
         );
