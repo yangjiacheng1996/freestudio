@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+import threading
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -29,11 +30,18 @@ from freegraph.persistence import SqliteSaver
 
 from .agents import AgentService
 from .browser import make_browser_tools
+from .cancellation import CancellationMiddleware, RunCancelled
 from .config import StoragePaths
 from .db import Database
 from .errors import ApiError
 from .providers import ProviderService
-from .schemas import InteractionOut, InteractionReplyIn, PromptOut, ToolCallOut
+from .schemas import (
+    InteractionOut,
+    InteractionReplyIn,
+    PromptOut,
+    SessionInterruptOut,
+    ToolCallOut,
+)
 from .shell import WorkspaceShellToolMiddleware
 
 ModelFactory = Callable[[dict[str, Any], Any, Any], BaseChatModel]
@@ -60,6 +68,8 @@ class AgentRunner:
         self._checkpoint_conn = sqlite3.connect(str(db.path), check_same_thread=False)
         self.checkpointer = register_message_types(SqliteSaver(self._checkpoint_conn))
         self.model_factory: ModelFactory = self._default_model_factory
+        self._cancel_lock = threading.Lock()
+        self._cancel_events: dict[str, threading.Event] = {}
 
     def close(self) -> None:
         self._checkpoint_conn.close()
@@ -201,7 +211,12 @@ class AgentRunner:
         parts.reverse()
         return "\n\n".join(parts)
 
-    def build_agent(self, agent_config: dict[str, Any], workspace: Path) -> tuple[Any, Any, Any]:
+    def build_agent(
+        self,
+        agent_config: dict[str, Any],
+        workspace: Path,
+        cancel_event: threading.Event | None = None,
+    ) -> tuple[Any, Any, Any]:
         provider_row, model_row = self._resolve_model_rows(agent_config)
         model = self.model_factory(agent_config, provider_row, model_row)
 
@@ -250,6 +265,8 @@ class AgentRunner:
             ),
             AskUserQuestionMiddleware(),
         ]
+        if cancel_event is not None:
+            middleware.insert(0, CancellationMiddleware(cancel_event))
         system_prompt = str(agent_config.get("system_prompt", ""))
         agents_md = self._load_agents_md(workspace)
         if agents_md:
@@ -548,11 +565,11 @@ class AgentRunner:
                             "status": status,
                             "risk_level": risk_level,
                         }
-                        events.append(("tool_call.started", payload_base))
+                        events.append(("tool.call.started", payload_base))
                         follow_up = {
-                            "awaiting_approval": "tool_call.awaiting_approval",
-                            "completed": "tool_call.completed",
-                            "failed": "tool_call.failed",
+                            "awaiting_approval": "tool.call.awaiting_approval",
+                            "completed": "tool.call.completed",
+                            "failed": "tool.call.failed",
                         }.get(status)
                         if follow_up:
                             events.append((follow_up, payload_base))
@@ -571,10 +588,10 @@ class AgentRunner:
                             ),
                         )
                         event_type = {
-                            "completed": "tool_call.completed",
-                            "failed": "tool_call.failed",
-                            "awaiting_approval": "tool_call.awaiting_approval",
-                        }.get(status, "tool_call.updated")
+                            "completed": "tool.call.completed",
+                            "failed": "tool.call.failed",
+                            "awaiting_approval": "tool.call.awaiting_approval",
+                        }.get(status, "tool.call.updated")
                         events.append(
                             (
                                 event_type,
@@ -811,12 +828,25 @@ class AgentRunner:
         self._append_event(session_id, "run.started", {"run_id": run_id}, run_id)
         self._ensure_auto_title(session_id, agent_config, content)
 
+        cancel_event = threading.Event()
+        with self._cancel_lock:
+            self._cancel_events[session_id] = cancel_event
+        graph: Any = None
         try:
-            graph, _provider_row, _model_row = self.build_agent(agent_config, workspace)
+            if cancel_event.is_set():
+                raise RunCancelled("Run cancelled by user")
+            graph, _provider_row, _model_row = self.build_agent(
+                agent_config, workspace, cancel_event
+            )
             result = graph.invoke(
                 {"messages": [HumanMessage(content=content)]},
                 config={"configurable": {"thread_id": session_id}},
             )
+            if cancel_event.is_set():
+                raise RunCancelled("Run cancelled by user")
+        except RunCancelled:
+            self._cancel_run(session_id, run_id, graph, agent_config)
+            return PromptOut(run_id=run_id, status="cancelled")
         except ApiError as exc:
             self._fail_run(session_id, run_id, exc=exc, code=exc.code)
             raise
@@ -833,6 +863,10 @@ class AgentRunner:
                 message=f"Agent 执行失败: {type(exc).__name__}: {exc}",
                 status_code=502,
             ) from exc
+        finally:
+            with self._cancel_lock:
+                if self._cancel_events.get(session_id) is cancel_event:
+                    del self._cancel_events[session_id]
 
         return self._handle_graph_outcome(session_id, run_id, graph, result, agent_config)
 
@@ -884,12 +918,25 @@ class AgentRunner:
             run_id,
         )
 
+        cancel_event = threading.Event()
+        with self._cancel_lock:
+            self._cancel_events[session_id] = cancel_event
+        graph: Any = None
         try:
-            graph, _provider_row, _model_row = self.build_agent(agent_config, workspace)
+            if cancel_event.is_set():
+                raise RunCancelled("Run cancelled by user")
+            graph, _provider_row, _model_row = self.build_agent(
+                agent_config, workspace, cancel_event
+            )
             result = graph.invoke(
                 resume_with_interaction(response),
                 config={"configurable": {"thread_id": session_id}},
             )
+            if cancel_event.is_set():
+                raise RunCancelled("Run cancelled by user")
+        except RunCancelled:
+            self._cancel_run(session_id, run_id, graph, agent_config)
+            return PromptOut(run_id=run_id, status="cancelled")
         except ApiError as exc:
             self._fail_run(session_id, run_id, exc=exc, code=exc.code)
             raise
@@ -900,8 +947,148 @@ class AgentRunner:
                 message=f"Agent 恢复执行失败: {type(exc).__name__}: {exc}",
                 status_code=502,
             ) from exc
+        finally:
+            with self._cancel_lock:
+                if self._cancel_events.get(session_id) is cancel_event:
+                    del self._cancel_events[session_id]
 
         return self._handle_graph_outcome(session_id, run_id, graph, result, agent_config)
+
+    def request_cancel(self, session_id: str) -> SessionInterruptOut:
+        self.agents.get_session_row(session_id)
+        with self._cancel_lock:
+            cancel_event = self._cancel_events.get(session_id)
+            if cancel_event is not None:
+                cancel_event.set()
+        if cancel_event is not None:
+            with self.db.connection() as conn:
+                row = conn.execute(
+                    "SELECT id FROM runs WHERE session_id=? AND status='running' "
+                    "ORDER BY rowid DESC LIMIT 1",
+                    (session_id,),
+                ).fetchone()
+            return SessionInterruptOut(
+                session_id=session_id,
+                cancelled=True,
+                run_id=str(row["id"]) if row is not None else None,
+                message="已发送取消请求",
+            )
+
+        with self.db.connection() as conn:
+            pending = conn.execute(
+                "SELECT * FROM interactions WHERE session_id=? AND status='pending' "
+                "ORDER BY rowid DESC",
+                (session_id,),
+            ).fetchall()
+        if pending:
+            now = _now()
+            run_id = str(pending[0]["run_id"]) if pending[0]["run_id"] else None
+            responses: list[tuple[str, dict[str, Any]]] = []
+            with self.db.connection() as conn:
+                for row in pending:
+                    response = {
+                        "version": 1,
+                        "id": row["id"],
+                        "cancelled": True,
+                        "answers": {},
+                    }
+                    conn.execute(
+                        "UPDATE interactions SET response_json=?, status='cancelled', "
+                        "resolved_at=? WHERE id=?",
+                        (json.dumps(response, ensure_ascii=False), now, row["id"]),
+                    )
+                    responses.append((str(row["id"]), response))
+                if run_id:
+                    conn.execute(
+                        "UPDATE runs SET status='cancelled', finished_at=?, "
+                        "error_code='run.cancelled', error_message='用户取消运行', "
+                        "checkpoint_ref=? WHERE id=?",
+                        (now, self._latest_checkpoint_id(session_id), run_id),
+                    )
+                    conn.execute(
+                        "UPDATE tool_calls SET status='cancelled', finished_at=? "
+                        "WHERE run_id=? AND status IN ('pending','awaiting_approval','running')",
+                        (now, run_id),
+                    )
+                conn.execute(
+                    "UPDATE sessions SET status='idle', updated_at=? WHERE id=?",
+                    (now, session_id),
+                )
+                conn.commit()
+            for interaction_id, response in responses:
+                self._append_event(
+                    session_id,
+                    "interaction.cancelled",
+                    {"interaction_id": interaction_id, "response": response},
+                    run_id,
+                )
+            if run_id:
+                self._append_event(
+                    session_id,
+                    "run.cancelled",
+                    {"run_id": run_id, "status": "cancelled"},
+                    run_id,
+                )
+            return SessionInterruptOut(
+                session_id=session_id,
+                cancelled=True,
+                run_id=run_id,
+                message="已取消等待中的审批",
+            )
+        return SessionInterruptOut(
+            session_id=session_id,
+            cancelled=False,
+            message="当前会话没有运行中的任务",
+        )
+
+    def _cancel_run(
+        self,
+        session_id: str,
+        run_id: str,
+        graph: Any | None = None,
+        agent_config: dict[str, Any] | None = None,
+    ) -> None:
+        if graph is not None and agent_config is not None:
+            try:
+                self._sync_tool_calls(session_id, run_id, graph, agent_config, None)
+            except Exception as exc:
+                logger.warning(
+                    "tool call sync during cancellation failed session=%s run=%s: %s",
+                    session_id,
+                    run_id,
+                    exc,
+                )
+        now = _now()
+        checkpoint_ref = self._latest_checkpoint_id(session_id)
+        with self.db.connection() as conn:
+            conn.execute(
+                "UPDATE runs SET status='cancelled', finished_at=?, "
+                "error_code='run.cancelled', error_message='用户取消运行', "
+                "checkpoint_ref=? WHERE id=?",
+                (now, checkpoint_ref, run_id),
+            )
+            conn.execute(
+                "UPDATE tool_calls SET status='cancelled', finished_at=? "
+                "WHERE run_id=? AND status IN ('pending','awaiting_approval','running')",
+                (now, run_id),
+            )
+            conn.execute(
+                "UPDATE sessions SET status='idle', updated_at=? WHERE id=?",
+                (now, session_id),
+            )
+            conn.commit()
+        logger.info(
+            "run.cancelled session=%s run=%s checkpoint=%s",
+            session_id,
+            run_id,
+            checkpoint_ref,
+        )
+        self._append_event(
+            session_id,
+            "run.cancelled",
+            {"run_id": run_id, "status": "cancelled"},
+            run_id,
+        )
 
     def _fail_run(
         self,
