@@ -6,8 +6,7 @@ import path from "node:path";
 import { app, BrowserWindow, ipcMain, shell } from "electron";
 
 const RUNTIME_HOST = "127.0.0.1";
-const RUNTIME_PORT = 48731;
-const RUNTIME_BASE_URL = `http://${RUNTIME_HOST}:${RUNTIME_PORT}`;
+const DEFAULT_RUNTIME_PORT = 20001;
 const CONFIG_PATH = path.join(os.homedir(), ".freestudio.toml");
 
 interface RuntimeConnection {
@@ -45,17 +44,35 @@ function parseFlatToml(text: string): Record<string, string> {
   return result;
 }
 
-function readInstanceConfig(): { instanceId: string; token: string } | null {
+interface InstanceConfig {
+  instanceId: string;
+  token: string;
+  host: string;
+  port: number;
+}
+
+function readInstanceConfig(): InstanceConfig | null {
   if (!fs.existsSync(CONFIG_PATH)) {
     return null;
   }
   const parsed = parseFlatToml(fs.readFileSync(CONFIG_PATH, "utf8"));
   const instanceId = parsed["instance_id"];
   const token = parsed["token"];
-  if (!instanceId || !token) {
+  const host = parsed["runtime_host"] ?? RUNTIME_HOST;
+  const portRaw = parsed["runtime_port"];
+  const port = portRaw ? Number(portRaw) : Number.NaN;
+  if (!instanceId || !token || !Number.isInteger(port) || port <= 0) {
     return null;
   }
-  return { instanceId, token };
+  return { instanceId, token, host, port };
+}
+
+function connectionFor(config: InstanceConfig): RuntimeConnection {
+  return {
+    baseUrl: `http://${config.host}:${config.port}`,
+    instanceId: config.instanceId,
+    token: config.token,
+  };
 }
 
 function findPython(): { command: string; cwd: string } {
@@ -101,11 +118,7 @@ async function tryExistingConnection(): Promise<RuntimeConnection | null> {
   if (!config) {
     return null;
   }
-  const connection: RuntimeConnection = {
-    baseUrl: RUNTIME_BASE_URL,
-    instanceId: config.instanceId,
-    token: config.token,
-  };
+  const connection = connectionFor(config);
   try {
     await healthCheck(connection);
     return connection;
@@ -128,7 +141,7 @@ function startRuntimeProcess(): void {
       "--host",
       RUNTIME_HOST,
       "--port",
-      String(RUNTIME_PORT),
+      String(DEFAULT_RUNTIME_PORT),
     ],
     {
       cwd: python.cwd,
@@ -173,11 +186,7 @@ async function ensureRuntimeConnection(): Promise<RuntimeConnection> {
       if (!config) {
         continue;
       }
-      const connection: RuntimeConnection = {
-        baseUrl: RUNTIME_BASE_URL,
-        instanceId: config.instanceId,
-        token: config.token,
-      };
+      const connection = connectionFor(config);
       try {
         await healthCheck(connection);
         return connection;
