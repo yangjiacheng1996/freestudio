@@ -6,6 +6,8 @@ import {
   type AgentApiModel,
   type InteractionApiModel,
   type MessageApiModel,
+  type ModelApiModel,
+  type ProviderApiModel,
   type RuntimeConnection,
   type SessionApiModel,
   type TemplateApiModel,
@@ -28,6 +30,9 @@ interface AppState {
   alertMessage: string | null;
   templates: TemplateApiModel[];
   agents: AgentApiModel[];
+  providers: ProviderApiModel[];
+  models: ModelApiModel[];
+  selectedProviderId: string | null;
   sessions: SessionApiModel[];
   activeAgentId: string | null;
   activeSessionId: string | null;
@@ -39,8 +44,17 @@ interface AppState {
 
   connect(connection: RuntimeConnection): Promise<boolean>;
   refreshAgents(): Promise<void>;
+  loadProviders(selectId?: string | null): Promise<void>;
+  selectProvider(providerId: string | null): Promise<void>;
+  refreshModels(): Promise<void>;
   selectAgent(agentId: string): Promise<void>;
-  createAgent(name: string, templateId: string): Promise<void>;
+  createAgent(
+    name: string,
+    templateId: string,
+    modelPks: string[],
+    defaultModelPk?: string | null,
+  ): Promise<void>;
+  deleteAgent(agentId: string): Promise<void>;
   createSession(title?: string): Promise<void>;
   renameSession(sessionId: string, title: string): Promise<void>;
   deleteSession(sessionId: string): Promise<void>;
@@ -58,6 +72,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   alertMessage: null,
   templates: [],
   agents: [],
+  providers: [],
+  models: [],
+  selectedProviderId: null,
   sessions: [],
   activeAgentId: null,
   activeSessionId: null,
@@ -106,6 +123,53 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
+  async loadProviders(selectId) {
+    const { client } = get();
+    if (!client) {
+      return;
+    }
+    try {
+      const providers = await client.listProviders();
+      const current = get().selectedProviderId;
+      let selected = selectId !== undefined ? selectId : current;
+      if (selected && !providers.some((provider) => provider.id === selected)) {
+        selected = providers[0]?.id ?? null;
+      }
+      if (selected === null && selectId === undefined && providers.length > 0) {
+        selected = providers[0]?.id ?? null;
+      }
+      set({ providers, selectedProviderId: selected, error: null });
+      set({ models: selected ? await client.listModels(selected) : [] });
+    } catch (error) {
+      set({ error: formatError(error) });
+    }
+  },
+
+  async selectProvider(providerId) {
+    set({ selectedProviderId: providerId, models: [] });
+    const { client } = get();
+    if (!client || !providerId) {
+      return;
+    }
+    try {
+      set({ models: await client.listModels(providerId), error: null });
+    } catch (error) {
+      set({ error: formatError(error) });
+    }
+  },
+
+  async refreshModels() {
+    const { client, selectedProviderId } = get();
+    if (!client || !selectedProviderId) {
+      return;
+    }
+    try {
+      set({ models: await client.listModels(selectedProviderId), error: null });
+    } catch (error) {
+      set({ error: formatError(error) });
+    }
+  },
+
   async selectAgent(agentId) {
     get().streamAbort?.abort();
     if (!agentId) {
@@ -142,15 +206,45 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  async createAgent(name, templateId) {
+  async createAgent(name, templateId, modelPks, defaultModelPk) {
     const { client } = get();
     if (!client) {
       return;
     }
     try {
-      const agent = await client.createAgent({ name, template_id: templateId });
+      const agent = await client.createAgent({
+        name,
+        template_id: templateId,
+        model_pks: modelPks,
+        default_model_pk: defaultModelPk || null,
+      });
       await get().refreshAgents();
       await get().selectAgent(agent.id);
+      set({ error: null });
+    } catch (error) {
+      set({ error: formatError(error) });
+    }
+  },
+
+  async deleteAgent(agentId) {
+    const { client, activeAgentId } = get();
+    if (!client) {
+      return;
+    }
+    try {
+      await client.deleteAgent(agentId);
+      if (activeAgentId === agentId) {
+        get().streamAbort?.abort();
+        set({
+          activeAgentId: null,
+          activeSessionId: null,
+          sessions: [],
+          messages: [],
+          interactions: [],
+          streamAbort: null,
+        });
+      }
+      await get().refreshAgents();
       set({ error: null });
     } catch (error) {
       set({ error: formatError(error) });
@@ -241,11 +335,23 @@ export const useAppStore = create<AppState>((set, get) => ({
       streamAbort: controller,
     });
     await get().refreshSession();
-    const { client, activeAgentId } = get();
+    const { client } = get();
     if (!client) {
       return;
     }
     void (async () => {
+      let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+      const scheduleRefresh = (): void => {
+        if (refreshTimer !== null) {
+          return;
+        }
+        refreshTimer = setTimeout(() => {
+          refreshTimer = null;
+          if (!controller.signal.aborted) {
+            void get().refreshSession();
+          }
+        }, 80);
+      };
       try {
         for await (const event of client.streamEvents(sessionId, {
           signal: controller.signal,
@@ -254,6 +360,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             break;
           }
           if (
+            event.type === "session.updated" ||
             event.type === "message.user" ||
             event.type === "message.completed" ||
             event.type === "interaction.requested" ||
@@ -261,16 +368,16 @@ export const useAppStore = create<AppState>((set, get) => ({
             event.type === "run.completed" ||
             event.type === "run.failed"
           ) {
-            await get().refreshSession();
-            if (activeAgentId) {
-              const sessions = await client.listSessions(activeAgentId);
-              set({ sessions });
-            }
+            scheduleRefresh();
           }
         }
       } catch (error) {
         if (!controller.signal.aborted) {
           set({ error: formatError(error) });
+        }
+      } finally {
+        if (refreshTimer !== null) {
+          clearTimeout(refreshTimer);
         }
       }
     })();
