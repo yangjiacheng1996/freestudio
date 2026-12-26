@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, Request, Response, status
+from fastapi import Depends, FastAPI, Query, Request, Response, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 
@@ -26,6 +27,8 @@ from .schemas import (
     AgentCreate,
     AgentOut,
     HealthOut,
+    InteractionOut,
+    InteractionReplyIn,
     MessageOut,
     ModelCreate,
     ModelOut,
@@ -51,26 +54,6 @@ from .security import (
 )
 
 PROTOCOL_VERSION = 1
-
-
-class EventBus:
-    def __init__(self) -> None:
-        self._subscribers: set[asyncio.Queue[dict[str, object]]] = set()
-
-    async def subscribe(self) -> asyncio.Queue[dict[str, object]]:
-        queue: asyncio.Queue[dict[str, object]] = asyncio.Queue(maxsize=256)
-        self._subscribers.add(queue)
-        return queue
-
-    def unsubscribe(self, queue: asyncio.Queue[dict[str, object]]) -> None:
-        self._subscribers.discard(queue)
-
-    async def publish(self, event: dict[str, object]) -> None:
-        for queue in list(self._subscribers):
-            try:
-                queue.put_nowait(event)
-            except asyncio.QueueFull:
-                pass
 
 
 def _require_auth(request: Request) -> None:
@@ -116,7 +99,6 @@ def create_app(home: Path | None = None, storage_root: Path | None = None) -> Fa
     agents.seed_builtin_templates()
     runner = AgentRunner(db, paths, agents, providers)
     auth_guard = AuthGuard(instance_id=identity.instance_id, token=identity.token)
-    event_bus = EventBus()
     pointer = pointer_path(home_dir)
 
     @asynccontextmanager
@@ -133,7 +115,6 @@ def create_app(home: Path | None = None, storage_root: Path | None = None) -> Fa
     app.state.agents = agents
     app.state.runner = runner
     app.state.auth_guard = auth_guard
-    app.state.event_bus = event_bus
 
     @app.exception_handler(ApiError)
     async def handle_api_error(_request: Request, exc: ApiError) -> JSONResponse:
@@ -459,28 +440,82 @@ def create_app(home: Path | None = None, storage_root: Path | None = None) -> Fa
     def prompt(session_id: str, payload: PromptIn, runner: AgentRunnerDep) -> PromptOut:
         return runner.run_prompt(session_id, payload.content)
 
+    @app.get(
+        "/api/v1/sessions/{session_id}/interactions",
+        response_model=list[InteractionOut],
+        dependencies=[Depends(_require_auth)],
+    )
+    def list_interactions(
+        session_id: str,
+        runner_service: AgentRunnerDep,
+        status_filter: Annotated[str | None, Query(alias="status")] = None,
+    ) -> list[InteractionOut]:
+        return runner_service.list_interactions(session_id, status=status_filter)
+
+    @app.post(
+        "/api/v1/interactions/{interaction_id}/reply",
+        response_model=PromptOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def reply_interaction(
+        interaction_id: str,
+        payload: InteractionReplyIn,
+        runner_service: AgentRunnerDep,
+    ) -> PromptOut:
+        return runner_service.resume_interaction(interaction_id, payload)
+
     @app.get("/api/v1/events", dependencies=[Depends(_require_auth)])
-    async def events(request: Request) -> StreamingResponse:
-        bus: EventBus = request.app.state.event_bus
+    async def events(
+        request: Request,
+        session_id: str | None = None,
+        after: int = 0,
+    ) -> StreamingResponse:
+        last_event_id = request.headers.get("last-event-id")
+        cursor = after
+        if last_event_id and last_event_id.isdigit():
+            cursor = int(last_event_id)
 
         async def stream() -> AsyncIterator[str]:
-            queue = await bus.subscribe()
-            try:
-                while True:
-                    if await request.is_disconnected():
-                        break
-                    try:
-                        event = await asyncio.wait_for(queue.get(), timeout=15)
-                        payload = json.dumps(event, ensure_ascii=False)
+            nonlocal cursor
+            last_keepalive = time.monotonic()
+            while True:
+                if await request.is_disconnected():
+                    break
+                with db.connection() as conn:
+                    if session_id:
+                        rows = conn.execute(
+                            "SELECT rowid, * FROM events WHERE session_id=? AND rowid>? "
+                            "ORDER BY rowid LIMIT 100",
+                            (session_id, cursor),
+                        ).fetchall()
+                    else:
+                        rows = conn.execute(
+                            "SELECT rowid, * FROM events WHERE rowid>? ORDER BY rowid LIMIT 100",
+                            (cursor,),
+                        ).fetchall()
+                if rows:
+                    last_keepalive = time.monotonic()
+                    for row in rows:
+                        cursor = int(row["rowid"])
+                        event = {
+                            "id": row["id"],
+                            "seq": int(row["seq"]),
+                            "sessionId": row["session_id"],
+                            "runId": row["run_id"],
+                            "type": row["type"],
+                            "ts": row["created_at"],
+                            "payload": json.loads(row["payload_json"]),
+                            "protocolVersion": PROTOCOL_VERSION,
+                        }
                         yield (
-                            f"id: {event.get('id', '')}\n"
-                            f"event: {event.get('type', 'message')}\n"
-                            f"data: {payload}\n\n"
+                            f"id: {cursor}\n"
+                            f"event: {row['type']}\n"
+                            f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
                         )
-                    except TimeoutError:
-                        yield ": ping\n\n"
-            finally:
-                bus.unsubscribe(queue)
+                elif time.monotonic() - last_keepalive >= 10:
+                    last_keepalive = time.monotonic()
+                    yield ": ping\n\n"
+                await asyncio.sleep(0.3)
 
         return StreamingResponse(
             stream(),
