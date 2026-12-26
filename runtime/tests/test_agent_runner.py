@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 from pathlib import Path
+from typing import Any
 
 from fastapi.testclient import TestClient
 from freechain.chat_models import FakeChatModel
@@ -278,8 +280,8 @@ def test_tool_call_persistence_and_timeline_api(tmp_path: Path) -> None:
                 (session["id"],),
             ).fetchall()
         event_types = [str(row["type"]) for row in events]
-        assert "tool_call.started" in event_types
-        assert "tool_call.completed" in event_types
+        assert "tool.call.started" in event_types
+        assert "tool.call.completed" in event_types
 
 
 def test_tool_permissions_get_update_and_validation(tmp_path: Path) -> None:
@@ -333,6 +335,150 @@ def test_tool_permissions_get_update_and_validation(tmp_path: Path) -> None:
         workspace = app.state.agents.active_workspace(agent_id)[1]
         graph, _provider, _model = app.state.runner.build_agent(config, workspace)
         assert graph is not None
+
+
+def test_interrupt_endpoint_cancels_pending_approval(tmp_path: Path) -> None:
+    app, headers, _home = _setup_runtime(tmp_path)
+    with TestClient(app) as client:
+        model_pk = _create_provider_and_model(client, headers)
+        agent = client.post(
+            "/api/v1/agents",
+            headers=headers,
+            json={"name": "Cancel Approval", "template_id": "code", "model_pk": model_pk},
+        ).json()
+        session = client.post(
+            f"/api/v1/agents/{agent['id']}/sessions",
+            headers=headers,
+            json={"title": "Cancel approval"},
+        ).json()
+        fake_model = FakeChatModel(
+            [
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "id": "call_write_cancel",
+                            "name": "write_file",
+                            "args": {"path": "cancel.txt", "content": "x"},
+                        }
+                    ],
+                ),
+                AIMessage(content="done"),
+            ]
+        )
+        app.state.runner.model_factory = lambda _config, _provider, _model: fake_model
+        prompt = client.post(
+            f"/api/v1/sessions/{session['id']}/prompt",
+            headers=headers,
+            json={"content": "write cancel.txt"},
+        )
+        assert prompt.status_code == 200, prompt.text
+        assert prompt.json()["status"] == "interrupted"
+
+        interrupted = client.post(f"/api/v1/sessions/{session['id']}/interrupt", headers=headers)
+        assert interrupted.status_code == 200, interrupted.text
+        data = interrupted.json()
+        assert data["cancelled"] is True
+        assert data["message"] == "已取消等待中的审批"
+        with app.state.db.connection() as conn:
+            interactions = conn.execute(
+                "SELECT status FROM interactions WHERE session_id=?", (session["id"],)
+            ).fetchall()
+            assert [row["status"] for row in interactions] == ["cancelled"]
+            run_row = conn.execute(
+                "SELECT status, checkpoint_ref FROM runs WHERE id=?",
+                (prompt.json()["run_id"],),
+            ).fetchone()
+            assert run_row["status"] == "cancelled"
+            assert run_row["checkpoint_ref"]
+            event_types = [
+                row["type"]
+                for row in conn.execute(
+                    "SELECT type FROM events WHERE session_id=? ORDER BY seq",
+                    (session["id"],),
+                ).fetchall()
+            ]
+            assert "run.cancelled" in event_types
+            session_row = conn.execute(
+                "SELECT status FROM sessions WHERE id=?", (session["id"],)
+            ).fetchone()
+            assert session_row["status"] == "idle"
+        tool_calls = client.get(
+            f"/api/v1/sessions/{session['id']}/tool-calls", headers=headers
+        ).json()
+        assert tool_calls[0]["status"] == "cancelled"
+
+        again = client.post(f"/api/v1/sessions/{session['id']}/interrupt", headers=headers)
+        assert again.status_code == 200
+        assert again.json()["cancelled"] is False
+
+
+def test_active_run_cancellation_preserves_checkpoint(tmp_path: Path) -> None:
+    app, headers, _home = _setup_runtime(tmp_path)
+    with TestClient(app) as client:
+        model_pk = _create_provider_and_model(client, headers)
+        agent = client.post(
+            "/api/v1/agents",
+            headers=headers,
+            json={"name": "Active Cancel", "template_id": "code", "model_pk": model_pk},
+        ).json()
+        session = client.post(
+            f"/api/v1/agents/{agent['id']}/sessions",
+            headers=headers,
+            json={"title": "Active cancel"},
+        ).json()
+        started = threading.Event()
+        release = threading.Event()
+
+        class SlowFakeChatModel(FakeChatModel):
+            def __init__(self) -> None:
+                super().__init__([AIMessage(content="slow done")])
+
+            def _generate(self, messages, **kwargs):  # type: ignore[no-untyped-def]
+                started.set()
+                release.wait(timeout=10)
+                return super()._generate(messages, **kwargs)
+
+        slow_model = SlowFakeChatModel()
+        app.state.runner.model_factory = lambda _config, _provider, _model: slow_model
+        result_holder: dict[str, Any] = {}
+
+        def run_prompt() -> None:
+            try:
+                result_holder["result"] = app.state.runner.run_prompt(session["id"], "slow request")
+            except BaseException as exc:  # noqa: BLE001
+                result_holder["error"] = exc
+
+        thread = threading.Thread(target=run_prompt)
+        thread.start()
+        assert started.wait(timeout=5)
+        cancelled = app.state.runner.request_cancel(session["id"])
+        assert cancelled.cancelled is True
+        release.set()
+        thread.join(timeout=10)
+        assert not thread.is_alive()
+        assert "error" not in result_holder, result_holder.get("error")
+        result = result_holder["result"]
+        assert result.status == "cancelled"
+        run_id = str(result.run_id)
+        with app.state.db.connection() as conn:
+            run_row = conn.execute(
+                "SELECT status, checkpoint_ref FROM runs WHERE id=?", (run_id,)
+            ).fetchone()
+            assert run_row["status"] == "cancelled"
+            assert run_row["checkpoint_ref"]
+            event_types = [
+                row["type"]
+                for row in conn.execute(
+                    "SELECT type FROM events WHERE session_id=? ORDER BY seq",
+                    (session["id"],),
+                ).fetchall()
+            ]
+            assert "run.cancelled" in event_types
+            session_row = conn.execute(
+                "SELECT status FROM sessions WHERE id=?", (session["id"],)
+            ).fetchone()
+            assert session_row["status"] == "idle"
 
 
 def test_delete_agent_removes_agent_and_files(tmp_path: Path) -> None:
