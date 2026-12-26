@@ -51,6 +51,7 @@ const TOOL_STATUS_LABELS: Record<string, string> = {
   completed: "已完成",
   failed: "失败",
   rejected: "已拒绝",
+  cancelled: "已取消",
 };
 
 function toolCategory(toolName: string): string {
@@ -147,6 +148,7 @@ export function App(): ReactElement {
   const toolCalls = useAppStore((state) => state.toolCalls);
   const interactions = useAppStore((state) => state.interactions);
   const sending = useAppStore((state) => state.sending);
+  const stopping = useAppStore((state) => state.stopping);
   const connect = useAppStore((state) => state.connect);
   const refreshAgents = useAppStore((state) => state.refreshAgents);
   const selectAgent = useAppStore((state) => state.selectAgent);
@@ -157,6 +159,7 @@ export function App(): ReactElement {
   const deleteSession = useAppStore((state) => state.deleteSession);
   const selectSession = useAppStore((state) => state.selectSession);
   const sendPrompt = useAppStore((state) => state.sendPrompt);
+  const cancelRun = useAppStore((state) => state.cancelRun);
   const replyInteraction = useAppStore((state) => state.replyInteraction);
 
   const [baseUrl, setBaseUrl] = useState("http://127.0.0.1:20001");
@@ -601,9 +604,21 @@ export function App(): ReactElement {
               onChange={(event) => setPrompt(event.target.value)}
               disabled={!activeSessionId || sending}
             />
-            <button type="submit" disabled={!activeSessionId || sending}>
-              {sending ? "执行中..." : "发送"}
-            </button>
+            <div className="composer-actions">
+              {sending ? (
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={stopping}
+                  onClick={() => void cancelRun()}
+                >
+                  {stopping ? "停止中..." : "停止"}
+                </button>
+              ) : null}
+              <button type="submit" disabled={!activeSessionId || sending}>
+                {sending ? "执行中..." : "发送"}
+              </button>
+            </div>
           </form>
         </main>
       )}
