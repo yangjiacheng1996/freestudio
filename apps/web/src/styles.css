@@ -1802,17 +1802,62 @@ button.secondary.danger {
 }
 
 .message-action-button {
-  border: 1px solid var(--border);
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.65rem;
+  height: 1.65rem;
+  padding: 0;
+  border: 1px solid transparent;
   background: transparent;
   color: var(--muted);
   border-radius: 0.4rem;
-  padding: 0.16rem 0.5rem;
-  font-size: 0.72rem;
 }
 
 .message-action-button:hover {
   color: var(--text);
-  border-color: var(--accent);
+  background: color-mix(in srgb, var(--border) 22%, transparent);
+  border-color: var(--border);
+}
+
+.message-action-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.message-action-button::after {
+  content: attr(data-tooltip);
+  position: absolute;
+  bottom: calc(100% + 0.35rem);
+  padding: 0.22rem 0.45rem;
+  border-radius: 0.35rem;
+  background: var(--text);
+  color: var(--bg);
+  font-size: 0.72rem;
+  line-height: 1.2;
+  white-space: nowrap;
+  opacity: 0;
+  transform: translateY(2px);
+  pointer-events: none;
+  transition:
+    opacity 0.12s ease,
+    transform 0.12s ease;
+  z-index: 20;
+}
+
+.message-actions-left .message-action-button::after {
+  left: 0;
+}
+
+.message-actions-right .message-action-button::after {
+  right: 0;
+}
+
+.message-action-button:hover::after,
+.message-action-button:focus-visible::after {
+  opacity: 1;
+  transform: translateY(0);
 }
 
 .markdown-body {
