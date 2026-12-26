@@ -8,6 +8,7 @@ interface FreestudioBridge {
   readonly product: "freestudio";
   readonly platform: NodeJS.Platform;
   getConnection(): Promise<RuntimeConnectionInfo>;
+  openBrowser(): Promise<boolean>;
 }
 
 interface Window {
