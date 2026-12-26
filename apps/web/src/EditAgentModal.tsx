@@ -143,7 +143,7 @@ export function EditAgentModal({
   }
 
   return (
-    <Modal title="编辑 Agent" onClose={onCancel}>
+    <Modal title="编辑 Agent" onClose={onCancel} wide>
       {loading ? (
         <p className="hint">正在加载 Agent 配置...</p>
       ) : (

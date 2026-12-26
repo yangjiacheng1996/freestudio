@@ -864,13 +864,19 @@ button.secondary.danger {
 
 .modal-card {
   width: min(30rem, 100%);
-  max-height: 85vh;
+  max-width: calc(100vw - 2rem);
+  max-height: calc(100dvh - 2rem);
+  overflow-x: hidden;
   overflow-y: auto;
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: 0.9rem;
   padding: 1.1rem 1.25rem;
   box-shadow: 0 20px 60px rgba(16, 24, 40, 0.25);
+}
+
+.modal-card-wide {
+  width: min(46rem, 100%);
 }
 
 .modal-header {
@@ -1810,12 +1816,14 @@ button.secondary.danger {
   display: flex;
   flex-direction: column;
   gap: 0.65rem;
-  min-width: min(34rem, 80vw);
+  width: 100%;
+  min-width: 0;
 }
 
 .directory-picker-path {
   display: flex;
   gap: 0.5rem;
+  min-width: 0;
 }
 
 .directory-picker-path input {
@@ -1832,7 +1840,12 @@ button.secondary.danger {
   min-width: 0;
 }
 
+.directory-picker-toolbar button {
+  flex: 0 0 auto;
+}
+
 .directory-picker-current {
+  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1846,8 +1859,10 @@ button.secondary.danger {
   display: flex;
   flex-direction: column;
   gap: 0.25rem;
-  max-height: 40vh;
+  height: min(24rem, 50dvh);
+  min-height: 11rem;
   overflow-y: auto;
+  overflow-x: hidden;
   border: 1px solid var(--border);
   border-radius: 0.55rem;
   padding: 0.4rem;
@@ -1858,6 +1873,9 @@ button.secondary.danger {
   display: flex;
   align-items: center;
   gap: 0.5rem;
+  width: 100%;
+  min-width: 0;
+  flex: 0 0 auto;
   text-align: left;
   background: transparent;
   color: var(--text);
@@ -1865,7 +1883,18 @@ button.secondary.danger {
   padding: 0.35rem 0.45rem;
 }
 
+.directory-picker-entry span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .directory-picker-entry:hover {
   background: color-mix(in srgb, var(--accent) 10%, transparent);
   border-color: var(--border);
+}
+
+.directory-picker .modal-actions {
+  flex: 0 0 auto;
 }

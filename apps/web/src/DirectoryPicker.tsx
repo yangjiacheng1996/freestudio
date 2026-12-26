@@ -49,7 +49,7 @@ export function DirectoryPicker({
   }
 
   return (
-    <Modal title="选择本地目录" onClose={onCancel}>
+    <Modal title="选择本地目录" onClose={onCancel} wide>
       <div className="directory-picker">
         <div className="directory-picker-path">
           <input
