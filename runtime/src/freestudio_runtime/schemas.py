@@ -249,6 +249,14 @@ class DirectoryListingOut(ApiModel):
     entries: list[DirectoryEntryOut]
 
 
+class ClipboardWriteIn(ApiModel):
+    text: str = Field(max_length=1_000_000)
+
+
+class ClipboardWriteOut(ApiModel):
+    ok: bool = True
+
+
 class ToolCallOut(ApiModel):
     id: str
     run_id: str
