@@ -14,7 +14,6 @@ from typing import Any
 
 from freechain.agents import create_agent
 from freechain.agents.middleware import (
-    AskUserQuestionMiddleware,
     FilesystemFileSearchMiddleware,
     FilesystemMiddleware,
     InteractionValidationError,
@@ -24,7 +23,7 @@ from freechain.agents.middleware import (
     validate_interaction_response,
 )
 from freechain.chat_models import BaseChatModel, OpenAIChatModel
-from freechain.messages import HumanMessage
+from freechain.messages import HumanMessage, ToolMessage
 from freechain.persistence import register_message_types
 from freegraph.persistence import SqliteSaver
 
@@ -35,9 +34,11 @@ from .config import StoragePaths
 from .db import Database
 from .errors import ApiError
 from .providers import ProviderService
+from .questions import FreestudioAskUserQuestionMiddleware, normalize_question_payload
 from .schemas import (
     InteractionOut,
     InteractionReplyIn,
+    PromptImage,
     PromptOut,
     SessionInterruptOut,
     ToolCallOut,
@@ -263,7 +264,7 @@ class AgentRunner:
                 remember_choices=bool(permission.get("remember_choices", True)),
                 decision_model=model if mode == "smart" else None,
             ),
-            AskUserQuestionMiddleware(),
+            FreestudioAskUserQuestionMiddleware(),
         ]
         if cancel_event is not None:
             middleware.insert(0, CancellationMiddleware(cancel_event))
@@ -347,7 +348,19 @@ class AgentRunner:
             conn.commit()
 
     @staticmethod
-    def _interaction_out(row: Any) -> InteractionOut:
+    def _normalize_interaction_request(request: dict[str, Any]) -> dict[str, Any]:
+        normalized = dict(request)
+        if normalized.get("kind") == "question":
+            questions = normalized.get("questions")
+            if isinstance(questions, list):
+                normalized["questions"] = [
+                    normalize_question_payload(question) if isinstance(question, dict) else question
+                    for question in questions
+                ]
+        return normalized
+
+    @classmethod
+    def _interaction_out(cls, row: Any) -> InteractionOut:
         response_raw = row["response_json"]
         return InteractionOut(
             id=row["id"],
@@ -356,7 +369,7 @@ class AgentRunner:
             tool_call_id=row["tool_call_id"],
             kind=row["kind"],
             status=row["status"],
-            request=json.loads(row["request_json"]),
+            request=cls._normalize_interaction_request(json.loads(row["request_json"])),
             response=json.loads(response_raw) if response_raw else None,
             created_at=row["created_at"],
             resolved_at=row["resolved_at"],
@@ -384,6 +397,7 @@ class AgentRunner:
         interaction_id = str(payload.get("id") or f"int_{uuid.uuid4().hex[:16]}")
         kind = str(payload.get("kind") or "tool_approval")
         metadata = payload.get("metadata") if isinstance(payload.get("metadata"), dict) else {}
+        payload = self._normalize_interaction_request(payload)
         tool_call_id = metadata.get("tool_call_id")
         tool_call_id = str(tool_call_id) if isinstance(tool_call_id, str) else None
         now = _now()
@@ -573,6 +587,15 @@ class AgentRunner:
                         }.get(status)
                         if follow_up:
                             events.append((follow_up, payload_base))
+                    elif (
+                        existing["status"] == "cancelled"
+                        and existing["result_json"] is None
+                        and result is not None
+                    ):
+                        conn.execute(
+                            "UPDATE tool_calls SET result_json=?, finished_at=? WHERE id=?",
+                            (result_json, now, call_id),
+                        )
                     elif existing["status"] != status or existing["result_json"] != result_json:
                         finished_at = now if result is not None else existing["finished_at"]
                         conn.execute(
@@ -606,6 +629,68 @@ class AgentRunner:
             conn.commit()
         for event_type, payload in events:
             self._append_event(session_id, event_type, payload, run_id)
+
+    def _repair_dangling_tool_calls(self, session_id: str, graph: Any) -> int:
+        """Append synthetic error results for cancelled tool calls left in checkpoints."""
+        state = graph.get_state({"configurable": {"thread_id": session_id}})
+        values = getattr(state, "values", {}) or {}
+        messages = values.get("messages", []) if isinstance(values, dict) else []
+        result_ids = {
+            str(getattr(message, "tool_call_id", ""))
+            for message in messages
+            if getattr(message, "type", None) == "tool"
+        }
+        missing: list[tuple[str, str]] = []
+        for message in messages:
+            if getattr(message, "type", None) != "ai":
+                continue
+            for call in getattr(message, "tool_calls", None) or []:
+                if not isinstance(call, dict):
+                    continue
+                call_id = call.get("id")
+                if isinstance(call_id, str) and call_id and call_id not in result_ids:
+                    missing.append((call_id, str(call.get("name") or "tool")))
+        if not missing:
+            return 0
+        with self.db.connection() as conn:
+            pending_ids = {
+                str(row["tool_call_id"])
+                for row in conn.execute(
+                    "SELECT tool_call_id FROM interactions WHERE session_id=? AND status='pending'",
+                    (session_id,),
+                ).fetchall()
+                if row["tool_call_id"]
+            }
+        repair = [(call_id, name) for call_id, name in missing if call_id not in pending_ids]
+        if not repair:
+            return 0
+        synthetic = [
+            ToolMessage(
+                content=(
+                    f"[Tool call {name} was not executed because the previous run was cancelled.]"
+                ),
+                tool_call_id=call_id,
+                status="error",
+                id=f"cancelled-{call_id}",
+            )
+            for call_id, name in repair
+        ]
+        sanitized_messages = [*messages, *synthetic]
+        with self.db.connection() as conn:
+            conn.execute("DELETE FROM writes WHERE thread_id=?", (session_id,))
+            conn.execute("DELETE FROM checkpoints WHERE thread_id=?", (session_id,))
+            conn.commit()
+        graph.update_state(
+            {"configurable": {"thread_id": session_id}},
+            {"messages": sanitized_messages},
+        )
+        logger.info(
+            "repaired dangling tool calls session=%s count=%s ids=%s",
+            session_id,
+            len(synthetic),
+            [call_id for call_id, _ in repair],
+        )
+        return len(synthetic)
 
     def _pending_interrupt_payload(self, graph: Any, session_id: str) -> dict[str, Any] | None:
         state = graph.get_state({"configurable": {"thread_id": session_id}})
@@ -794,10 +879,59 @@ class AgentRunner:
 
     # -- execution ----------------------------------------------------------
 
-    def run_prompt(self, session_id: str, content: str) -> PromptOut:
+    @staticmethod
+    def _human_content(content: str, images: list[PromptImage]) -> str | list[dict[str, Any]]:
+        if not images:
+            return content
+        blocks: list[dict[str, Any]] = []
+        if content.strip():
+            blocks.append({"type": "text", "text": content})
+        for image in images:
+            blocks.append(
+                {
+                    "type": "image",
+                    "base64": image.base64_data,
+                    "mime_type": image.mime_type,
+                }
+            )
+        return blocks
+
+    def run_prompt(
+        self,
+        session_id: str,
+        content: str,
+        images: list[PromptImage] | None = None,
+    ) -> PromptOut:
+        images = images or []
         session = self.agents.get_session_row(session_id)
+        with self.db.connection() as conn:
+            pending_interaction = conn.execute(
+                "SELECT id FROM interactions WHERE session_id=? AND status='pending' LIMIT 1",
+                (session_id,),
+            ).fetchone()
+        if pending_interaction is not None:
+            raise ApiError(
+                code="conflict.pending_interaction",
+                message="当前会话有待处理的交互，请先完成审批或回答",
+                status_code=409,
+            )
         agent_id = str(session["agent_id"])
         agent_config = self.agents.read_agent_config(agent_id)
+        if images:
+            _provider_row, model_row = self._resolve_model_rows(agent_config)
+            try:
+                capabilities = json.loads(model_row["capabilities_json"] or "{}")
+            except (TypeError, json.JSONDecodeError):
+                capabilities = {}
+            if not isinstance(capabilities, dict) or not capabilities.get("vision"):
+                raise ApiError(
+                    code="config.vision_unsupported",
+                    message=(
+                        "当前模型未启用视觉能力，无法识别图片。请在模型管理中开启该模型的"
+                        "“视觉”能力，或切换支持视觉的模型。"
+                    ),
+                    status_code=400,
+                )
         _workspace_id, workspace = self.agents.active_workspace(agent_id)
         workspace.mkdir(parents=True, exist_ok=True)
 
@@ -816,17 +950,32 @@ class AgentRunner:
             conn.commit()
         logger.info("run.started session=%s run=%s agent=%s", session_id, run_id, agent_id)
 
-        user_message_id = self._append_message(
-            session_id, "user", {"type": "text", "text": content}, run_id
-        )
+        message_content: dict[str, Any] = {"type": "text", "text": content}
+        if images:
+            message_content["images"] = [
+                {
+                    "data_url": image.data_url,
+                    "filename": image.filename,
+                    "mime_type": image.mime_type,
+                }
+                for image in images
+            ]
+        user_message_id = self._append_message(session_id, "user", message_content, run_id)
         self._append_event(
             session_id,
             "message.user",
-            {"message_id": user_message_id, "content": content},
+            {
+                "message_id": user_message_id,
+                "content": content,
+                "image_count": len(images),
+                "images": [
+                    {"filename": image.filename, "mime_type": image.mime_type} for image in images
+                ],
+            },
             run_id,
         )
         self._append_event(session_id, "run.started", {"run_id": run_id}, run_id)
-        self._ensure_auto_title(session_id, agent_config, content)
+        self._ensure_auto_title(session_id, agent_config, content or "图片消息")
 
         cancel_event = threading.Event()
         with self._cancel_lock:
@@ -838,8 +987,9 @@ class AgentRunner:
             graph, _provider_row, _model_row = self.build_agent(
                 agent_config, workspace, cancel_event
             )
+            self._repair_dangling_tool_calls(session_id, graph)
             result = graph.invoke(
-                {"messages": [HumanMessage(content=content)]},
+                {"messages": [HumanMessage(content=self._human_content(content, images))]},
                 config={"configurable": {"thread_id": session_id}},
             )
             if cancel_event.is_set():
@@ -879,7 +1029,7 @@ class AgentRunner:
             raise ApiError(code="not_found", message="交互不存在", status_code=404)
         if row["status"] != "pending":
             raise ApiError(code="conflict", message="该交互已处理", status_code=409)
-        request = json.loads(row["request_json"])
+        request = self._normalize_interaction_request(json.loads(row["request_json"]))
         response = reply.model_dump()
         try:
             validate_interaction_response(request, response)
