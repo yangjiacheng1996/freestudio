@@ -9,6 +9,7 @@ import { useEffect, useState, type FormEvent, type ReactElement } from "react";
 
 import { AgentModelPicker } from "./AgentModelPicker";
 import { Modal } from "./Modal";
+import { WorkspaceField } from "./WorkspaceField";
 
 interface EditAgentModalProps {
   client: RuntimeClient;
@@ -31,6 +32,14 @@ export function EditAgentModal({
   const [defaultModelPk, setDefaultModelPk] = useState("");
   const [systemPrompt, setSystemPrompt] = useState("");
   const [templateSystemPrompt, setTemplateSystemPrompt] = useState("");
+  const [workspaceMode, setWorkspaceMode] = useState<"default" | "external">("default");
+  const [workspacePath, setWorkspacePath] = useState("");
+  const [defaultWorkspacePath, setDefaultWorkspacePath] = useState("");
+  const [sharedWith, setSharedWith] = useState<string[]>([]);
+  const [initialWorkspaceMode, setInitialWorkspaceMode] = useState<"default" | "external">(
+    "default",
+  );
+  const [initialWorkspacePath, setInitialWorkspacePath] = useState("");
   const [providers, setProviders] = useState<ProviderApiModel[]>([]);
   const [models, setModels] = useState<ModelApiModel[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -70,6 +79,12 @@ export function EditAgentModal({
         );
         setSystemPrompt(detail.system_prompt);
         setTemplateSystemPrompt(detail.template_system_prompt);
+        setWorkspaceMode(detail.workspace_kind === "external" ? "external" : "default");
+        setWorkspacePath(detail.workspace_kind === "external" ? detail.workspace_path : "");
+        setDefaultWorkspacePath(detail.default_workspace_path);
+        setSharedWith(detail.workspace_shared_with);
+        setInitialWorkspaceMode(detail.workspace_kind === "external" ? "external" : "default");
+        setInitialWorkspacePath(detail.workspace_kind === "external" ? detail.workspace_path : "");
         setProviders(enabledProviders);
         setModels(enabledModels);
       } catch (caught) {
@@ -94,15 +109,31 @@ export function EditAgentModal({
       setError("请输入 Agent 名称");
       return;
     }
+    if (workspaceMode === "external" && !workspacePath.trim()) {
+      setError("请选择或输入外部工作区目录");
+      return;
+    }
     setSaving(true);
     setError(null);
     try {
-      const detail = await client.updateAgent(agent.id, {
+      let detail = await client.updateAgent(agent.id, {
         name: trimmed,
         model_pks: selectedModelPks,
         default_model_pk: defaultModelPk || null,
         system_prompt: systemPrompt,
       });
+      const nextWorkspacePath = workspacePath.trim();
+      if (workspaceMode === "external") {
+        if (
+          initialWorkspaceMode !== "external" ||
+          nextWorkspacePath !== initialWorkspacePath
+        ) {
+          await client.setAgentExternalWorkspace(agent.id, nextWorkspacePath);
+        }
+      } else if (initialWorkspaceMode === "external") {
+        await client.resetAgentWorkspace(agent.id);
+      }
+      detail = await client.getAgentDetail(agent.id);
       await onSaved(detail);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
@@ -112,7 +143,7 @@ export function EditAgentModal({
   }
 
   return (
-    <Modal title="编辑 Agent" onClose={onCancel}>
+    <Modal title="编辑 Agent" onClose={onCancel} wide>
       {loading ? (
         <p className="hint">正在加载 Agent 配置...</p>
       ) : (
@@ -140,6 +171,18 @@ export function EditAgentModal({
             onChange={(next) => {
               setSelectedModelPks(next.selectedModelPks);
               setDefaultModelPk(next.defaultModelPk);
+            }}
+          />
+
+          <WorkspaceField
+            client={client}
+            mode={workspaceMode}
+            path={workspacePath}
+            defaultPath={defaultWorkspacePath}
+            sharedWith={sharedWith}
+            onChange={(next) => {
+              setWorkspaceMode(next.mode);
+              setWorkspacePath(next.path);
             }}
           />
 
