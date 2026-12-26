@@ -76,9 +76,31 @@ function displayInteractionDescription(request: InteractionApiModel["request"]):
     request.kind === "question" &&
     request.description === "The agent needs your input to continue."
   ) {
-    return "请选择一个选项，或在下方输入自定义答案后提交。";
+    return "点击选项直接作为回答，或在下方输入自定义答案后提交。";
   }
   return request.description ?? "";
+}
+
+function collectAnswers(
+  questions: InteractionQuestion[],
+  answers: Record<string, unknown>,
+  customValues: Record<string, string>,
+): { answers: Record<string, unknown>; missingLabel: string | null } {
+  const finalAnswers: Record<string, unknown> = {};
+  for (const question of questions) {
+    const value = effectiveAnswer(question, answers, customValues);
+    if (!isRequiredValid(question, value)) {
+      return { answers: finalAnswers, missingLabel: question.label };
+    }
+    if (Array.isArray(value)) {
+      if (value.length > 0) {
+        finalAnswers[question.id] = value;
+      }
+    } else if (value !== "" && value !== undefined) {
+      finalAnswers[question.id] = value;
+    }
+  }
+  return { answers: finalAnswers, missingLabel: null };
 }
 
 export function InteractionForm({
@@ -106,8 +128,20 @@ export function InteractionForm({
   function handleOptionClick(question: InteractionQuestion, optionValue: string): void {
     const current = answers[question.id];
     if (question.type === "single_select") {
-      setAnswer(question.id, optionValue);
-      setCustomValue(question.id, "");
+      const nextAnswers = { ...answers, [question.id]: optionValue };
+      const nextCustomValues = { ...customValues, [question.id]: "" };
+      setAnswers(nextAnswers);
+      setCustomValues(nextCustomValues);
+      setValidationError(null);
+      const collected = collectAnswers(request.questions, nextAnswers, nextCustomValues);
+      if (!collected.missingLabel) {
+        onSubmit({
+          version: request.version ?? 1,
+          id: interaction.id,
+          cancelled: false,
+          answers: collected.answers,
+        });
+      }
       return;
     }
     if (question.type === "multi_select") {
@@ -128,27 +162,17 @@ export function InteractionForm({
 
   function handleSubmit(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
-    const finalAnswers: Record<string, unknown> = {};
-    for (const question of request.questions) {
-      const value = effectiveAnswer(question, answers, customValues);
-      if (!isRequiredValid(question, value)) {
-        setValidationError(`请回答必填问题：${question.label}`);
-        return;
-      }
-      if (Array.isArray(value)) {
-        if (value.length > 0) {
-          finalAnswers[question.id] = value;
-        }
-      } else if (value !== "" && value !== undefined) {
-        finalAnswers[question.id] = value;
-      }
+    const collected = collectAnswers(request.questions, answers, customValues);
+    if (collected.missingLabel) {
+      setValidationError(`请回答必填问题：${collected.missingLabel}`);
+      return;
     }
     setValidationError(null);
     onSubmit({
       version: request.version ?? 1,
       id: interaction.id,
       cancelled: false,
-      answers: finalAnswers,
+      answers: collected.answers,
     });
   }
 
