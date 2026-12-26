@@ -1,33 +1,93 @@
 :root {
   font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
   color-scheme: light dark;
+  --bg: #f6f7f9;
+  --panel: #ffffff;
+  --border: #d0d5dd;
+  --text: #101828;
+  --muted: #667085;
+  --accent: #2563eb;
+  --danger: #b42318;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f1115;
+    --panel: #171a21;
+    --border: #333846;
+    --text: #f2f4f7;
+    --muted: #98a2b3;
+    --accent: #60a5fa;
+    --danger: #f97066;
+  }
+}
+
+* {
+  box-sizing: border-box;
 }
 
 body {
   margin: 0;
+  background: var(--bg);
+  color: var(--text);
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+  border: 1px solid var(--border);
+  border-radius: 0.45rem;
+  padding: 0.45rem 0.75rem;
+  background: var(--accent);
+  color: #fff;
+}
+
+button.secondary {
+  background: transparent;
+  color: var(--text);
+}
+
+button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+input,
+select,
+textarea {
+  border: 1px solid var(--border);
+  border-radius: 0.45rem;
+  padding: 0.45rem 0.6rem;
+  background: var(--panel);
 }
 
 .app {
+  max-width: 44rem;
+  margin: 0 auto;
   padding: 1.5rem;
 }
 
-header {
+.app header {
   display: flex;
   align-items: baseline;
   gap: 0.75rem;
 }
 
-.freestudio-shell {
-  margin-top: 1rem;
-  padding: 1rem;
-  border: 1px solid currentColor;
-  border-radius: 0.5rem;
+.connection-form,
+.mini-form {
+  display: grid;
+  gap: 0.65rem;
 }
 
 .connection-form {
-  display: grid;
-  gap: 0.75rem;
-  max-width: 28rem;
+  max-width: 30rem;
   margin-top: 1.5rem;
 }
 
@@ -37,6 +97,188 @@ header {
 }
 
 .error {
-  color: #b42318;
+  color: var(--danger);
   margin: 0;
+}
+
+.hint {
+  color: var(--muted);
+  margin: 0;
+}
+
+.studio-layout {
+  display: grid;
+  grid-template-columns: 18rem 1fr;
+  min-height: 100vh;
+}
+
+.sidebar {
+  border-right: 1px solid var(--border);
+  background: var(--panel);
+  padding: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  overflow-y: auto;
+}
+
+.brand h1 {
+  margin: 0;
+  font-size: 1.2rem;
+}
+
+.brand small {
+  color: var(--muted);
+}
+
+.sidebar-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.sidebar-section h2 {
+  font-size: 0.85rem;
+  color: var(--muted);
+  margin: 0;
+}
+
+.agent-list,
+.session-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.list-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+}
+
+.list-item.active {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.list-item small {
+  color: var(--muted);
+}
+
+.chat-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  padding: 1rem 1.5rem;
+  gap: 0.75rem;
+}
+
+.chat-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 0.5rem;
+}
+
+.message-list {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 0.5rem 0;
+}
+
+.message {
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  padding: 0.75rem;
+  background: var(--panel);
+  max-width: 85%;
+}
+
+.message.user {
+  align-self: flex-end;
+  background: color-mix(in srgb, var(--accent) 12%, var(--panel));
+}
+
+.message-role {
+  font-size: 0.75rem;
+  color: var(--muted);
+  margin-bottom: 0.25rem;
+  text-transform: uppercase;
+}
+
+.message-content {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.interaction-form {
+  border: 1px solid var(--accent);
+  border-radius: 0.75rem;
+  padding: 1rem;
+  background: var(--panel);
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.interaction-heading {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.badge {
+  font-size: 0.75rem;
+  padding: 0.15rem 0.45rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
+.interaction-description {
+  margin: 0;
+  color: var(--muted);
+}
+
+.question-block {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.question-label {
+  font-weight: 600;
+}
+
+.options-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.checkbox-option {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.interaction-actions {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.composer {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 0.65rem;
+  align-items: end;
+  border-top: 1px solid var(--border);
+  padding-top: 0.75rem;
 }
