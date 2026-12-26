@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import uuid
 from collections.abc import Callable
@@ -36,6 +37,8 @@ from .schemas import InteractionOut, InteractionReplyIn, PromptOut
 
 ModelFactory = Callable[[dict[str, Any], Any, Any], BaseChatModel]
 
+logger = logging.getLogger("freestudio.runtime.runner")
+
 
 def _now() -> str:
     return datetime.now(UTC).isoformat()
@@ -63,6 +66,31 @@ class AgentRunner:
     # -- model resolution ---------------------------------------------------
 
     def _resolve_model_rows(self, config: dict[str, Any]) -> tuple[Any, Any]:
+        selected = config.get("model_pks")
+        if isinstance(selected, list) and selected:
+            ordered: list[str] = []
+            default_pk = config.get("default_model_pk")
+            if isinstance(default_pk, str) and default_pk:
+                ordered.append(default_pk)
+            for pk in selected:
+                if isinstance(pk, str) and pk and pk not in ordered:
+                    ordered.append(pk)
+            for pk in ordered:
+                with self.db.connection() as conn:
+                    model_row = conn.execute(
+                        "SELECT * FROM models WHERE id=? AND enabled=1", (pk,)
+                    ).fetchone()
+                if model_row is None:
+                    continue
+                provider_row = self.providers.get_provider_row(model_row["provider_id"])
+                if not provider_row["enabled"]:
+                    continue
+                return provider_row, model_row
+            raise ApiError(
+                code="config.model_missing",
+                message="Agent 所选模型均不可用，请启用模型或重新选择模型",
+                status_code=400,
+            )
         model_pk = config.get("model_pk")
         with self.db.connection() as conn:
             if model_pk:
@@ -76,14 +104,14 @@ class AgentRunner:
         if model_row is None:
             raise ApiError(
                 code="config.model_missing",
-                message="未找到可用模型，请先在设置中配置 Provider 与模型",
+                message="未找到可用模型，请先在模型管理中配置供应商与模型",
                 status_code=400,
             )
         provider_row = self.providers.get_provider_row(model_row["provider_id"])
         if not provider_row["enabled"]:
             raise ApiError(
                 code="config.provider_disabled",
-                message="模型所属 Provider 已被禁用",
+                message="模型所属供应商已被禁用",
                 status_code=400,
             )
         return provider_row, model_row
@@ -97,6 +125,51 @@ class AgentRunner:
         request_defaults = {
             key: value for key, value in extra_params.items() if key not in protected
         }
+        model_settings = json.loads(model_row["settings_json"]) or {}
+        sampling_keys = (
+            "temperature",
+            "top_p",
+            "top_k",
+            "min_p",
+            "frequency_penalty",
+            "presence_penalty",
+            "repetition_penalty",
+            "seed",
+            "stop",
+            "max_tokens",
+            "max_completion_tokens",
+            "n",
+            "logit_bias",
+        )
+        for key in sampling_keys:
+            value = model_settings.get(key)
+            if value is None:
+                continue
+            if key == "stop":
+                if isinstance(value, str):
+                    value = [value] if value else []
+                elif isinstance(value, list):
+                    value = [str(item) for item in value if str(item)]
+                else:
+                    continue
+                if not value:
+                    continue
+            request_defaults[key] = value
+        max_output = model_row["max_output"]
+        if (
+            max_output
+            and "max_tokens" not in request_defaults
+            and "max_completion_tokens" not in request_defaults
+        ):
+            request_defaults["max_tokens"] = int(max_output)
+        capabilities = json.loads(model_row["capabilities_json"]) or {}
+        default_effort = model_row["default_reasoning_effort"]
+        if (
+            capabilities.get("reasoning")
+            and default_effort
+            and "reasoning_effort" not in request_defaults
+        ):
+            request_defaults["reasoning_effort"] = default_effort
         api_key = self.providers._decrypt_provider_key(provider_row)
         return OpenAIChatModel(
             model=str(model_row["model_id"]),
@@ -338,20 +411,40 @@ class AgentRunner:
         raw_content = getattr(final_message, "content", "")
         return raw_content if isinstance(raw_content, str) else str(raw_content)
 
+    def _latest_checkpoint_id(self, session_id: str) -> str | None:
+        with self.db.connection() as conn:
+            row = conn.execute(
+                "SELECT checkpoint_id FROM checkpoints WHERE thread_id=? "
+                "ORDER BY rowid DESC LIMIT 1",
+                (session_id,),
+            ).fetchone()
+        return str(row["checkpoint_id"]) if row is not None else None
+
     def _handle_graph_outcome(
         self, session_id: str, run_id: str, graph: Any, result: Any
     ) -> PromptOut:
         payload = self._pending_interrupt_payload(graph, session_id)
+        checkpoint_ref = self._latest_checkpoint_id(session_id)
         if payload is not None:
             interaction = self._save_interaction(session_id, run_id, payload)
             now = _now()
             with self.db.connection() as conn:
-                conn.execute("UPDATE runs SET status='interrupted' WHERE id=?", (run_id,))
+                conn.execute(
+                    "UPDATE runs SET status='interrupted', checkpoint_ref=? WHERE id=?",
+                    (checkpoint_ref, run_id),
+                )
                 conn.execute(
                     "UPDATE sessions SET status='waiting_input', updated_at=? WHERE id=?",
                     (now, session_id),
                 )
                 conn.commit()
+            logger.info(
+                "run.interrupted session=%s run=%s interaction=%s checkpoint=%s",
+                session_id,
+                run_id,
+                interaction.id,
+                checkpoint_ref,
+            )
             self._append_event(
                 session_id,
                 "interaction.requested",
@@ -371,14 +464,20 @@ class AgentRunner:
         finished = _now()
         with self.db.connection() as conn:
             conn.execute(
-                "UPDATE runs SET status='completed', finished_at=? WHERE id=?",
-                (finished, run_id),
+                "UPDATE runs SET status='completed', finished_at=?, checkpoint_ref=? WHERE id=?",
+                (finished, checkpoint_ref, run_id),
             )
             conn.execute(
                 "UPDATE sessions SET status='idle', updated_at=? WHERE id=?",
                 (finished, session_id),
             )
             conn.commit()
+        logger.info(
+            "run.completed session=%s run=%s checkpoint=%s",
+            session_id,
+            run_id,
+            checkpoint_ref,
+        )
         self._append_event(
             session_id,
             "message.completed",
@@ -431,7 +530,13 @@ class AgentRunner:
                 raw_content = getattr(response, "content", "")
                 text = raw_content if isinstance(raw_content, str) else str(raw_content)
             title = self._clip_title(text)
-        except Exception:
+        except Exception as exc:
+            logger.warning(
+                "auto-title generation failed session=%s: %s: %s",
+                session_id,
+                type(exc).__name__,
+                exc,
+            )
             title = ""
         if not title:
             title = self._clip_title(prompt.replace("\n", " ")) or "新会话"
@@ -485,6 +590,7 @@ class AgentRunner:
                 (now, session_id),
             )
             conn.commit()
+        logger.info("run.started session=%s run=%s agent=%s", session_id, run_id, agent_id)
 
         user_message_id = self._append_message(
             session_id, "user", {"type": "text", "text": content}, run_id
@@ -504,11 +610,11 @@ class AgentRunner:
                 {"messages": [HumanMessage(content=content)]},
                 config={"configurable": {"thread_id": session_id}},
             )
-        except ApiError:
-            self._fail_run(session_id, run_id)
+        except ApiError as exc:
+            self._fail_run(session_id, run_id, exc=exc, code=exc.code)
             raise
         except Exception as exc:
-            self._fail_run(session_id, run_id)
+            self._fail_run(session_id, run_id, exc=exc)
             if isinstance(exc, ValueError) and "checkpointer" in str(exc):
                 raise ApiError(
                     code="agent.runtime_error",
@@ -577,11 +683,11 @@ class AgentRunner:
                 resume_with_interaction(response),
                 config={"configurable": {"thread_id": session_id}},
             )
-        except ApiError:
-            self._fail_run(session_id, run_id)
+        except ApiError as exc:
+            self._fail_run(session_id, run_id, exc=exc, code=exc.code)
             raise
         except Exception as exc:
-            self._fail_run(session_id, run_id)
+            self._fail_run(session_id, run_id, exc=exc)
             raise ApiError(
                 code="agent.run_failed",
                 message=f"Agent 恢复执行失败: {type(exc).__name__}: {exc}",
@@ -590,17 +696,44 @@ class AgentRunner:
 
         return self._handle_graph_outcome(session_id, run_id, graph, result)
 
-    def _fail_run(self, session_id: str, run_id: str) -> None:
+    def _fail_run(
+        self,
+        session_id: str,
+        run_id: str,
+        *,
+        exc: BaseException | None = None,
+        code: str = "agent.run_failed",
+    ) -> None:
         now = _now()
+        error_message = f"{type(exc).__name__}: {exc}" if exc is not None else None
+        checkpoint_ref = self._latest_checkpoint_id(session_id)
         with self.db.connection() as conn:
             conn.execute(
-                "UPDATE runs SET status='failed', finished_at=?, error_code='agent.run_failed' "
-                "WHERE id=?",
-                (now, run_id),
+                "UPDATE runs SET status='failed', finished_at=?, error_code=?, "
+                "error_message=?, checkpoint_ref=? WHERE id=?",
+                (now, code, error_message, checkpoint_ref, run_id),
             )
             conn.execute(
                 "UPDATE sessions SET status='error', updated_at=? WHERE id=?",
                 (now, session_id),
             )
             conn.commit()
-        self._append_event(session_id, "run.failed", {"run_id": run_id, "status": "failed"}, run_id)
+        logger.error(
+            "run.failed session=%s run=%s code=%s error=%s checkpoint=%s",
+            session_id,
+            run_id,
+            code,
+            error_message,
+            checkpoint_ref,
+        )
+        self._append_event(
+            session_id,
+            "run.failed",
+            {
+                "run_id": run_id,
+                "status": "failed",
+                "error_code": code,
+                "error_message": error_message,
+            },
+            run_id,
+        )

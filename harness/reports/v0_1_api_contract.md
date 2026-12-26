@@ -62,9 +62,11 @@
 |---|---|---|
 | GET/POST | `/providers` | 列出/创建 Provider |
 | PATCH/DELETE | `/providers/{id}` | 修改/删除（删除前提示关联模型/Agent） |
-| POST | `/providers/{id}/test` | 连接测试，返回延迟/可用性/错误 |
+| POST | `/providers/{id}/test` | 供应商级 `/models` 连通性测试（保留兼容） |
+| POST | `/providers/{id}/models/discover` | 从 OpenAI-compatible `/models` 自动获取模型列表与可推断信息 |
 | GET/POST | `/providers/{id}/models` | 模型列表/手动添加模型 |
 | PATCH/DELETE | `/models/{id}` | 修改/删除模型配置 |
+| POST | `/models/{id}/test` | 按单个模型发起最小 chat completion 连接测试，返回延迟/状态码/错误并更新供应商最近测试时间 |
 | GET | `/models/{id}/reasoning-efforts` | 尝试获取/返回可选思考强度列表及默认值 |
 
 响应中的密钥字段永不回传，仅返回 `has_credential: true` 等状态。

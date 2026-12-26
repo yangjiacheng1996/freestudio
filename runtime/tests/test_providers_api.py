@@ -84,6 +84,200 @@ def test_provider_and_model_crud_and_encrypted_credentials(runtime_env) -> None:
     assert client.get("/api/v1/providers", headers=headers).json() == []
 
 
+def test_discover_models_creates_models_from_provider_list(runtime_env, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    import freestudio_runtime.providers as providers_module
+
+    class FakeResponse:
+        status_code = 200
+
+        def json(self) -> dict[str, object]:
+            return {
+                "data": [
+                    {
+                        "id": "deepseek-chat",
+                        "context_length": 65536,
+                        "max_output": 8192,
+                    },
+                    {
+                        "id": "deepseek-reasoner",
+                        "limit": {"context": 131072, "output": 16384},
+                    },
+                ]
+            }
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+            pass
+
+        def __enter__(self):  # type: ignore[no-untyped-def]
+            return self
+
+        def __exit__(self, *args):  # type: ignore[no-untyped-def]
+            return False
+
+        def get(self, url: str, headers: dict[str, str]):  # type: ignore[no-untyped-def]
+            assert url.endswith("/models")
+            return FakeResponse()
+
+    monkeypatch.setattr(providers_module.httpx, "Client", FakeClient)
+    client, headers, _identity, _home = runtime_env
+    provider = client.post(
+        "/api/v1/providers",
+        headers=headers,
+        json={"name": "Local", "base_url": "http://127.0.0.1:11434/v1", "is_local": True},
+    ).json()
+    discovered = client.post(f"/api/v1/providers/{provider['id']}/models/discover", headers=headers)
+    assert discovered.status_code == 200, discovered.text
+    models = discovered.json()
+    assert [item["model_id"] for item in models] == ["deepseek-chat", "deepseek-reasoner"]
+    chat = models[0]
+    assert chat["context_length"] == 65536
+    assert chat["max_output"] == 8192
+    assert chat["capabilities"]["tool_calling"] is True
+    reasoner = models[1]
+    assert reasoner["context_length"] == 131072
+    assert reasoner["capabilities"]["reasoning"] is True
+    assert "medium" in reasoner["reasoning_efforts"]
+    # Existing models are not duplicated on repeated discovery.
+    again = client.post(f"/api/v1/providers/{provider['id']}/models/discover", headers=headers)
+    assert len(again.json()) == 2
+
+
+def test_discover_models_infers_vision_capabilities(runtime_env, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    import freestudio_runtime.providers as providers_module
+
+    class FakeResponse:
+        status_code = 200
+
+        def json(self) -> dict[str, object]:
+            return {
+                "data": [
+                    {"id": "MiniMax-M2.5"},
+                    {"id": "MiniMax-M3"},
+                    {"id": "MiniMax-M3.1-Flash"},
+                    {"id": "MiniMax-M4"},
+                    {
+                        "id": "custom-vision",
+                        "architecture": {"modality": "text+image->text"},
+                    },
+                ]
+            }
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+            pass
+
+        def __enter__(self):  # type: ignore[no-untyped-def]
+            return self
+
+        def __exit__(self, *args):  # type: ignore[no-untyped-def]
+            return False
+
+        def get(self, url: str, headers: dict[str, str]):  # type: ignore[no-untyped-def]
+            assert url.endswith("/models")
+            return FakeResponse()
+
+    monkeypatch.setattr(providers_module.httpx, "Client", FakeClient)
+    client, headers, _identity, _home = runtime_env
+    provider = client.post(
+        "/api/v1/providers",
+        headers=headers,
+        json={"name": "MiniMax", "base_url": "https://api.minimaxi.com/v1"},
+    ).json()
+    models = client.post(
+        f"/api/v1/providers/{provider['id']}/models/discover", headers=headers
+    ).json()
+    vision = {item["model_id"]: item["capabilities"]["vision"] for item in models}
+    assert vision["MiniMax-M2.5"] is False
+    assert vision["MiniMax-M3"] is True
+    assert vision["MiniMax-M3.1-Flash"] is True
+    assert vision["MiniMax-M4"] is True
+    assert vision["custom-vision"] is True
+
+
+def test_model_test_endpoint_reports_success_and_failure(runtime_env, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    import freestudio_runtime.providers as providers_module
+
+    state = {"status_code": 200, "body": {"choices": [{"message": {"content": "pong"}}]}}
+
+    class FakeResponse:
+        def __init__(self) -> None:
+            self.status_code = state["status_code"]
+
+        def json(self) -> dict[str, object]:
+            return state["body"]  # type: ignore[return-value]
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+            pass
+
+        def __enter__(self):  # type: ignore[no-untyped-def]
+            return self
+
+        def __exit__(self, *args):  # type: ignore[no-untyped-def]
+            return False
+
+        def post(self, url: str, headers: dict[str, str], json: dict[str, object]):  # type: ignore[no-untyped-def]
+            assert url.endswith("/chat/completions")
+            assert json["model"] == "deepseek-chat"
+            assert headers["Authorization"] == "Bearer sk-secret"
+            return FakeResponse()
+
+    monkeypatch.setattr(providers_module.httpx, "Client", FakeClient)
+    client, headers, _identity, _home = runtime_env
+    provider = client.post(
+        "/api/v1/providers",
+        headers=headers,
+        json={
+            "name": "DeepSeek",
+            "base_url": "https://api.deepseek.com/v1",
+            "api_key": "sk-secret",
+        },
+    ).json()
+    model = client.post(
+        f"/api/v1/providers/{provider['id']}/models",
+        headers=headers,
+        json={
+            "provider_id": provider["id"],
+            "model_id": "deepseek-chat",
+            "display_name": "DeepSeek Chat",
+            "context_length": 65536,
+        },
+    ).json()
+    tested = client.post(f"/api/v1/models/{model['id']}/test", headers=headers)
+    assert tested.status_code == 200, tested.text
+    assert tested.json()["ok"] is True
+    assert tested.json()["message"] == "模型连接成功"
+    assert (
+        client.get(f"/api/v1/providers/{provider['id']}", headers=headers).json()[
+            "last_test_status"
+        ]
+        == "ok"
+    )
+
+    state["status_code"] = 401
+    state["body"] = {"error": {"message": "invalid api key"}}
+    failed = client.post(f"/api/v1/models/{model['id']}/test", headers=headers)
+    assert failed.status_code == 200
+    assert failed.json()["ok"] is False
+    assert failed.json()["status_code"] == 401
+    assert "invalid api key" in failed.json()["message"]
+    assert (
+        client.get(f"/api/v1/providers/{provider['id']}", headers=headers).json()[
+            "last_test_status"
+        ]
+        == "failed"
+    )
+    # Changing credentials clears stale test status.
+    patched = client.patch(
+        f"/api/v1/providers/{provider['id']}",
+        headers=headers,
+        json={"api_key": "sk-new-secret"},
+    )
+    assert patched.json()["last_test_status"] is None
+    assert patched.json()["last_test_at"] is None
+
+
 def test_provider_validation_errors(runtime_env) -> None:  # type: ignore[no-untyped-def]
     client, headers, _identity, _home = runtime_env
     bad_url = client.post(
@@ -122,3 +316,13 @@ def test_provider_validation_errors(runtime_env) -> None:  # type: ignore[no-unt
     )
     assert conflict.status_code == 409
     assert conflict.json()["error"]["code"] == "conflict"
+
+    model_pk = duplicate.json()["id"]
+    client.patch(f"/api/v1/models/{model_pk}", headers=headers, json={"enabled": False})
+    blocked_agent = client.post(
+        "/api/v1/agents",
+        headers=headers,
+        json={"name": "Blocked Model", "template_id": "code", "model_pk": model_pk},
+    )
+    assert blocked_agent.status_code == 422
+    assert blocked_agent.json()["error"]["message"] == "所选模型不存在或未启用"

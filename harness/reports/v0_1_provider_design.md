@@ -39,7 +39,7 @@
 | 能力标签 | `tool_calling`、`streaming`、`vision`、`reasoning` 等，支持自动探测并允许手动覆盖 |
 | 思考强度列表 | 支持档位（如 low / medium / high / xhigh）；可探测或手动配置 |
 | 默认思考强度 | 模型默认档位；策略见第 4 节 |
-| 采样参数 | `temperature`、`top_k` 等，放在 GUI 高级配置区，默认折叠 |
+| 采样参数 | `temperature`、`top_p`、`top_k`、`min_p`、`frequency_penalty`、`presence_penalty`、`repetition_penalty`、`seed`、`stop`，放在 GUI 高级配置区，默认折叠，并透传给模型请求（`max_output` 映射到 `max_tokens`） |
 | 启用状态 | 启用/禁用 |
 
 ## 4. 思考强度（Reasoning Effort）规则
@@ -72,12 +72,13 @@
 
 ## 8. GUI 流程（对应前端设计）
 
-1. 设置 → Provider → 新增 Provider；
-2. 填写名称、Base URL、API Key、本地/远程标记，点击连接测试；
-3. 添加/拉取模型，填写或确认上下文长度、能力标签、思考强度；
-4. 高级配置折叠区可配置 temperature / top_k 等；
-5. 选择默认模型/Agent 模型/fallback 链；
-6. 首次切换远程 Provider 时弹出数据外发确认。
+1. 模型管理 → 供应商 → 添加供应商（可从国内/国外/本地预设选择或自定义）；
+2. 填写名称、Base URL、API Key、本地/远程标记，自动获取或手动添加模型；
+3. 填写或确认上下文长度、最大输出、能力标签、思考强度；
+4. 高级配置折叠区可配置 temperature / top_p / top_k / min_p / frequency_penalty / presence_penalty / repetition_penalty / seed / stop；
+5. 对单个模型执行连接测试，结果以居中弹框展示成功/失败、耗时、HTTP 状态与错误详情；
+6. 选择默认模型/Agent 模型/fallback 链；
+7. 首次切换远程 Provider 时弹出数据外发确认。
 
 ## 9. 安全要求
 
