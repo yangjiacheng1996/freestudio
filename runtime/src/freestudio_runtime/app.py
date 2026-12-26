@@ -25,7 +25,9 @@ from .providers import ProviderService
 from .runner import AgentRunner
 from .schemas import (
     AgentCreate,
+    AgentDetailOut,
     AgentOut,
+    AgentUpdate,
     HealthOut,
     InteractionOut,
     InteractionReplyIn,
@@ -430,6 +432,26 @@ def create_app(
     )
     def get_agent(agent_id: str, agent_service: AgentServiceDep) -> AgentOut:
         return agent_service.get_agent(agent_id)
+
+    @app.get(
+        "/api/v1/agents/{agent_id}/config",
+        response_model=AgentDetailOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def get_agent_detail(agent_id: str, agent_service: AgentServiceDep) -> AgentDetailOut:
+        return agent_service.get_agent_detail(agent_id)
+
+    @app.patch(
+        "/api/v1/agents/{agent_id}",
+        response_model=AgentDetailOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def update_agent(
+        agent_id: str,
+        payload: AgentUpdate,
+        agent_service: AgentServiceDep,
+    ) -> AgentDetailOut:
+        return agent_service.update_agent(agent_id, payload)
 
     @app.delete(
         "/api/v1/agents/{agent_id}",
