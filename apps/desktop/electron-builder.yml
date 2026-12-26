@@ -1,7 +1,32 @@
 appId: app.freestudio.desktop
 productName: freestudio
+copyright: Copyright © 2026 freestudio contributors
+
 directories:
   output: release
+
 files:
   - dist/**/*
   - package.json
+
+extraResources:
+  - from: build/runtime
+    to: runtime
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+  artifactName: freestudio-${version}-win-${arch}.${ext}
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: freestudio
