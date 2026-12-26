@@ -21,12 +21,15 @@ win:
     - target: portable
       arch:
         - x64
-  artifactName: freestudio-${version}-win-${arch}.${ext}
 
 nsis:
+  artifactName: freestudio-${version}-win-${arch}-setup.${ext}
   oneClick: false
   perMachine: false
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
   shortcutName: freestudio
+
+portable:
+  artifactName: freestudio-${version}-win-${arch}-portable.${ext}
