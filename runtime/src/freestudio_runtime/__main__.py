@@ -1,10 +1,44 @@
 from __future__ import annotations
 
-from freestudio_runtime import LOCKED_FREECHAIN_VERSION, __version__
+import argparse
+import sys
+from pathlib import Path
+
+import uvicorn
+
+from . import LOCKED_FREECHAIN_VERSION, __version__
+from .app import create_app
+from .config import ensure_storage, pointer_path
+from .instance import load_or_create_instance
 
 
-def main() -> None:
-    print(f"freestudio-runtime {__version__} (freechain {LOCKED_FREECHAIN_VERSION})")
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(prog="freestudio-runtime")
+    sub = parser.add_subparsers(dest="command")
+
+    serve = sub.add_parser("serve", help="start the local runtime HTTP server")
+    serve.add_argument("--host", default="127.0.0.1")
+    serve.add_argument("--port", type=int, default=48731)
+    serve.add_argument("--storage-dir", type=Path, default=None)
+
+    sub.add_parser("info", help="show runtime storage and instance info")
+
+    args = parser.parse_args(argv)
+    if args.command == "info":
+        home = Path.home()
+        paths = ensure_storage(home)
+        identity = load_or_create_instance(home)
+        print(f"freestudio-runtime {__version__} (freechain {LOCKED_FREECHAIN_VERSION})")
+        print(f"instance_id: {identity.instance_id}")
+        print(f"storage_dir: {paths.root}")
+        print(f"pointer_file: {pointer_path(home)}")
+        return
+    if args.command == "serve":
+        app = create_app(storage_root=args.storage_dir)
+        uvicorn.run(app, host=args.host, port=args.port, log_level="info")
+        return
+    parser.print_help()
+    sys.exit(2)
 
 
 if __name__ == "__main__":
