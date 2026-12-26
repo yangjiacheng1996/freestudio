@@ -10,6 +10,7 @@ interface FreestudioBridge {
   product: "freestudio";
   platform: string;
   getConnection(): Promise<RuntimeConnectionInfo>;
+  openBrowser?(): Promise<boolean>;
 }
 
 interface Window {

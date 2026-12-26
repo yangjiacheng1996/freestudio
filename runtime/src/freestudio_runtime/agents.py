@@ -383,12 +383,59 @@ class AgentService:
     def get_session(self, session_id: str) -> SessionOut:
         return self._session_out(self.get_session_row(session_id))
 
+    def _has_blank_session(self, conn: Any, agent_id: str) -> bool:
+        row = conn.execute(
+            "SELECT s.id FROM sessions s WHERE s.agent_id=? AND NOT EXISTS ("
+            "SELECT 1 FROM messages m WHERE m.session_id=s.id) LIMIT 1",
+            (agent_id,),
+        ).fetchone()
+        return row is not None
+
+    @staticmethod
+    def _session_title_key(title: str) -> str:
+        return unicodedata.normalize("NFKC", title.strip()).casefold()
+
+    def _ensure_unique_title(
+        self,
+        conn: Any,
+        agent_id: str,
+        title: str,
+        *,
+        exclude_session_id: str | None = None,
+    ) -> None:
+        key = self._session_title_key(title)
+        if exclude_session_id:
+            rows = conn.execute(
+                "SELECT title FROM sessions WHERE agent_id=? AND id<>?",
+                (agent_id, exclude_session_id),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT title FROM sessions WHERE agent_id=?", (agent_id,)
+            ).fetchall()
+        existing_titles = {self._session_title_key(str(item["title"])) for item in rows}
+        if key in existing_titles:
+            raise ApiError(
+                code="conflict.session_title",
+                message="同一 Agent 下已存在同名会话，请使用其他名称",
+                status_code=409,
+            )
+
     def create_session(self, agent_id: str, payload: SessionCreate) -> SessionOut:
         self.get_agent_row(agent_id)
         workspace_id, _ = self.active_workspace(agent_id)
+        title = payload.title.strip() if payload.title else ""
         session_id = f"ses_{uuid.uuid4().hex[:16]}"
         now = _now()
         with self.db.connection() as conn:
+            if self._has_blank_session(conn, agent_id):
+                raise ApiError(
+                    code="conflict.blank_session",
+                    message="当前已经存在一个空白新建会话，尚未被使用，不允许再新建",
+                    status_code=409,
+                )
+            if title:
+                self._ensure_unique_title(conn, agent_id, title)
             conn.execute(
                 "INSERT INTO sessions("
                 "id, agent_id, workspace_id, title, status, parent_session_id, last_seq, "
@@ -397,10 +444,39 @@ class AgentService:
                     session_id,
                     agent_id,
                     workspace_id,
-                    payload.title or "新会话",
+                    title,
                     now,
                     now,
                 ),
             )
             conn.commit()
         return self.get_session(session_id)
+
+    def rename_session(self, session_id: str, title: str) -> SessionOut:
+        row = self.get_session_row(session_id)
+        new_title = title.strip()
+        if not new_title:
+            raise ApiError(
+                code="validation",
+                message="会话名称不能为空",
+                status_code=422,
+            )
+        with self.db.connection() as conn:
+            self._ensure_unique_title(
+                conn,
+                str(row["agent_id"]),
+                new_title,
+                exclude_session_id=session_id,
+            )
+            conn.execute(
+                "UPDATE sessions SET title=?, updated_at=? WHERE id=?",
+                (new_title, _now(), session_id),
+            )
+            conn.commit()
+        return self.get_session(session_id)
+
+    def delete_session(self, session_id: str) -> None:
+        self.get_session_row(session_id)
+        with self.db.connection() as conn:
+            conn.execute("DELETE FROM sessions WHERE id=?", (session_id,))
+            conn.commit()
