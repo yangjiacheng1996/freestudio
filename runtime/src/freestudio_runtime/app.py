@@ -32,6 +32,7 @@ from .schemas import (
     MessageOut,
     ModelCreate,
     ModelOut,
+    ModelTestOut,
     ModelUpdate,
     PromptIn,
     PromptOut,
@@ -246,8 +247,13 @@ def create_app(
         provider_id: str,
         payload: ProviderUpdate,
         provider_service: ProviderServiceDep,
+        agent_service: AgentServiceDep,
     ) -> ProviderOut:
-        return provider_service.update_provider(provider_id, payload)
+        updated = provider_service.update_provider(provider_id, payload)
+        if payload.enabled is False:
+            for model in provider_service.list_models(provider_id):
+                agent_service.clear_default_model(model.id)
+        return updated
 
     @app.delete(
         "/api/v1/providers/{provider_id}",
@@ -257,8 +263,12 @@ def create_app(
     def delete_provider(
         provider_id: str,
         provider_service: ProviderServiceDep,
+        agent_service: AgentServiceDep,
     ) -> Response:
+        model_ids = [model.id for model in provider_service.list_models(provider_id)]
         provider_service.delete_provider(provider_id)
+        for model_pk in model_ids:
+            agent_service.clear_default_model(model_pk)
         return Response(status_code=status.HTTP_204_NO_CONTENT)
 
     @app.post(
@@ -271,6 +281,17 @@ def create_app(
         provider_service: ProviderServiceDep,
     ) -> ProviderTestOut:
         return provider_service.test_provider(provider_id)
+
+    @app.post(
+        "/api/v1/providers/{provider_id}/models/discover",
+        response_model=list[ModelOut],
+        dependencies=[Depends(_require_auth)],
+    )
+    def discover_models(
+        provider_id: str,
+        provider_service: ProviderServiceDep,
+    ) -> list[ModelOut]:
+        return provider_service.discover_models(provider_id)
 
     @app.get(
         "/api/v1/providers/{provider_id}/models",
@@ -334,8 +355,12 @@ def create_app(
         model_pk: str,
         payload: ModelUpdate,
         provider_service: ProviderServiceDep,
+        agent_service: AgentServiceDep,
     ) -> ModelOut:
-        return provider_service.update_model(model_pk, payload)
+        updated = provider_service.update_model(model_pk, payload)
+        if payload.enabled is False:
+            agent_service.clear_default_model(model_pk)
+        return updated
 
     @app.delete(
         "/api/v1/models/{model_pk}",
@@ -345,9 +370,22 @@ def create_app(
     def delete_model(
         model_pk: str,
         provider_service: ProviderServiceDep,
+        agent_service: AgentServiceDep,
     ) -> Response:
         provider_service.delete_model(model_pk)
+        agent_service.clear_default_model(model_pk)
         return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    @app.post(
+        "/api/v1/models/{model_pk}/test",
+        response_model=ModelTestOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def test_model(
+        model_pk: str,
+        provider_service: ProviderServiceDep,
+    ) -> ModelTestOut:
+        return provider_service.test_model(model_pk)
 
     @app.get(
         "/api/v1/models/{model_pk}/reasoning-efforts",
