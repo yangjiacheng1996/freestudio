@@ -27,6 +27,7 @@ from freechain.persistence import register_message_types
 from freegraph.persistence import SqliteSaver
 
 from .agents import AgentService
+from .browser import make_browser_tools
 from .config import StoragePaths
 from .db import Database
 from .errors import ApiError
@@ -133,6 +134,16 @@ class AgentRunner:
         permission = agent_config.get("tool_permission", {})
         risk_levels = dict(permission.get("risk_levels", {}))
         risk_levels.setdefault("ask_user_question", "read")
+        for tool_name in ("browser_snapshot", "web_fetch", "web_search"):
+            risk_levels.setdefault(tool_name, "read")
+        for tool_name in (
+            "browser_open",
+            "browser_click",
+            "browser_type",
+            "browser_scroll",
+            "browser_screenshot",
+        ):
+            risk_levels.setdefault(tool_name, "write")
         middleware: list[Any] = [
             TodoListMiddleware(),
             FilesystemFileSearchMiddleware(root_path=str(workspace)),
@@ -153,9 +164,10 @@ class AgentRunner:
                 "The following project instructions (AGENTS.md) apply in this workspace:\n\n"
                 f"{agents_md}"
             )
+        tools = make_browser_tools(workspace)
         graph = create_agent(
             model,
-            [],
+            tools,
             system_prompt=system_prompt or None,
             middleware=middleware,
             checkpointer=self.checkpointer,
@@ -383,6 +395,74 @@ class AgentRunner:
             status="completed",
         )
 
+    @staticmethod
+    def _clip_title(raw: str) -> str:
+        title = " ".join(raw.strip().splitlines()[0].split())
+        for prefix in ("标题：", "标题:", "Title:", "title:"):
+            if title.startswith(prefix):
+                title = title[len(prefix) :].strip()
+        title = title.strip("\"'“”‘’`")
+        return title[:40].rstrip()
+
+    def _ensure_auto_title(
+        self, session_id: str, agent_config: dict[str, Any], prompt: str
+    ) -> None:
+        session = self.agents.get_session_row(session_id)
+        if str(session["title"]).strip():
+            return
+        title = ""
+        try:
+            provider_row, model_row = self._resolve_model_rows(agent_config)
+            model = self.model_factory(agent_config, provider_row, model_row)
+            response = model.invoke(
+                [
+                    HumanMessage(
+                        content=(
+                            "Summarize the user's request as a short conversation title of "
+                            "no more than 20 tokens. Reply with only the title, without "
+                            "quotes or explanation.\n\nUser request:\n"
+                            f"{prompt[:2000]}"
+                        )
+                    )
+                ]
+            )
+            text = getattr(response, "text", None)
+            if not isinstance(text, str):
+                raw_content = getattr(response, "content", "")
+                text = raw_content if isinstance(raw_content, str) else str(raw_content)
+            title = self._clip_title(text)
+        except Exception:
+            title = ""
+        if not title:
+            title = self._clip_title(prompt.replace("\n", " ")) or "新会话"
+        agent_id = str(session["agent_id"])
+        with self.db.connection() as conn:
+            rows = conn.execute(
+                "SELECT title FROM sessions WHERE agent_id=? AND id<>?",
+                (agent_id, session_id),
+            ).fetchall()
+            existing = {
+                " ".join(str(row["title"]).split()).casefold()
+                for row in rows
+                if str(row["title"]).strip()
+            }
+            candidate = title
+            suffix = 2
+            while candidate.casefold() in existing:
+                candidate = f"{title} ({suffix})"
+                suffix += 1
+            conn.execute(
+                "UPDATE sessions SET title=?, updated_at=? WHERE id=?",
+                (candidate, _now(), session_id),
+            )
+            conn.commit()
+        self._append_event(
+            session_id,
+            "session.updated",
+            {"session_id": session_id, "title": candidate},
+            None,
+        )
+
     # -- execution ----------------------------------------------------------
 
     def run_prompt(self, session_id: str, content: str) -> PromptOut:
@@ -416,6 +496,7 @@ class AgentRunner:
             run_id,
         )
         self._append_event(session_id, "run.started", {"run_id": run_id}, run_id)
+        self._ensure_auto_title(session_id, agent_config, content)
 
         try:
             graph, _provider_row, _model_row = self.build_agent(agent_config, workspace)
