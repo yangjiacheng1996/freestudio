@@ -3,6 +3,8 @@ import {
   useEffect,
   useRef,
   useState,
+  type ChangeEvent as ReactChangeEvent,
+  type ClipboardEvent as ReactClipboardEvent,
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
@@ -15,6 +17,7 @@ import { DeleteAgentModal } from "./DeleteAgentModal";
 import { EditAgentModal } from "./EditAgentModal";
 import { InitializationScreen } from "./InitializationScreen";
 import { InteractionForm } from "./InteractionForm";
+import { Markdown } from "./Markdown";
 import { Modal } from "./Modal";
 import { ProviderLogo } from "./ProviderLogo";
 import { RenameSessionModal } from "./RenameSessionModal";
@@ -26,6 +29,44 @@ const SIDEBAR_WIDTH_STORAGE_KEY = "freestudio.sidebarWidth";
 const SIDEBAR_DEFAULT_WIDTH = 288;
 const SIDEBAR_MIN_WIDTH = 220;
 const SIDEBAR_MAX_WIDTH = 520;
+const MAX_ATTACHED_IMAGES = 4;
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const ACCEPTED_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+
+interface PendingImage {
+  id: string;
+  data_url: string;
+  filename: string;
+  mime_type: string;
+}
+
+function readImageFile(file: File): Promise<PendingImage> {
+  return new Promise((resolve, reject) => {
+    if (!ACCEPTED_IMAGE_TYPES.has(file.type)) {
+      reject(new Error(`不支持的图片格式：${file.name}（仅支持 PNG/JPEG/WebP/GIF）`));
+      return;
+    }
+    if (file.size > MAX_IMAGE_BYTES) {
+      reject(new Error(`图片过大：${file.name}（单张不能超过 5MB）`));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error(`读取图片失败：${file.name}`));
+    reader.onload = () => {
+      if (typeof reader.result !== "string") {
+        reject(new Error(`读取图片失败：${file.name}`));
+        return;
+      }
+      resolve({
+        id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        data_url: reader.result,
+        filename: file.name,
+        mime_type: file.type,
+      });
+    };
+    reader.readAsDataURL(file);
+  });
+}
 
 function clampSidebarWidth(width: number): number {
   return Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, Math.round(width)));
@@ -145,6 +186,8 @@ export function App(): ReactElement {
   const sessions = useAppStore((state) => state.sessions);
   const activeAgentId = useAppStore((state) => state.activeAgentId);
   const activeSessionId = useAppStore((state) => state.activeSessionId);
+  const workspace = useAppStore((state) => state.workspace);
+  const refreshWorkspace = useAppStore((state) => state.refreshWorkspace);
   const messages = useAppStore((state) => state.messages);
   const toolCalls = useAppStore((state) => state.toolCalls);
   const interactions = useAppStore((state) => state.interactions);
@@ -167,6 +210,9 @@ export function App(): ReactElement {
   const [instanceId, setInstanceId] = useState("");
   const [token, setToken] = useState("");
   const [prompt, setPrompt] = useState("");
+  const [pendingImages, setPendingImages] = useState<PendingImage[]>([]);
+  const [imageError, setImageError] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [initPhase, setInitPhase] = useState("正在启动本地运行时并读取实例信息...");
   const [bootstrapAttempt, setBootstrapAttempt] = useState(0);
   const [activeView, setActiveView] = useState<"agents" | "models" | "permissions">("agents");
@@ -286,6 +332,8 @@ export function App(): ReactElement {
 
   useEffect(() => {
     stickToBottomRef.current = true;
+    setPendingImages([]);
+    setImageError(null);
   }, [activeSessionId]);
 
   useEffect(() => {
@@ -303,14 +351,64 @@ export function App(): ReactElement {
     void connect({ baseUrl, instanceId, token: currentToken });
   }
 
-  function handleSendPrompt(event: FormEvent<HTMLFormElement>): void {
-    event.preventDefault();
-    const content = prompt.trim();
-    if (!content) {
+  async function addImageFiles(files: File[]): Promise<void> {
+    setImageError(null);
+    const remaining = MAX_ATTACHED_IMAGES - pendingImages.length;
+    if (remaining <= 0) {
+      setImageError(`最多只能添加 ${MAX_ATTACHED_IMAGES} 张图片`);
       return;
     }
+    if (files.length > remaining) {
+      setImageError(`最多只能添加 ${MAX_ATTACHED_IMAGES} 张图片，已忽略超出部分`);
+    }
+    const selected = files.slice(0, remaining);
+    if (selected.length === 0) {
+      return;
+    }
+    try {
+      const loaded = await Promise.all(selected.map(readImageFile));
+      setPendingImages((current) => [...current, ...loaded].slice(0, MAX_ATTACHED_IMAGES));
+    } catch (caught) {
+      setImageError(caught instanceof Error ? caught.message : String(caught));
+    }
+  }
+
+  function handleImageInputChange(event: ReactChangeEvent<HTMLInputElement>): void {
+    const files = Array.from(event.target.files ?? []);
+    event.target.value = "";
+    void addImageFiles(files);
+  }
+
+  function handleComposerPaste(event: ReactClipboardEvent<HTMLTextAreaElement>): void {
+    const files = Array.from(event.clipboardData.files ?? []).filter((file) =>
+      file.type.startsWith("image/"),
+    );
+    if (files.length > 0) {
+      event.preventDefault();
+      void addImageFiles(files);
+    }
+  }
+
+  async function handleSendPrompt(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    const content = prompt.trim();
+    if (!content && pendingImages.length === 0) {
+      return;
+    }
+    const images = pendingImages.map((image) => ({
+      data_url: image.data_url,
+      filename: image.filename,
+    }));
+    const previousPrompt = prompt;
+    const previousImages = pendingImages;
     setPrompt("");
-    void sendPrompt(content);
+    setPendingImages([]);
+    setImageError(null);
+    const ok = await sendPrompt(content, images);
+    if (!ok) {
+      setPrompt(previousPrompt);
+      setPendingImages(previousImages);
+    }
   }
 
   if (!client && autoBootstrap) {
@@ -598,9 +696,19 @@ export function App(): ReactElement {
       ) : (
         <main className="chat-panel">
           <header className="chat-header">
-            <div>
-              <strong>{activeAgent?.name ?? "未选择 Agent"}</strong>
-              <span> / {activeSession ? displaySessionTitle(activeSession.title) : "未选择会话"}</span>
+            <div className="chat-header-title">
+              <div>
+                <strong>{activeAgent?.name ?? "未选择 Agent"}</strong>
+                <span> / {activeSession ? displaySessionTitle(activeSession.title) : "未选择会话"}</span>
+              </div>
+              {workspace ? (
+                <div className="workspace-indicator" title={workspace.path}>
+                  <span className="workspace-kind-badge">
+                    {workspace.kind === "external" ? "外部工作区" : "默认工作区"}
+                  </span>
+                  <span className="workspace-path-text">{workspace.path}</span>
+                </div>
+              ) : null}
             </div>
             {error ? <span className="error">{error}</span> : null}
           </header>
@@ -619,9 +727,27 @@ export function App(): ReactElement {
               item.kind === "message" ? (
                 <article key={`message-${item.message.id}`} className={`message ${item.message.role}`}>
                   <div className="message-role">{item.message.role}</div>
-                  <div className="message-content">
-                    {item.message.content.text ?? JSON.stringify(item.message.content)}
-                  </div>
+                  {item.message.role === "assistant" ? (
+                    <div className="message-content markdown-message">
+                      <Markdown content={item.message.content.text ?? ""} />
+                    </div>
+                  ) : (
+                    <div className="message-content">
+                      {item.message.content.text ?? JSON.stringify(item.message.content)}
+                    </div>
+                  )}
+                  {item.message.content.images && item.message.content.images.length > 0 ? (
+                    <div className="message-images">
+                      {item.message.content.images.map((image, imageIndex) => (
+                        <img
+                          key={`${item.message.id}-img-${imageIndex}`}
+                          src={image.data_url}
+                          alt={image.filename ?? `图片 ${imageIndex + 1}`}
+                          title={image.filename ?? undefined}
+                        />
+                      ))}
+                    </div>
+                  ) : null}
                 </article>
               ) : (
                 <ToolCallCard key={`tool-${item.call.id}`} call={item.call} />
@@ -640,19 +766,85 @@ export function App(): ReactElement {
               />
             ))}
 
-            <form className="composer" onSubmit={handleSendPrompt}>
-              <textarea
-                rows={3}
-                placeholder={
-                  interactions.length > 0
-                    ? "请先完成上方的审批或回答..."
-                    : "输入消息..."
+            <form
+              className="composer"
+              onSubmit={(event) => void handleSendPrompt(event)}
+              onDragOver={(event) => {
+                if (event.dataTransfer.types.includes("Files")) {
+                  event.preventDefault();
                 }
-                value={prompt}
-                onChange={(event) => setPrompt(event.target.value)}
-                disabled={!activeSessionId || sending || interactions.length > 0}
+              }}
+              onDrop={(event) => {
+                const files = Array.from(event.dataTransfer.files).filter((file) =>
+                  file.type.startsWith("image/"),
+                );
+                if (files.length > 0) {
+                  event.preventDefault();
+                  void addImageFiles(files);
+                }
+              }}
+            >
+              <div className="composer-main">
+                {pendingImages.length > 0 ? (
+                  <div className="composer-attachments">
+                    {pendingImages.map((image) => (
+                      <div className="composer-attachment" key={image.id}>
+                        <img src={image.data_url} alt={image.filename} title={image.filename} />
+                        <button
+                          type="button"
+                          className="attachment-remove"
+                          aria-label={`移除图片 ${image.filename}`}
+                          disabled={sending}
+                          onClick={() =>
+                            setPendingImages((current) =>
+                              current.filter((item) => item.id !== image.id),
+                            )
+                          }
+                        >
+                          ×
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+                <textarea
+                  rows={3}
+                  placeholder={
+                    interactions.length > 0
+                      ? "请先完成上方的审批或回答..."
+                      : "输入消息，或粘贴/添加图片..."
+                  }
+                  value={prompt}
+                  onChange={(event) => setPrompt(event.target.value)}
+                  onPaste={handleComposerPaste}
+                  disabled={!activeSessionId || sending || interactions.length > 0}
+                />
+                {imageError ? <p className="error">{imageError}</p> : null}
+              </div>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                multiple
+                className="file-input-hidden"
+                aria-label="选择图片"
+                onChange={handleImageInputChange}
               />
               <div className="composer-actions">
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={
+                    !activeSessionId ||
+                    sending ||
+                    interactions.length > 0 ||
+                    pendingImages.length >= MAX_ATTACHED_IMAGES
+                  }
+                  title={`最多 ${MAX_ATTACHED_IMAGES} 张图片，单张不超过 5MB`}
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  添加图片
+                </button>
                 {sending ? (
                   <button
                     type="button"
@@ -665,7 +857,12 @@ export function App(): ReactElement {
                 ) : null}
                 <button
                   type="submit"
-                  disabled={!activeSessionId || sending || interactions.length > 0}
+                  disabled={
+                    !activeSessionId ||
+                    sending ||
+                    interactions.length > 0 ||
+                    (!prompt.trim() && pendingImages.length === 0)
+                  }
                 >
                   {sending ? "执行中..." : "发送"}
                 </button>
@@ -680,9 +877,9 @@ export function App(): ReactElement {
           client={client}
           templates={templates}
           onCancel={() => setShowCreateAgent(false)}
-          onSubmit={(name, templateId, modelPks, defaultModelPk) => {
+          onSubmit={(name, templateId, modelPks, defaultModelPk, workspacePath) => {
             setShowCreateAgent(false);
-            void createAgent(name, templateId, modelPks, defaultModelPk);
+            void createAgent(name, templateId, modelPks, defaultModelPk, workspacePath);
           }}
         />
       ) : null}
@@ -694,6 +891,7 @@ export function App(): ReactElement {
           onCancel={() => setEditAgentId(null)}
           onSaved={async () => {
             await refreshAgents();
+            await refreshWorkspace();
             setEditAgentId(null);
           }}
         />

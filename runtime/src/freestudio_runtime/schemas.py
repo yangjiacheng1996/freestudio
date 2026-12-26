@@ -2,13 +2,54 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
+import re
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+_IMAGE_DATA_URL_RE = re.compile(
+    r"^data:(image/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=\s]+)$",
+    re.IGNORECASE,
+)
+MAX_IMAGE_BYTES = 5 * 1024 * 1024
+MAX_PROMPT_IMAGES = 4
 
 
 class ApiModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+
+class PromptImage(ApiModel):
+    data_url: str = Field(min_length=1, max_length=10_000_000)
+    filename: str | None = Field(default=None, max_length=256)
+
+    @field_validator("data_url")
+    @classmethod
+    def validate_data_url(cls, value: str) -> str:
+        match = _IMAGE_DATA_URL_RE.match(value)
+        if match is None:
+            raise ValueError("图片必须是 PNG/JPEG/WebP/GIF 的 base64 data URL")
+        try:
+            decoded = base64.b64decode(re.sub(r"\s+", "", match.group(2)), validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise ValueError("图片 data URL 不是合法的 base64 数据") from exc
+        if not decoded:
+            raise ValueError("图片内容不能为空")
+        if len(decoded) > MAX_IMAGE_BYTES:
+            raise ValueError("单张图片不能超过 5MB")
+        return value
+
+    @property
+    def mime_type(self) -> str:
+        match = _IMAGE_DATA_URL_RE.match(self.data_url)
+        return match.group(1).lower() if match is not None else "image/png"
+
+    @property
+    def base64_data(self) -> str:
+        match = _IMAGE_DATA_URL_RE.match(self.data_url)
+        return re.sub(r"\s+", "", match.group(2)) if match is not None else ""
 
 
 class HealthOut(ApiModel):
@@ -150,6 +191,7 @@ class AgentCreate(ApiModel):
     model_pks: list[str] = Field(default_factory=list)
     default_model_pk: str | None = None
     system_prompt: str | None = None
+    workspace_path: str | None = Field(default=None, max_length=4096)
 
 
 class AgentUpdate(ApiModel):
@@ -176,6 +218,35 @@ class AgentDetailOut(AgentOut):
     default_model_pk: str | None
     system_prompt: str
     template_system_prompt: str
+    workspace_kind: Literal["default", "external"] = "default"
+    workspace_path: str = ""
+    default_workspace_path: str = ""
+    workspace_shared_with: list[str] = Field(default_factory=list)
+
+
+class WorkspaceOut(ApiModel):
+    agent_id: str
+    workspace_id: str
+    kind: Literal["default", "external"]
+    path: str
+    default_path: str
+    shared_with: list[str] = Field(default_factory=list)
+
+
+class WorkspaceExternalIn(ApiModel):
+    path: str = Field(min_length=1, max_length=4096)
+
+
+class DirectoryEntryOut(ApiModel):
+    name: str
+    path: str
+
+
+class DirectoryListingOut(ApiModel):
+    path: str
+    parent: str | None
+    home: str
+    entries: list[DirectoryEntryOut]
 
 
 class ToolCallOut(ApiModel):
@@ -232,8 +303,15 @@ class SessionOut(ApiModel):
 
 
 class PromptIn(ApiModel):
-    content: str = Field(min_length=1)
+    content: str = Field(default="", max_length=200_000)
+    images: list[PromptImage] = Field(default_factory=list, max_length=MAX_PROMPT_IMAGES)
     delivery: Literal["queue", "steer"] = "queue"
+
+    @model_validator(mode="after")
+    def validate_non_empty(self) -> PromptIn:
+        if not self.content.strip() and not self.images:
+            raise ValueError("消息内容或图片不能为空")
+        return self
 
 
 class InteractionOut(ApiModel):

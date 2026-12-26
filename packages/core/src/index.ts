@@ -97,6 +97,10 @@ export interface AgentDetailApiModel extends AgentApiModel {
   default_model_pk: string | null;
   system_prompt: string;
   template_system_prompt: string;
+  workspace_kind: "default" | "external";
+  workspace_path: string;
+  default_workspace_path: string;
+  workspace_shared_with: string[];
 }
 
 export interface UpdateAgentInput {
@@ -104,6 +108,27 @@ export interface UpdateAgentInput {
   model_pks?: string[];
   default_model_pk?: string | null;
   system_prompt?: string;
+}
+
+export interface WorkspaceApiModel {
+  agent_id: string;
+  workspace_id: string;
+  kind: "default" | "external";
+  path: string;
+  default_path: string;
+  shared_with: string[];
+}
+
+export interface DirectoryEntryApiModel {
+  name: string;
+  path: string;
+}
+
+export interface DirectoryListingApiModel {
+  path: string;
+  parent: string | null;
+  home: string;
+  entries: DirectoryEntryApiModel[];
 }
 
 export type ToolRiskLevel = "read" | "write" | "high";
@@ -141,15 +166,26 @@ export interface SessionApiModel {
   updated_at: string;
 }
 
+export interface MessageImageApiModel {
+  data_url: string;
+  filename?: string | null;
+  mime_type?: string | null;
+}
+
 export interface MessageApiModel {
   id: string;
   session_id: string;
   run_id: string | null;
   role: string;
-  content: { type?: string; text?: string };
+  content: { type?: string; text?: string; images?: MessageImageApiModel[] };
   status: string;
   created_at: string;
   seq: number;
+}
+
+export interface PromptImageInput {
+  data_url: string;
+  filename?: string | null;
 }
 
 export interface ToolCallApiModel {
@@ -425,6 +461,7 @@ export class RuntimeClient {
     model_pks?: string[];
     default_model_pk?: string | null;
     system_prompt?: string;
+    workspace_path?: string | null;
   }): Promise<AgentApiModel> {
     return this.request<AgentApiModel>("/agents", {
       method: "POST",
@@ -459,6 +496,31 @@ export class RuntimeClient {
 
   async deleteAgent(agentId: string): Promise<void> {
     await this.request<void>(`/agents/${agentId}`, { method: "DELETE" });
+  }
+
+  async getAgentWorkspace(agentId: string): Promise<WorkspaceApiModel> {
+    return this.request<WorkspaceApiModel>(`/agents/${agentId}/workspace`);
+  }
+
+  async setAgentExternalWorkspace(
+    agentId: string,
+    path: string,
+  ): Promise<WorkspaceApiModel> {
+    return this.request<WorkspaceApiModel>(`/agents/${agentId}/workspace/external`, {
+      method: "POST",
+      body: JSON.stringify({ path }),
+    });
+  }
+
+  async resetAgentWorkspace(agentId: string): Promise<WorkspaceApiModel> {
+    return this.request<WorkspaceApiModel>(`/agents/${agentId}/workspace/reset`, {
+      method: "POST",
+    });
+  }
+
+  async listDirectories(path?: string): Promise<DirectoryListingApiModel> {
+    const query = path ? `?path=${encodeURIComponent(path)}` : "";
+    return this.request<DirectoryListingApiModel>(`/fs/directories${query}`);
   }
 
   async listSessions(agentId: string): Promise<SessionApiModel[]> {
@@ -513,7 +575,11 @@ export class RuntimeClient {
 
   async sendPrompt(
     sessionId: string,
-    input: { content: string; delivery?: "queue" | "steer" },
+    input: {
+      content: string;
+      images?: PromptImageInput[] | undefined;
+      delivery?: "queue" | "steer";
+    },
   ): Promise<PromptResult> {
     return this.request<PromptResult>(`/sessions/${sessionId}/prompt`, {
       method: "POST",

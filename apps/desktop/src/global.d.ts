@@ -9,6 +9,7 @@ interface FreestudioBridge {
   readonly platform: NodeJS.Platform;
   getConnection(): Promise<RuntimeConnectionInfo>;
   openBrowser(): Promise<boolean>;
+  selectDirectory?(): Promise<string | null>;
 }
 
 interface Window {
