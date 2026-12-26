@@ -11,6 +11,8 @@ const api = Object.freeze({
   platform: process.platform,
   getConnection: (): Promise<RuntimeConnection> =>
     ipcRenderer.invoke("freestudio:get-connection") as Promise<RuntimeConnection>,
+  openBrowser: (): Promise<boolean> =>
+    ipcRenderer.invoke("freestudio:open-browser") as Promise<boolean>,
 });
 
 contextBridge.exposeInMainWorld("freestudio", api);

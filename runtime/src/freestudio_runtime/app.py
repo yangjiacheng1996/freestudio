@@ -42,6 +42,7 @@ from .schemas import (
     ReasoningEffortsOut,
     SessionCreate,
     SessionOut,
+    SessionUpdate,
     StorageOut,
     TemplateOut,
 )
@@ -427,6 +428,25 @@ def create_app(
     )
     def get_session(session_id: str, agent_service: AgentServiceDep) -> SessionOut:
         return agent_service.get_session(session_id)
+
+    @app.patch(
+        "/api/v1/sessions/{session_id}",
+        response_model=SessionOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def rename_session(
+        session_id: str, payload: SessionUpdate, agent_service: AgentServiceDep
+    ) -> SessionOut:
+        return agent_service.rename_session(session_id, payload.title)
+
+    @app.delete(
+        "/api/v1/sessions/{session_id}",
+        status_code=status.HTTP_204_NO_CONTENT,
+        dependencies=[Depends(_require_auth)],
+    )
+    def delete_session(session_id: str, agent_service: AgentServiceDep) -> Response:
+        agent_service.delete_session(session_id)
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
 
     @app.get(
         "/api/v1/sessions/{session_id}/messages",
