@@ -4,6 +4,8 @@ import {
   RuntimeApiError,
   RuntimeClient,
   type AgentApiModel,
+  type ContextCompactApiModel,
+  type ContextUsageApiModel,
   type InteractionApiModel,
   type MessageApiModel,
   type ModelApiModel,
@@ -11,10 +13,26 @@ import {
   type ProviderApiModel,
   type RuntimeConnection,
   type SessionApiModel,
+  type SessionRevertApiModel,
   type TemplateApiModel,
   type ToolCallApiModel,
   type WorkspaceApiModel,
 } from "@freestudio/core";
+
+export interface RunActivityState {
+  runId: string | null;
+  phase: string;
+  label: string;
+  tool?: string;
+  modelCall?: number;
+}
+
+export interface StreamDraftState {
+  runId: string | null;
+  segment: number;
+  text: string;
+  reasoning: string;
+}
 
 function formatError(error: unknown): string {
   if (error instanceof RuntimeApiError) {
@@ -43,6 +61,10 @@ interface AppState {
   messages: MessageApiModel[];
   toolCalls: ToolCallApiModel[];
   interactions: InteractionApiModel[];
+  contextUsage: ContextUsageApiModel | null;
+  runActivity: RunActivityState | null;
+  streamDraft: StreamDraftState | null;
+  revert: SessionRevertApiModel | null;
   sending: boolean;
   stopping: boolean;
   connecting: boolean;
@@ -70,6 +92,10 @@ interface AppState {
   refreshSession(): Promise<void>;
   sendPrompt(content: string, images?: PromptImageInput[]): Promise<boolean>;
   cancelRun(): Promise<void>;
+  compactContext(): Promise<ContextCompactApiModel | null>;
+  stageRevert(messageId: string): Promise<SessionRevertApiModel | null>;
+  clearRevert(): Promise<boolean>;
+  commitRevert(): Promise<boolean>;
   clearAlert(): void;
   replyInteraction(interactionId: string, reply: Parameters<RuntimeClient["replyInteraction"]>[1]): Promise<void>;
 }
@@ -91,6 +117,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   messages: [],
   toolCalls: [],
   interactions: [],
+  contextUsage: null,
+  runActivity: null,
+  streamDraft: null,
+  revert: null,
   sending: false,
   stopping: false,
   connecting: false,
@@ -193,6 +223,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         messages: [],
         toolCalls: [],
         interactions: [],
+        contextUsage: null,
+        runActivity: null,
+        streamDraft: null,
+        revert: null,
         streamAbort: null,
       });
       return;
@@ -205,6 +239,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       messages: [],
       toolCalls: [],
       interactions: [],
+      contextUsage: null,
+      runActivity: null,
+      streamDraft: null,
+      revert: null,
       streamAbort: null,
     });
     const { client } = get();
@@ -278,6 +316,10 @@ export const useAppStore = create<AppState>((set, get) => ({
           messages: [],
           toolCalls: [],
           interactions: [],
+          contextUsage: null,
+          runActivity: null,
+          streamDraft: null,
+          revert: null,
           streamAbort: null,
         });
       }
@@ -344,6 +386,10 @@ export const useAppStore = create<AppState>((set, get) => ({
           messages: [],
           toolCalls: [],
           interactions: [],
+          contextUsage: null,
+          runActivity: null,
+          streamDraft: null,
+          revert: null,
           streamAbort: null,
         });
       }
@@ -363,6 +409,75 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ alertMessage: null });
   },
 
+  async compactContext() {
+    const { client, activeSessionId } = get();
+    if (!client || !activeSessionId) {
+      return null;
+    }
+    set({ error: null });
+    try {
+      const result = await client.compactSession(activeSessionId);
+      set({ contextUsage: result.context, alertMessage: result.message });
+      await get().refreshSession();
+      return result;
+    } catch (error) {
+      const message = error instanceof RuntimeApiError ? error.message : formatError(error);
+      set({ error: formatError(error), alertMessage: message });
+      return null;
+    }
+  },
+
+  async stageRevert(messageId) {
+    const { client, activeSessionId } = get();
+    if (!client || !activeSessionId) {
+      return null;
+    }
+    set({ error: null });
+    try {
+      const revert = await client.stageSessionRevert(activeSessionId, messageId);
+      await get().refreshSession();
+      return revert;
+    } catch (error) {
+      const message = error instanceof RuntimeApiError ? error.message : formatError(error);
+      set({ error: formatError(error), alertMessage: message });
+      return null;
+    }
+  },
+
+  async clearRevert() {
+    const { client, activeSessionId } = get();
+    if (!client || !activeSessionId) {
+      return false;
+    }
+    set({ error: null });
+    try {
+      await client.clearSessionRevert(activeSessionId);
+      await get().refreshSession();
+      return true;
+    } catch (error) {
+      const message = error instanceof RuntimeApiError ? error.message : formatError(error);
+      set({ error: formatError(error), alertMessage: message });
+      return false;
+    }
+  },
+
+  async commitRevert() {
+    const { client, activeSessionId } = get();
+    if (!client || !activeSessionId) {
+      return false;
+    }
+    set({ error: null });
+    try {
+      await client.commitSessionRevert(activeSessionId);
+      await get().refreshSession();
+      return true;
+    } catch (error) {
+      const message = error instanceof RuntimeApiError ? error.message : formatError(error);
+      set({ error: formatError(error), alertMessage: message });
+      return false;
+    }
+  },
+
   async selectSession(sessionId) {
     get().streamAbort?.abort();
     const controller = new AbortController();
@@ -371,6 +486,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       messages: [],
       toolCalls: [],
       interactions: [],
+      contextUsage: null,
+      runActivity: null,
+      streamDraft: null,
+      revert: null,
       streamAbort: controller,
     });
     await get().refreshSession();
@@ -398,11 +517,72 @@ export const useAppStore = create<AppState>((set, get) => ({
           if (controller.signal.aborted) {
             break;
           }
+          if (event.type === "run.activity") {
+            const payload = event.payload;
+            const runId = typeof payload.run_id === "string" ? payload.run_id : null;
+            const phase = typeof payload.phase === "string" ? payload.phase : "working";
+            const label = typeof payload.label === "string" ? payload.label : "工作中";
+            const tool = typeof payload.tool === "string" ? payload.tool : undefined;
+            const modelCall =
+              typeof payload.model_call === "number" ? payload.model_call : undefined;
+            set({
+              runActivity: {
+                runId,
+                phase,
+                label,
+                ...(tool ? { tool } : {}),
+                ...(modelCall !== undefined ? { modelCall } : {}),
+              },
+            });
+            continue;
+          }
+          if (event.type === "message.delta" || event.type === "reasoning.delta") {
+            const payload = event.payload;
+            const delta = typeof payload.delta === "string" ? payload.delta : "";
+            if (!delta) {
+              continue;
+            }
+            const runId = typeof payload.run_id === "string" ? payload.run_id : null;
+            const segment = typeof payload.segment === "number" ? payload.segment : 0;
+            const current = get().streamDraft;
+            const same =
+              current !== null && current.runId === runId && current.segment === segment;
+            const base: StreamDraftState = same
+              ? current
+              : { runId, segment, text: "", reasoning: "" };
+            set({
+              streamDraft:
+                event.type === "message.delta"
+                  ? { ...base, text: base.text + delta }
+                  : { ...base, reasoning: base.reasoning + delta },
+            });
+            continue;
+          }
+          if (event.type === "context.usage") {
+            const payload = event.payload as unknown as ContextUsageApiModel;
+            if (payload && typeof payload.used_tokens === "number") {
+              set({ contextUsage: payload });
+            }
+            continue;
+          }
+          if (
+            event.type === "message.completed" ||
+            event.type === "run.completed" ||
+            event.type === "run.cancelled" ||
+            event.type === "run.failed"
+          ) {
+            set({ streamDraft: null, runActivity: null });
+            scheduleRefresh();
+            continue;
+          }
+          if (event.type === "interaction.requested") {
+            set({ streamDraft: null });
+            scheduleRefresh();
+            continue;
+          }
           if (
             event.type === "session.updated" ||
             event.type === "message.user" ||
-            event.type === "message.completed" ||
-            event.type === "interaction.requested" ||
             event.type === "interaction.resolved" ||
             event.type === "interaction.cancelled" ||
             event.type === "tool.call.started" ||
@@ -410,9 +590,10 @@ export const useAppStore = create<AppState>((set, get) => ({
             event.type === "tool.call.awaiting_approval" ||
             event.type === "tool.call.completed" ||
             event.type === "tool.call.failed" ||
-            event.type === "run.completed" ||
-            event.type === "run.cancelled" ||
-            event.type === "run.failed"
+            event.type === "context.compacted" ||
+            event.type === "revert.staged" ||
+            event.type === "revert.cleared" ||
+            event.type === "revert.committed"
           ) {
             scheduleRefresh();
           }
@@ -435,16 +616,27 @@ export const useAppStore = create<AppState>((set, get) => ({
       return;
     }
     try {
-      const [messages, toolCalls, interactions, sessions] = await Promise.all([
-        client.listMessages(activeSessionId),
-        client.listToolCalls(activeSessionId),
-        client.listInteractions(activeSessionId, "pending"),
-        activeAgentId ? client.listSessions(activeAgentId) : Promise.resolve(get().sessions),
-      ]);
+      const [messages, toolCalls, interactions, sessions, contextUsage, revert] =
+        await Promise.all([
+          client.listMessages(activeSessionId),
+          client.listToolCalls(activeSessionId),
+          client.listInteractions(activeSessionId, "pending"),
+          activeAgentId ? client.listSessions(activeAgentId) : Promise.resolve(get().sessions),
+          client.getSessionContext(activeSessionId).catch(() => null),
+          client.getSessionRevert(activeSessionId).catch(() => null),
+        ]);
       if (get().activeSessionId !== activeSessionId) {
         return;
       }
-      set({ messages, toolCalls, interactions, sessions, error: null });
+      set({
+        messages,
+        toolCalls,
+        interactions,
+        sessions,
+        contextUsage: contextUsage ?? get().contextUsage,
+        revert,
+        error: null,
+      });
     } catch (error) {
       set({ error: formatError(error) });
     }
@@ -455,13 +647,14 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!client || !activeSessionId) {
       return false;
     }
-    set({ sending: true, error: null });
+    set({ sending: true, error: null, runActivity: null, streamDraft: null });
     try {
       await client.sendPrompt(activeSessionId, { content, images });
       await get().refreshSession();
+      set({ streamDraft: null, runActivity: null });
       return true;
     } catch (error) {
-      set({ error: formatError(error) });
+      set({ error: formatError(error), streamDraft: null, runActivity: null });
       return false;
     } finally {
       set({ sending: false });
@@ -492,10 +685,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!client) {
       return;
     }
-    set({ sending: true, error: null });
+    set({ sending: true, error: null, runActivity: null, streamDraft: null });
     try {
       await client.replyInteraction(interactionId, reply);
       await get().refreshSession();
+      set({ streamDraft: null, runActivity: null });
     } catch (error) {
       if (error instanceof RuntimeApiError && error.code === "not_found") {
         const state = get();
@@ -510,6 +704,10 @@ export const useAppStore = create<AppState>((set, get) => ({
                 messages: [],
                 toolCalls: [],
                 interactions: [],
+                contextUsage: null,
+                runActivity: null,
+                streamDraft: null,
+                revert: null,
                 streamAbort: null,
               });
               if (sessions[0]) {
@@ -527,7 +725,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
       set({ error: formatError(error) });
     } finally {
-      set({ sending: false });
+      set({ sending: false, streamDraft: null, runActivity: null });
     }
   },
 }));
