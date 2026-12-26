@@ -60,6 +60,8 @@ export interface ProviderTestResult {
   message: string;
 }
 
+export type ModelTestResult = ProviderTestResult;
+
 export interface CreateProviderInput {
   name: string;
   base_url: string;
@@ -317,6 +319,12 @@ export class RuntimeClient {
     return this.request<ModelApiModel[]>(`/models${query}`);
   }
 
+  async discoverModels(providerId: string): Promise<ModelApiModel[]> {
+    return this.request<ModelApiModel[]>(`/providers/${providerId}/models/discover`, {
+      method: "POST",
+    });
+  }
+
   async createModel(providerId: string, input: CreateModelInput): Promise<ModelApiModel> {
     return this.request<ModelApiModel>(`/providers/${providerId}/models`, {
       method: "POST",
@@ -338,6 +346,12 @@ export class RuntimeClient {
     await this.request<void>(`/models/${modelPk}`, { method: "DELETE" });
   }
 
+  async testModel(modelPk: string): Promise<ModelTestResult> {
+    return this.request<ModelTestResult>(`/models/${modelPk}/test`, {
+      method: "POST",
+    });
+  }
+
   async listTemplates(): Promise<TemplateApiModel[]> {
     return this.request<TemplateApiModel[]>("/templates");
   }
@@ -350,12 +364,18 @@ export class RuntimeClient {
     name: string;
     template_id?: string;
     model_pk?: string;
+    model_pks?: string[];
+    default_model_pk?: string | null;
     system_prompt?: string;
   }): Promise<AgentApiModel> {
     return this.request<AgentApiModel>("/agents", {
       method: "POST",
       body: JSON.stringify(input),
     });
+  }
+
+  async deleteAgent(agentId: string): Promise<void> {
+    await this.request<void>(`/agents/${agentId}`, { method: "DELETE" });
   }
 
   async listSessions(agentId: string): Promise<SessionApiModel[]> {
