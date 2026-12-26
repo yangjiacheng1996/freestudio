@@ -1821,6 +1821,11 @@ button.secondary.danger {
   border-color: var(--border);
 }
 
+.message-action-button.failed {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 45%, transparent);
+}
+
 .message-action-button:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
