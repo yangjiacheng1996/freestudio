@@ -1,4 +1,4 @@
-import type { RuntimeClient, ToolCallApiModel } from "@freestudio/core";
+import type { MessageApiModel, RuntimeClient, ToolCallApiModel } from "@freestudio/core";
 import {
   useEffect,
   useRef,
@@ -9,6 +9,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactElement,
+  type ReactNode,
 } from "react";
 
 import { AlertModal } from "./AlertModal";
@@ -152,6 +153,19 @@ async function writeClipboardText(
   return false;
 }
 
+function formatTokenCount(value: number): string {
+  if (value >= 1_000_000) {
+    return `${(value / 1_000_000).toFixed(1)}m`;
+  }
+  if (value >= 10_000) {
+    return `${Math.round(value / 1000)}k`;
+  }
+  if (value >= 1000) {
+    return `${(value / 1000).toFixed(1)}k`;
+  }
+  return String(value);
+}
+
 function clampSidebarWidth(width: number): number {
   return Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, Math.round(width)));
 }
@@ -228,16 +242,81 @@ function formatToolResult(result: unknown): string {
   return JSON.stringify(result, null, 2);
 }
 
+function IconActionButton({
+  tooltip,
+  onClick,
+  disabled = false,
+  children,
+}: {
+  tooltip: string;
+  onClick: () => void;
+  disabled?: boolean;
+  children: ReactNode;
+}): ReactElement {
+  return (
+    <button
+      type="button"
+      className="message-action-button"
+      aria-label={tooltip}
+      data-tooltip={tooltip}
+      disabled={disabled}
+      onClick={onClick}
+    >
+      {children}
+    </button>
+  );
+}
+
+function EditActionIcon(): ReactElement {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.4"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M11.2 2.8l2 2L5.4 12.6l-2.6.6.6-2.6 7.8-7.8z" />
+      <path d="M9.8 4.2l2 2" />
+    </svg>
+  );
+}
+
+function UndoActionIcon(): ReactElement {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.4"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M5.5 3.8L2.5 6.8l3 3" />
+      <path d="M2.8 6.8h6.4a3.8 3.8 0 1 1 0 7.6H6.5" />
+    </svg>
+  );
+}
+
 function CopyRawButton({
   text,
   tooltip,
   align,
   client,
+  extraActions,
 }: {
   text: string;
   tooltip: string;
   align: "left" | "right";
   client: RuntimeClient | null;
+  extraActions?: ReactNode;
 }): ReactElement {
   const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
   const [manualOpen, setManualOpen] = useState(false);
@@ -313,6 +392,7 @@ function CopyRawButton({
             </svg>
           )}
         </button>
+        {extraActions}
       </div>
       {manualOpen ? (
         <Modal
@@ -399,6 +479,10 @@ export function App(): ReactElement {
   const messages = useAppStore((state) => state.messages);
   const toolCalls = useAppStore((state) => state.toolCalls);
   const interactions = useAppStore((state) => state.interactions);
+  const contextUsage = useAppStore((state) => state.contextUsage);
+  const runActivity = useAppStore((state) => state.runActivity);
+  const streamDraft = useAppStore((state) => state.streamDraft);
+  const revert = useAppStore((state) => state.revert);
   const sending = useAppStore((state) => state.sending);
   const stopping = useAppStore((state) => state.stopping);
   const connect = useAppStore((state) => state.connect);
@@ -412,6 +496,10 @@ export function App(): ReactElement {
   const selectSession = useAppStore((state) => state.selectSession);
   const sendPrompt = useAppStore((state) => state.sendPrompt);
   const cancelRun = useAppStore((state) => state.cancelRun);
+  const compactContext = useAppStore((state) => state.compactContext);
+  const stageRevert = useAppStore((state) => state.stageRevert);
+  const clearRevert = useAppStore((state) => state.clearRevert);
+  const commitRevert = useAppStore((state) => state.commitRevert);
   const replyInteraction = useAppStore((state) => state.replyInteraction);
 
   const [baseUrl, setBaseUrl] = useState("http://127.0.0.1:20001");
@@ -616,7 +704,15 @@ export function App(): ReactElement {
       return;
     }
     list.scrollTop = list.scrollHeight;
-  }, [activeSessionId, messages, toolCalls, interactions]);
+  }, [
+    activeSessionId,
+    messages,
+    toolCalls,
+    interactions,
+    streamDraft?.text,
+    streamDraft?.reasoning,
+    runActivity?.phase,
+  ]);
 
   function handleManualConnect(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
@@ -674,9 +770,10 @@ export function App(): ReactElement {
           "可用斜杠命令：",
           "/new  新建一个空白会话",
           "/stop  停止当前运行中的任务",
+          "/compact  手动压缩当前会话上下文",
           "/help  查看可用命令",
           "",
-          "第二批将支持：/compact 压缩上下文、/model 切换模型。",
+          "后续将支持：/model 切换模型。",
         ].join("\n"),
       });
       return;
@@ -687,7 +784,56 @@ export function App(): ReactElement {
     }
     if (commandName === "stop") {
       await cancelRun();
+      return;
     }
+    if (commandName === "compact") {
+      await compactContext();
+    }
+  }
+
+  async function handleEditResend(message: MessageApiModel): Promise<void> {
+    if (!activeSessionId || sending) {
+      return;
+    }
+    const staged = await stageRevert(message.id);
+    if (!staged) {
+      return;
+    }
+    setPrompt(staged.prompt_text ?? message.content.text ?? "");
+    const images = message.content.images ?? [];
+    setPendingImages(
+      images.length > 0
+        ? images.map((image, index) => ({
+            id: `revert-${Date.now()}-${index}`,
+            data_url: image.data_url,
+            filename: image.filename ?? `image-${index + 1}`,
+            mime_type: image.mime_type ?? "image/png",
+          }))
+        : [],
+    );
+    setImageError(null);
+    setPlusMenuOpen(false);
+    textareaRef.current?.focus();
+  }
+
+  async function handleUndoMessage(message: MessageApiModel): Promise<void> {
+    if (!activeSessionId || sending) {
+      return;
+    }
+    await stageRevert(message.id);
+  }
+
+  async function handleCommitRevert(): Promise<void> {
+    const ok = await commitRevert();
+    if (ok) {
+      setPrompt("");
+      setPendingImages([]);
+      setImageError(null);
+    }
+  }
+
+  async function handleCancelRevert(): Promise<void> {
+    await clearRevert();
   }
 
   function handleComposerKeyDown(event: ReactKeyboardEvent<HTMLTextAreaElement>): void {
@@ -850,6 +996,22 @@ export function App(): ReactElement {
     }
     return left.order - right.order;
   });
+
+  const activityLabel =
+    interactions.length > 0 || activeSession?.status === "waiting_input"
+      ? "等待输入"
+      : runActivity?.label ??
+        (sending || activeSession?.status === "running" ? "工作中" : null);
+  const activityDetail =
+    runActivity?.tool && activityLabel && !activityLabel.includes(runActivity.tool)
+      ? runActivity.tool
+      : null;
+  const activityPhase =
+    interactions.length > 0 || activeSession?.status === "waiting_input"
+      ? "waiting_input"
+      : runActivity?.phase ?? (sending || activeSession?.status === "running" ? "working" : "idle");
+  const revertActionsDisabled =
+    sending || activeSession?.status === "running" || interactions.length > 0 || revert?.staged === true;
 
   return (
     <div
@@ -1079,7 +1241,22 @@ export function App(): ReactElement {
                 </div>
               ) : null}
             </div>
-            {error ? <span className="error">{error}</span> : null}
+            <div className="chat-header-status">
+              {activityLabel ? (
+                <div
+                  className={`agent-activity agent-activity-${activityPhase}`}
+                  role="status"
+                  aria-live="polite"
+                >
+                  <span className="activity-spinner" aria-hidden="true" />
+                  <span>
+                    {activityLabel}
+                    {activityDetail ? ` · ${activityDetail}` : ""}
+                  </span>
+                </div>
+              ) : null}
+              {error ? <span className="error">{error}</span> : null}
+            </div>
           </header>
 
           <section
@@ -1094,59 +1271,166 @@ export function App(): ReactElement {
             {timelineItems.length === 0 ? <p className="hint">发送一条消息开始对话。</p> : null}
             {timelineItems.map((item) =>
               item.kind === "message" ? (
-                <div
-                  key={`message-${item.message.id}`}
-                  className={`message-block ${item.message.role}`}
-                >
-                  <article className={`message ${item.message.role}`}>
-                    <div className="message-role">{item.message.role}</div>
-                    {item.message.role === "assistant" ? (
-                      <div className="message-content markdown-message">
-                        <Markdown content={item.message.content.text ?? ""} />
-                      </div>
-                    ) : (
-                      <div className="message-content">
-                        {item.message.content.text ?? JSON.stringify(item.message.content)}
-                      </div>
-                    )}
-                    {item.message.content.images && item.message.content.images.length > 0 ? (
-                      <div className="message-images">
-                        {item.message.content.images.map((image, imageIndex) => (
-                          <img
-                            key={`${item.message.id}-img-${imageIndex}`}
-                            src={image.data_url}
-                            alt={image.filename ?? `图片 ${imageIndex + 1}`}
-                            title={image.filename ?? undefined}
-                          />
-                        ))}
-                      </div>
+                item.message.role === "notice" ? (
+                  <div key={`message-${item.message.id}`} className="timeline-notice" role="status">
+                    <span className="timeline-notice-badge">上下文</span>
+                    <span>{item.message.content.text ?? "上下文已更新"}</span>
+                  </div>
+                ) : (
+                  <div
+                    key={`message-${item.message.id}`}
+                    className={`message-block ${item.message.role}`}
+                  >
+                    <article className={`message ${item.message.role}`}>
+                      <div className="message-role">{item.message.role}</div>
+                      {item.message.role === "assistant" &&
+                      item.message.content.reasoning ? (
+                        <details className="reasoning-block">
+                          <summary>思考过程</summary>
+                          <div className="reasoning-content">
+                            {item.message.content.reasoning}
+                          </div>
+                        </details>
+                      ) : null}
+                      {item.message.role === "assistant" ? (
+                        <div className="message-content markdown-message">
+                          <Markdown content={item.message.content.text ?? ""} />
+                        </div>
+                      ) : (
+                        <div className="message-content">
+                          {item.message.content.text ?? JSON.stringify(item.message.content)}
+                        </div>
+                      )}
+                      {item.message.content.images && item.message.content.images.length > 0 ? (
+                        <div className="message-images">
+                          {item.message.content.images.map((image, imageIndex) => (
+                            <img
+                              key={`${item.message.id}-img-${imageIndex}`}
+                              src={image.data_url}
+                              alt={image.filename ?? `图片 ${imageIndex + 1}`}
+                              title={image.filename ?? undefined}
+                            />
+                          ))}
+                        </div>
+                      ) : null}
+                    </article>
+                    {item.message.role === "assistant" &&
+                    (item.message.content.text ?? "").trim() ? (
+                      <CopyRawButton
+                        text={item.message.content.text ?? ""}
+                        tooltip="复制回答"
+                        align="left"
+                        client={client}
+                      />
                     ) : null}
-                  </article>
-                  {item.message.role === "assistant" &&
-                  (item.message.content.text ?? "").trim() ? (
-                    <CopyRawButton
-                      text={item.message.content.text ?? ""}
-                      tooltip="复制回答"
-                      align="left"
-                      client={client}
-                    />
-                  ) : null}
-                  {item.message.role === "user" && (item.message.content.text ?? "").trim() ? (
-                    <CopyRawButton
-                      text={item.message.content.text ?? ""}
-                      tooltip="复制提示词"
-                      align="right"
-                      client={client}
-                    />
-                  ) : null}
-                </div>
+                    {item.message.role === "user" &&
+                    ((item.message.content.text ?? "").trim() ||
+                      (item.message.content.images?.length ?? 0) > 0) ? (
+                      (item.message.content.text ?? "").trim() ? (
+                        <CopyRawButton
+                          text={item.message.content.text ?? ""}
+                          tooltip="复制提示词"
+                          align="right"
+                          client={client}
+                          extraActions={
+                            <>
+                              <IconActionButton
+                                tooltip="编辑并重发"
+                                disabled={revertActionsDisabled}
+                                onClick={() => void handleEditResend(item.message)}
+                              >
+                                <EditActionIcon />
+                              </IconActionButton>
+                              <IconActionButton
+                                tooltip="撤销到这里"
+                                disabled={revertActionsDisabled}
+                                onClick={() => void handleUndoMessage(item.message)}
+                              >
+                                <UndoActionIcon />
+                              </IconActionButton>
+                            </>
+                          }
+                        />
+                      ) : (
+                        <div className="message-actions message-actions-right">
+                          <IconActionButton
+                            tooltip="编辑并重发"
+                            disabled={revertActionsDisabled}
+                            onClick={() => void handleEditResend(item.message)}
+                          >
+                            <EditActionIcon />
+                          </IconActionButton>
+                          <IconActionButton
+                            tooltip="撤销到这里"
+                            disabled={revertActionsDisabled}
+                            onClick={() => void handleUndoMessage(item.message)}
+                          >
+                            <UndoActionIcon />
+                          </IconActionButton>
+                        </div>
+                      )
+                    ) : null}
+                  </div>
+                )
               ) : (
                 <ToolCallCard key={`tool-${item.call.id}`} call={item.call} />
               ),
             )}
+            {streamDraft && (streamDraft.text || streamDraft.reasoning) ? (
+              <div className="message-block assistant streaming-message">
+                <article className="message assistant">
+                  <div className="message-role">ASSISTANT · 流式</div>
+                  {streamDraft.reasoning ? (
+                    <details className="reasoning-block" open>
+                      <summary>思考中</summary>
+                      <div className="reasoning-content">{streamDraft.reasoning}</div>
+                    </details>
+                  ) : null}
+                  {streamDraft.text ? (
+                    <div className="message-content markdown-message">
+                      <Markdown content={streamDraft.text} />
+                      <span className="streaming-cursor" aria-hidden="true" />
+                    </div>
+                  ) : null}
+                </article>
+              </div>
+            ) : null}
           </section>
 
           <div className="chat-dock">
+            {revert?.staged ? (
+              <div className="revert-banner" role="status">
+                <div className="revert-banner-text">
+                  <strong>已暂存撤销</strong>
+                  <span className="revert-banner-preview" title={revert.prompt_text ?? ""}>
+                    将移除该提示词及其后的对话与工具记录：
+                    {revert.prompt_text ?? ""}
+                  </span>
+                </div>
+                <div className="revert-banner-actions">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPrompt(revert.prompt_text ?? "");
+                      setPendingImages([]);
+                      textareaRef.current?.focus();
+                    }}
+                  >
+                    编辑重发
+                  </button>
+                  <button type="button" onClick={() => void handleCommitRevert()}>
+                    确认撤销
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary"
+                    onClick={() => void handleCancelRevert()}
+                  >
+                    取消
+                  </button>
+                </div>
+              </div>
+            ) : null}
             {interactions.map((interaction) => (
               <InteractionForm
                 key={interaction.id}
@@ -1336,6 +1620,32 @@ export function App(): ReactElement {
                     </div>
                   ) : null}
                 </div>
+                {contextUsage ? (
+                  <button
+                    type="button"
+                    className={`context-meter context-meter-${contextUsage.level}`}
+                    disabled={
+                      !activeSessionId ||
+                      sending ||
+                      interactions.length > 0 ||
+                      activeSession?.status === "running" ||
+                      activeSession?.status === "waiting_input"
+                    }
+                    title={`上下文用量：${contextUsage.used_tokens} / ${contextUsage.context_length} tokens (${contextUsage.percent}%)\n数据来源：${contextUsage.estimated ? "近似估算" : "Provider usage"}\n压缩阈值：${contextUsage.compact_tokens} tokens\n点击手动压缩上下文`}
+                    onClick={() => void compactContext()}
+                  >
+                    <span className="context-meter-bar" aria-hidden="true">
+                      <span
+                        style={{ width: `${Math.min(100, contextUsage.percent)}%` }}
+                      />
+                    </span>
+                    <span>
+                      上下文 {contextUsage.estimated ? "~" : ""}
+                      {formatTokenCount(contextUsage.used_tokens)} /{" "}
+                      {formatTokenCount(contextUsage.context_length)} · {contextUsage.percent}%
+                    </span>
+                  </button>
+                ) : null}
                 <div className="composer-toolbar-spacer" />
                 {sending ? (
                   <button

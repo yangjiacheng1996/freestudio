@@ -366,3 +366,43 @@ class MessageOut(ApiModel):
     status: str
     created_at: str
     seq: int
+
+
+class ContextUsageOut(ApiModel):
+    session_id: str
+    model_pk: str | None = None
+    model_id: str | None = None
+    context_length: int
+    usable_tokens: int
+    used_tokens: int
+    remaining_tokens: int
+    percent: float
+    estimated: bool
+    source: Literal["provider", "estimate"]
+    warning_ratio: float
+    compact_ratio: float
+    warning_tokens: int
+    compact_tokens: int
+    level: Literal["ok", "warning", "critical"]
+    compactions: int = 0
+    updated_at: str | None = None
+
+
+class ContextCompactOut(ApiModel):
+    compacted: bool
+    message: str
+    context: ContextUsageOut
+
+
+class SessionRevertStageIn(ApiModel):
+    message_id: str = Field(min_length=1)
+
+
+class SessionRevertOut(ApiModel):
+    session_id: str
+    staged: bool = False
+    target_message_id: str | None = None
+    target_seq: int | None = None
+    target_run_id: str | None = None
+    prompt_text: str | None = None
+    created_at: str | None = None
