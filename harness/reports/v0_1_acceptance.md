@@ -1,0 +1,56 @@
+# freestudio v0.1.0 验收记录
+
+- 验收日期：2026-12-26
+- 集成分支：`release/v0.1`
+- 验收环境：Linux 本机 Web 调试环境（Vite dev + 本地 Python runtime + SQLite）
+- 模型服务：MiniMax OpenAI-compatible Provider（模型 `DeepSeek-Flash`）
+
+## 验收场景一：GUI 配置私有大模型
+
+1. 在“模型管理”中通过内置供应商预设选择 MiniMax，自动填入 Base URL；API Key 加密落盘且界面不回显。
+2. 点击“自动获取模型列表和模型信息”，成功获取 11 个模型，并推断出视觉能力标记（MiniMax-M3/M3.1-Flash/M4）。
+3. 对单个模型执行测试连接，结果以居中弹框显示成功、耗时与 HTTP 200；修改供应商配置后旧测试状态会清空。
+4. 模型列表支持启用开关、多选与批量启用/禁用/删除；创建/编辑 Agent 仅展示已启用模型。
+
+结论：通过。
+
+## 验收场景二：code Agent 完成编码闭环
+
+使用 `haha`（code 模板）在默认工作区执行任务：
+
+1. 创建 `acceptance.txt`（`write_file`，严格模式人工审批）；
+2. 修改内容为 `hello freestudio`（`write_file`/`edit_file`，人工审批）；
+3. 执行 `run_command`：`cat acceptance.txt`，工作目录限制在工作区根目录；
+4. 最终工作区文件内容为 `hello freestudio`，工具调用时间轴展示：
+   - `EDIT write_file 已完成`
+   - `READ ls 已完成`
+   - `SHELL run_command 已完成`（展开可查看参数与真实输出）；
+5. 工具权限独立页面可配置严格/Smart/宽松模式、默认风险、记住会话选择及逐工具风险等级。
+
+结论：通过。
+
+## 验收场景三：中断恢复与工具结果展示
+
+1. 严格模式审批中断：`审批恢复测试` 会话在 `write_file` 前进入 `waiting_input`；刷新浏览器后待审批交互与“等待审批”的工具卡片仍正确显示。
+2. 在界面提交 `Approve once` 后 run 继续执行完成，工具卡片更新为“已完成”，最终回复显示正确。
+3. 运行中取消：`停止测试` 会话点击“停止”后调用 `POST /api/v1/sessions/{id}/interrupt`：
+   - run 状态变为 `cancelled`；
+   - 保留 `checkpoint_ref`（`00000000000000000000000000000002`）；
+   - 写入 `run.cancelled` 事件，会话回到 `idle`。
+4. Runtime 冷启动重启后 checkpoint 历史仍在，后续消息上下文包含上一轮问答（自动化测试覆盖）。
+
+结论：通过。
+
+## 自动化检查
+
+- `pnpm lint` 通过
+- `pnpm typecheck` 通过
+- `pnpm test` 通过
+- `pnpm build` 通过
+- `ruff check .` 通过
+- `pytest` 35 项通过
+
+## 发布
+
+- 待合并：`release/v0.1` → `main`，打标签 `v0.1.0`
+- Windows NSIS 安装包与 portable 包由 GitHub Actions `Package` 工作流在 `v0.1.0` 标签上重新构建并上传 artifact `freestudio-windows`。
