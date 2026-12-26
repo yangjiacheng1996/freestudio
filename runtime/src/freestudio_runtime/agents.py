@@ -21,6 +21,9 @@ from .schemas import (
     SessionCreate,
     SessionOut,
     TemplateOut,
+    ToolPermissionItem,
+    ToolPermissionsOut,
+    ToolPermissionsUpdate,
 )
 
 
@@ -156,6 +159,46 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
         },
     },
 ]
+
+
+_COMMON_TEMPLATE_TOOLS = (
+    "run_command",
+    "run_background_command",
+    "wait_background_command",
+    "browser_open",
+    "browser_snapshot",
+    "browser_click",
+    "browser_type",
+    "browser_scroll",
+    "browser_screenshot",
+    "web_fetch",
+    "web_search",
+)
+
+_COMMON_TEMPLATE_RISK_LEVELS = {
+    "run_command": "high",
+    "run_background_command": "high",
+    "wait_background_command": "high",
+    "browser_snapshot": "read",
+    "web_fetch": "read",
+    "web_search": "read",
+    "browser_open": "write",
+    "browser_click": "write",
+    "browser_type": "write",
+    "browser_scroll": "write",
+    "browser_screenshot": "write",
+}
+
+for _template in BUILTIN_TEMPLATES:
+    _config = _template["config"]
+    _tools = _config.setdefault("tools", [])
+    for _tool_name in _COMMON_TEMPLATE_TOOLS:
+        if _tool_name not in _tools:
+            _tools.append(_tool_name)
+    _permission = _config.setdefault("tool_permission", {})
+    _risk_levels = _permission.setdefault("risk_levels", {})
+    for _tool_name, _risk in _COMMON_TEMPLATE_RISK_LEVELS.items():
+        _risk_levels[_tool_name] = _risk
 
 
 class AgentService:
@@ -342,6 +385,118 @@ class AgentService:
             system_prompt=str(system_prompt) if system_prompt is not None else "",
             template_system_prompt=template_prompt,
         )
+
+    @staticmethod
+    def _template_config(conn: Any, template_id: str | None) -> dict[str, Any]:
+        if not template_id:
+            return {}
+        row = conn.execute(
+            "SELECT config_json FROM agent_templates WHERE id=?", (template_id,)
+        ).fetchone()
+        if row is None:
+            return {}
+        data = json.loads(row["config_json"])
+        return data if isinstance(data, dict) else {}
+
+    def _knowledge_tool_permissions(
+        self, row: Any, config: dict[str, Any]
+    ) -> tuple[str, str, bool, dict[str, str], list[str]]:
+        with self.db.connection() as conn:
+            template_config = self._template_config(conn, row["template_id"])
+        template_permission = template_config.get("tool_permission")
+        if not isinstance(template_permission, dict):
+            template_permission = {}
+        permission = config.get("tool_permission")
+        if not isinstance(permission, dict):
+            permission = {}
+        mode = str(permission.get("mode") or template_permission.get("mode") or "strict")
+        if mode not in ("strict", "smart", "loose"):
+            mode = "strict"
+        default_risk = str(
+            permission.get("default_risk") or template_permission.get("default_risk") or "high"
+        )
+        if default_risk not in ("read", "write", "high"):
+            default_risk = "high"
+        remember_choices = bool(
+            permission.get(
+                "remember_choices",
+                template_permission.get("remember_choices", True),
+            )
+        )
+        risk_levels: dict[str, str] = {}
+        for source in (template_permission, permission):
+            raw_levels = source.get("risk_levels")
+            if isinstance(raw_levels, dict):
+                for name, level in raw_levels.items():
+                    if isinstance(name, str) and level in ("read", "write", "high"):
+                        risk_levels[name] = str(level)
+        names: list[str] = []
+        for source in (
+            template_config.get("tools"),
+            config.get("tools"),
+            list(risk_levels.keys()),
+        ):
+            if isinstance(source, list):
+                for name in source:
+                    if isinstance(name, str) and name not in names:
+                        names.append(name)
+        return mode, default_risk, remember_choices, risk_levels, names
+
+    def get_tool_permissions(self, agent_id: str) -> ToolPermissionsOut:
+        row = self.get_agent_row(agent_id)
+        config = self.read_agent_config(agent_id)
+        mode, default_risk, remember_choices, risk_levels, names = self._knowledge_tool_permissions(
+            row, config
+        )
+        tools = [
+            ToolPermissionItem(
+                name=name,
+                risk_level=risk_levels.get(name, default_risk),  # type: ignore[arg-type]
+                configurable=True,
+            )
+            for name in names
+        ]
+        return ToolPermissionsOut(
+            agent_id=agent_id,
+            mode=mode,  # type: ignore[arg-type]
+            default_risk=default_risk,  # type: ignore[arg-type]
+            remember_choices=remember_choices,
+            tools=tools,
+        )
+
+    def update_tool_permissions(
+        self, agent_id: str, payload: ToolPermissionsUpdate
+    ) -> ToolPermissionsOut:
+        row = self.get_agent_row(agent_id)
+        config = self.read_agent_config(agent_id)
+        _mode, _default_risk, _remember, _risk_levels, names = self._knowledge_tool_permissions(
+            row, config
+        )
+        unknown = [name for name in payload.risk_levels if name not in names]
+        if unknown:
+            raise ApiError(
+                code="validation",
+                message=f"未知工具: {', '.join(sorted(unknown))}",
+                status_code=422,
+            )
+        permission = config.get("tool_permission")
+        if not isinstance(permission, dict):
+            permission = {}
+        existing_levels = permission.get("risk_levels")
+        levels = dict(existing_levels) if isinstance(existing_levels, dict) else {}
+        levels.update(payload.risk_levels)
+        permission.update(
+            {
+                "mode": payload.mode,
+                "default_risk": payload.default_risk,
+                "remember_choices": payload.remember_choices,
+                "risk_levels": levels,
+            }
+        )
+        config["tool_permission"] = permission
+        path = self.paths.root / str(row["config_path"]) / "agent.json"
+        path.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
+        return self.get_tool_permissions(agent_id)
 
     def update_agent(self, agent_id: str, payload: AgentUpdate) -> AgentDetailOut:
         row = self.get_agent_row(agent_id)

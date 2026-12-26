@@ -224,6 +224,117 @@ def test_agent_detail_update_and_validation(tmp_path: Path) -> None:
         assert emptied.json()["default_model_pk"] is None
 
 
+def test_tool_call_persistence_and_timeline_api(tmp_path: Path) -> None:
+    app, headers, home = _setup_runtime(tmp_path)
+    with TestClient(app) as client:
+        model_pk = _create_provider_and_model(client, headers)
+        agent = client.post(
+            "/api/v1/agents",
+            headers=headers,
+            json={"name": "Timeline Coder", "template_id": "code", "model_pk": model_pk},
+        ).json()
+        workspace = home / ".freestudio" / "agents" / agent["id"] / "default_workspace"
+        (workspace / "note.txt").write_text("hello timeline", encoding="utf-8")
+        session = client.post(
+            f"/api/v1/agents/{agent['id']}/sessions",
+            headers=headers,
+            json={"title": "Tool timeline"},
+        ).json()
+        fake_model = FakeChatModel(
+            [
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "id": "call_read_timeline",
+                            "name": "read_file",
+                            "args": {"path": "/note.txt"},
+                        }
+                    ],
+                ),
+                AIMessage(content="The note says hello timeline."),
+            ]
+        )
+        app.state.runner.model_factory = lambda _config, _provider, _model: fake_model
+        result = client.post(
+            f"/api/v1/sessions/{session['id']}/prompt",
+            headers=headers,
+            json={"content": "read the note"},
+        )
+        assert result.status_code == 200, result.text
+        tool_calls = client.get(f"/api/v1/sessions/{session['id']}/tool-calls", headers=headers)
+        assert tool_calls.status_code == 200, tool_calls.text
+        calls = tool_calls.json()
+        assert len(calls) == 1
+        call = calls[0]
+        assert call["id"] == "call_read_timeline"
+        assert call["tool_name"] == "read_file"
+        assert call["status"] == "completed"
+        assert call["args"] == {"path": "/note.txt"}
+        assert "hello timeline" in str(call["result"])
+        with app.state.db.connection() as conn:
+            events = conn.execute(
+                "SELECT type FROM events WHERE session_id=? ORDER BY seq",
+                (session["id"],),
+            ).fetchall()
+        event_types = [str(row["type"]) for row in events]
+        assert "tool_call.started" in event_types
+        assert "tool_call.completed" in event_types
+
+
+def test_tool_permissions_get_update_and_validation(tmp_path: Path) -> None:
+    app, headers, _home = _setup_runtime(tmp_path)
+    with TestClient(app) as client:
+        model_pk = _create_provider_and_model(client, headers)
+        agent = client.post(
+            "/api/v1/agents",
+            headers=headers,
+            json={"name": "Permission Coder", "template_id": "code", "model_pk": model_pk},
+        ).json()
+        agent_id = agent["id"]
+        permissions = client.get(f"/api/v1/agents/{agent_id}/tool-permissions", headers=headers)
+        assert permissions.status_code == 200, permissions.text
+        data = permissions.json()
+        assert data["mode"] == "strict"
+        assert data["remember_choices"] is True
+        by_name = {item["name"]: item["risk_level"] for item in data["tools"]}
+        assert by_name["write_file"] == "write"
+        assert by_name["run_command"] == "high"
+        assert by_name["browser_snapshot"] == "read"
+
+        updated = client.put(
+            f"/api/v1/agents/{agent_id}/tool-permissions",
+            headers=headers,
+            json={
+                "mode": "smart",
+                "default_risk": "high",
+                "remember_choices": False,
+                "risk_levels": {"write_file": "high", "run_command": "read"},
+            },
+        )
+        assert updated.status_code == 200, updated.text
+        updated_data = updated.json()
+        assert updated_data["mode"] == "smart"
+        assert updated_data["remember_choices"] is False
+        updated_by_name = {item["name"]: item["risk_level"] for item in updated_data["tools"]}
+        assert updated_by_name["write_file"] == "high"
+        assert updated_by_name["run_command"] == "read"
+
+        unknown = client.put(
+            f"/api/v1/agents/{agent_id}/tool-permissions",
+            headers=headers,
+            json={"mode": "loose", "risk_levels": {"not_a_tool": "read"}},
+        )
+        assert unknown.status_code == 422
+        assert "未知工具" in unknown.json()["error"]["message"]
+
+        config = app.state.agents.read_agent_config(agent_id)
+        assert config["tool_permission"]["mode"] == "smart"
+        workspace = app.state.agents.active_workspace(agent_id)[1]
+        graph, _provider, _model = app.state.runner.build_agent(config, workspace)
+        assert graph is not None
+
+
 def test_delete_agent_removes_agent_and_files(tmp_path: Path) -> None:
     app, headers, home = _setup_runtime(tmp_path)
     with TestClient(app) as client:
@@ -418,7 +529,15 @@ def test_code_agent_prompt_with_tool_and_agents_md(tmp_path: Path) -> None:
         bound_tools = {
             schema["function"]["name"] for schema in fake_model.calls[0]["kwargs"].get("tools", [])
         }
-        assert {"browser_open", "browser_snapshot", "web_fetch", "web_search"} <= bound_tools
+        assert {
+            "browser_open",
+            "browser_snapshot",
+            "web_fetch",
+            "web_search",
+            "run_command",
+            "run_background_command",
+            "wait_background_command",
+        } <= bound_tools
 
         # Tool result reached the second model call.
         second_call_messages = fake_model.calls[1]["messages"]
