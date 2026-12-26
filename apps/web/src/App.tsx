@@ -184,7 +184,7 @@ function ContextRingButton({
   const circumference = 2 * Math.PI * radius;
   const percent = Math.min(100, Math.max(0, usage.percent));
   const dashOffset = circumference * (1 - percent / 100);
-  const label = `${usage.estimated ? "~" : ""}${formatTokenCount(usage.used_tokens)}`;
+  const label = formatTokenCount(usage.used_tokens);
   const title = [
     `上下文用量：${usage.used_tokens} / ${usage.context_length} tokens (${usage.percent}%)`,
     `数据来源：${usage.estimated ? "近似估算" : "Provider usage"}`,
