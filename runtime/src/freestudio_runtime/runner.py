@@ -15,8 +15,11 @@ from freechain.agents.middleware import (
     AskUserQuestionMiddleware,
     FilesystemFileSearchMiddleware,
     FilesystemMiddleware,
+    InteractionValidationError,
     TodoListMiddleware,
     ToolPermissionPolicyMiddleware,
+    resume_with_interaction,
+    validate_interaction_response,
 )
 from freechain.chat_models import BaseChatModel, OpenAIChatModel
 from freechain.messages import HumanMessage
@@ -28,7 +31,7 @@ from .config import StoragePaths
 from .db import Database
 from .errors import ApiError
 from .providers import ProviderService
-from .schemas import PromptOut
+from .schemas import InteractionOut, InteractionReplyIn, PromptOut
 
 ModelFactory = Callable[[dict[str, Any], Any, Any], BaseChatModel]
 
@@ -220,6 +223,166 @@ class AgentRunner:
             )
             conn.commit()
 
+    @staticmethod
+    def _interaction_out(row: Any) -> InteractionOut:
+        response_raw = row["response_json"]
+        return InteractionOut(
+            id=row["id"],
+            session_id=row["session_id"],
+            run_id=row["run_id"],
+            tool_call_id=row["tool_call_id"],
+            kind=row["kind"],
+            status=row["status"],
+            request=json.loads(row["request_json"]),
+            response=json.loads(response_raw) if response_raw else None,
+            created_at=row["created_at"],
+            resolved_at=row["resolved_at"],
+        )
+
+    def list_interactions(self, session_id: str, status: str | None = None) -> list[InteractionOut]:
+        self.agents.get_session_row(session_id)
+        with self.db.connection() as conn:
+            if status:
+                rows = conn.execute(
+                    "SELECT * FROM interactions WHERE session_id=? AND status=? "
+                    "ORDER BY created_at, id",
+                    (session_id, status),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM interactions WHERE session_id=? ORDER BY created_at, id",
+                    (session_id,),
+                ).fetchall()
+        return [self._interaction_out(row) for row in rows]
+
+    def _save_interaction(
+        self, session_id: str, run_id: str, payload: dict[str, Any]
+    ) -> InteractionOut:
+        interaction_id = str(payload.get("id") or f"int_{uuid.uuid4().hex[:16]}")
+        kind = str(payload.get("kind") or "tool_approval")
+        metadata = payload.get("metadata") if isinstance(payload.get("metadata"), dict) else {}
+        tool_call_id = metadata.get("tool_call_id")
+        tool_call_id = str(tool_call_id) if isinstance(tool_call_id, str) else None
+        now = _now()
+        with self.db.connection() as conn:
+            existing = conn.execute(
+                "SELECT * FROM interactions WHERE id=?", (interaction_id,)
+            ).fetchone()
+            if existing is None:
+                conn.execute(
+                    "INSERT INTO interactions("
+                    "id, session_id, run_id, tool_call_id, kind, request_json, "
+                    "response_json, status, created_at, resolved_at) "
+                    "VALUES(?, ?, ?, ?, ?, ?, NULL, 'pending', ?, NULL)",
+                    (
+                        interaction_id,
+                        session_id,
+                        run_id,
+                        tool_call_id,
+                        kind,
+                        json.dumps(payload, ensure_ascii=False),
+                        now,
+                    ),
+                )
+            else:
+                conn.execute(
+                    "UPDATE interactions SET session_id=?, run_id=?, tool_call_id=?, kind=?, "
+                    "request_json=?, response_json=NULL, status='pending', resolved_at=NULL "
+                    "WHERE id=?",
+                    (
+                        session_id,
+                        run_id,
+                        tool_call_id,
+                        kind,
+                        json.dumps(payload, ensure_ascii=False),
+                        interaction_id,
+                    ),
+                )
+            row = conn.execute(
+                "SELECT * FROM interactions WHERE id=?", (interaction_id,)
+            ).fetchone()
+            conn.commit()
+        return self._interaction_out(row)
+
+    def _pending_interrupt_payload(self, graph: Any, session_id: str) -> dict[str, Any] | None:
+        state = graph.get_state({"configurable": {"thread_id": session_id}})
+        interrupts = getattr(state, "interrupts", ()) or ()
+        if not interrupts:
+            return None
+        value = getattr(interrupts[0], "value", None)
+        if isinstance(value, dict):
+            return value
+        return {"kind": "tool_approval", "id": f"int_{uuid.uuid4().hex[:16]}", "value": value}
+
+    @staticmethod
+    def _reply_text(result: Any) -> str:
+        messages = result.get("messages", []) if isinstance(result, dict) else []
+        final_message = messages[-1] if messages else None
+        if final_message is None:
+            raise RuntimeError("Agent returned no messages")
+        reply_text = getattr(final_message, "text", None)
+        if isinstance(reply_text, str):
+            return reply_text
+        raw_content = getattr(final_message, "content", "")
+        return raw_content if isinstance(raw_content, str) else str(raw_content)
+
+    def _handle_graph_outcome(
+        self, session_id: str, run_id: str, graph: Any, result: Any
+    ) -> PromptOut:
+        payload = self._pending_interrupt_payload(graph, session_id)
+        if payload is not None:
+            interaction = self._save_interaction(session_id, run_id, payload)
+            now = _now()
+            with self.db.connection() as conn:
+                conn.execute("UPDATE runs SET status='interrupted' WHERE id=?", (run_id,))
+                conn.execute(
+                    "UPDATE sessions SET status='waiting_input', updated_at=? WHERE id=?",
+                    (now, session_id),
+                )
+                conn.commit()
+            self._append_event(
+                session_id,
+                "interaction.requested",
+                {
+                    "interaction_id": interaction.id,
+                    "kind": interaction.kind,
+                    "request": interaction.request,
+                },
+                run_id,
+            )
+            return PromptOut(run_id=run_id, status="interrupted", interaction=interaction)
+
+        reply_text = self._reply_text(result)
+        assistant_message_id = self._append_message(
+            session_id, "assistant", {"type": "text", "text": reply_text}, run_id
+        )
+        finished = _now()
+        with self.db.connection() as conn:
+            conn.execute(
+                "UPDATE runs SET status='completed', finished_at=? WHERE id=?",
+                (finished, run_id),
+            )
+            conn.execute(
+                "UPDATE sessions SET status='idle', updated_at=? WHERE id=?",
+                (finished, session_id),
+            )
+            conn.commit()
+        self._append_event(
+            session_id,
+            "message.completed",
+            {"message_id": assistant_message_id, "content": reply_text},
+            run_id,
+        )
+        self._append_event(
+            session_id, "run.completed", {"run_id": run_id, "status": "completed"}, run_id
+        )
+        return PromptOut(
+            run_id=run_id,
+            assistant_message_id=assistant_message_id,
+            content=reply_text,
+            status="completed",
+        )
+
     # -- execution ----------------------------------------------------------
 
     def run_prompt(self, session_id: str, content: str) -> PromptOut:
@@ -260,14 +423,6 @@ class AgentRunner:
                 {"messages": [HumanMessage(content=content)]},
                 config={"configurable": {"thread_id": session_id}},
             )
-            messages = result.get("messages", [])
-            final_message = messages[-1] if messages else None
-            if final_message is None:
-                raise RuntimeError("Agent returned no messages")
-            reply_text = getattr(final_message, "text", None)
-            if not isinstance(reply_text, str):
-                raw_content = getattr(final_message, "content", "")
-                reply_text = raw_content if isinstance(raw_content, str) else str(raw_content)
         except ApiError:
             self._fail_run(session_id, run_id)
             raise
@@ -285,32 +440,74 @@ class AgentRunner:
                 status_code=502,
             ) from exc
 
-        assistant_message_id = self._append_message(
-            session_id, "assistant", {"type": "text", "text": reply_text}, run_id
-        )
-        finished = _now()
+        return self._handle_graph_outcome(session_id, run_id, graph, result)
+
+    def resume_interaction(self, interaction_id: str, reply: InteractionReplyIn) -> PromptOut:
+        with self.db.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM interactions WHERE id=?", (interaction_id,)
+            ).fetchone()
+        if row is None:
+            raise ApiError(code="not_found", message="交互不存在", status_code=404)
+        if row["status"] != "pending":
+            raise ApiError(code="conflict", message="该交互已处理", status_code=409)
+        request = json.loads(row["request_json"])
+        response = reply.model_dump()
+        try:
+            validate_interaction_response(request, response)
+        except InteractionValidationError as exc:
+            raise ApiError(
+                code="validation",
+                message=f"交互回答不合法: {exc}",
+                status_code=422,
+            ) from exc
+
+        session_id = str(row["session_id"])
+        run_id = str(row["run_id"]) if row["run_id"] else f"run_{uuid.uuid4().hex[:16]}"
+        session = self.agents.get_session_row(session_id)
+        agent_id = str(session["agent_id"])
+        agent_config = self.agents.read_agent_config(agent_id)
+        _workspace_id, workspace = self.agents.active_workspace(agent_id)
+        workspace.mkdir(parents=True, exist_ok=True)
+
+        now = _now()
         with self.db.connection() as conn:
             conn.execute(
-                "UPDATE runs SET status='completed', finished_at=? WHERE id=?",
-                (finished, run_id),
+                "UPDATE interactions SET response_json=?, status='resolved', resolved_at=? "
+                "WHERE id=?",
+                (json.dumps(response, ensure_ascii=False), now, interaction_id),
             )
+            conn.execute("UPDATE runs SET status='running' WHERE id=?", (run_id,))
             conn.execute(
-                "UPDATE sessions SET status='idle', updated_at=? WHERE id=?",
-                (finished, session_id),
+                "UPDATE sessions SET status='running', updated_at=? WHERE id=?",
+                (now, session_id),
             )
             conn.commit()
         self._append_event(
             session_id,
-            "message.completed",
-            {"message_id": assistant_message_id, "content": reply_text},
+            "interaction.resolved",
+            {"interaction_id": interaction_id, "response": response},
             run_id,
         )
-        self._append_event(
-            session_id, "run.completed", {"run_id": run_id, "status": "completed"}, run_id
-        )
-        return PromptOut(
-            run_id=run_id, assistant_message_id=assistant_message_id, content=reply_text
-        )
+
+        try:
+            graph, _provider_row, _model_row = self.build_agent(agent_config, workspace)
+            result = graph.invoke(
+                resume_with_interaction(response),
+                config={"configurable": {"thread_id": session_id}},
+            )
+        except ApiError:
+            self._fail_run(session_id, run_id)
+            raise
+        except Exception as exc:
+            self._fail_run(session_id, run_id)
+            raise ApiError(
+                code="agent.run_failed",
+                message=f"Agent 恢复执行失败: {type(exc).__name__}: {exc}",
+                status_code=502,
+            ) from exc
+
+        return self._handle_graph_outcome(session_id, run_id, graph, result)
 
     def _fail_run(self, session_id: str, run_id: str) -> None:
         now = _now()
