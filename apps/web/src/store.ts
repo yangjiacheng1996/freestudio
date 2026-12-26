@@ -467,6 +467,34 @@ export const useAppStore = create<AppState>((set, get) => ({
       await client.replyInteraction(interactionId, reply);
       await get().refreshSession();
     } catch (error) {
+      if (error instanceof RuntimeApiError && error.code === "not_found") {
+        const state = get();
+        if (state.client && state.activeAgentId) {
+          try {
+            const sessions = await state.client.listSessions(state.activeAgentId);
+            if (!sessions.some((session) => session.id === state.activeSessionId)) {
+              get().streamAbort?.abort();
+              set({
+                sessions,
+                activeSessionId: null,
+                messages: [],
+                toolCalls: [],
+                interactions: [],
+                streamAbort: null,
+              });
+              if (sessions[0]) {
+                await get().selectSession(sessions[0].id);
+              }
+            } else {
+              await get().refreshSession();
+            }
+          } catch {
+            await get().refreshSession();
+          }
+        } else {
+          await get().refreshSession();
+        }
+      }
       set({ error: formatError(error) });
     } finally {
       set({ sending: false });
