@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import unicodedata
 import uuid
@@ -18,12 +19,15 @@ from .schemas import (
     AgentDetailOut,
     AgentOut,
     AgentUpdate,
+    DirectoryEntryOut,
+    DirectoryListingOut,
     SessionCreate,
     SessionOut,
     TemplateOut,
     ToolPermissionItem,
     ToolPermissionsOut,
     ToolPermissionsUpdate,
+    WorkspaceOut,
 )
 
 
@@ -378,12 +382,17 @@ class AgentService:
             default_pk = None
         system_prompt = config.get("system_prompt")
         base = self._agent_out(row)
+        workspace = self.get_workspace(agent_id)
         return AgentDetailOut(
             **base.model_dump(),
             model_pks=model_pks,
             default_model_pk=default_pk,
             system_prompt=str(system_prompt) if system_prompt is not None else "",
             template_system_prompt=template_prompt,
+            workspace_kind=workspace.kind,
+            workspace_path=workspace.path,
+            default_workspace_path=workspace.default_path,
+            workspace_shared_with=workspace.shared_with,
         )
 
     @staticmethod
@@ -609,6 +618,10 @@ class AgentService:
                 status_code=409,
             )
 
+        external_workspace: Path | None = None
+        if payload.workspace_path and payload.workspace_path.strip():
+            external_workspace = self._validate_external_workspace(payload.workspace_path)
+
         agent_dir = self.agent_dir(agent_id)
         workspace_dir = agent_dir / "default_workspace"
         skills_dir = agent_dir / "skills"
@@ -655,9 +668,24 @@ class AgentService:
                 conn.execute(
                     "INSERT INTO workspaces("
                     "id, agent_id, kind, path, is_active, created_at, updated_at) "
-                    "VALUES(?, ?, 'default', ?, 1, ?, ?)",
-                    (workspace_id, agent_id, "default_workspace", now, now),
+                    "VALUES(?, ?, 'default', ?, ?, ?, ?)",
+                    (
+                        workspace_id,
+                        agent_id,
+                        "default_workspace",
+                        0 if external_workspace is not None else 1,
+                        now,
+                        now,
+                    ),
                 )
+                if external_workspace is not None:
+                    external_id = f"wsp_{uuid.uuid4().hex[:16]}"
+                    conn.execute(
+                        "INSERT INTO workspaces("
+                        "id, agent_id, kind, path, is_active, created_at, updated_at) "
+                        "VALUES(?, ?, 'external', ?, 1, ?, ?)",
+                        (external_id, agent_id, str(external_workspace), now, now),
+                    )
                 conn.commit()
         except Exception:
             shutil.rmtree(agent_dir, ignore_errors=True)
@@ -695,7 +723,96 @@ class AgentService:
 
     # -- workspaces ---------------------------------------------------------
 
-    def active_workspace(self, agent_id: str) -> tuple[str, Path]:
+    def default_workspace_path(self, agent_id: str) -> Path:
+        return self.agent_dir(agent_id) / "default_workspace"
+
+    def _validate_external_workspace(self, raw_path: str) -> Path:
+        value = raw_path.strip()
+        if not value:
+            raise ApiError(code="validation", message="工作区路径不能为空", status_code=422)
+        candidate = Path(value).expanduser()
+        if not candidate.is_absolute():
+            raise ApiError(
+                code="validation",
+                message="工作区路径必须是绝对路径",
+                status_code=422,
+            )
+        resolved = candidate.resolve()
+        if not resolved.exists():
+            raise ApiError(
+                code="validation",
+                message=f"工作区目录不存在: {resolved}",
+                status_code=422,
+            )
+        if not resolved.is_dir():
+            raise ApiError(
+                code="validation",
+                message=f"工作区路径不是目录: {resolved}",
+                status_code=422,
+            )
+        if not os.access(resolved, os.R_OK | os.W_OK | os.X_OK):
+            raise ApiError(
+                code="validation",
+                message=f"没有该目录的读写权限: {resolved}",
+                status_code=422,
+            )
+        storage_root = self.paths.root.resolve()
+        try:
+            resolved.relative_to(storage_root)
+        except ValueError:
+            pass
+        else:
+            raise ApiError(
+                code="validation",
+                message="外部工作区不能位于 freestudio 存储目录内部",
+                status_code=422,
+            )
+        return resolved
+
+    def _ensure_agent_not_running(self, agent_id: str) -> None:
+        with self.db.connection() as conn:
+            row = conn.execute(
+                "SELECT id FROM sessions WHERE agent_id=? AND status='running' LIMIT 1",
+                (agent_id,),
+            ).fetchone()
+        if row is not None:
+            raise ApiError(
+                code="conflict.agent_running",
+                message="Agent 正在运行中，请先停止运行后再切换工作区",
+                status_code=409,
+            )
+
+    def _shared_with(self, agent_id: str, path: Path | None) -> list[str]:
+        if path is None:
+            return []
+        with self.db.connection() as conn:
+            rows = conn.execute(
+                "SELECT a.name FROM workspaces w JOIN agents a ON a.id=w.agent_id "
+                "WHERE w.kind='external' AND w.is_active=1 AND w.agent_id<>? AND w.path=? "
+                "ORDER BY a.created_at, a.id",
+                (agent_id, str(path)),
+            ).fetchall()
+        return [str(row["name"]) for row in rows]
+
+    @staticmethod
+    def _workspace_out(
+        agent_id: str,
+        row: Any,
+        default_path: Path,
+        shared_with: list[str],
+    ) -> WorkspaceOut:
+        kind = "external" if row["kind"] == "external" else "default"
+        path = Path(str(row["path"])) if kind == "external" else default_path
+        return WorkspaceOut(
+            agent_id=agent_id,
+            workspace_id=str(row["id"]),
+            kind=kind,  # type: ignore[arg-type]
+            path=str(path),
+            default_path=str(default_path),
+            shared_with=shared_with,
+        )
+
+    def _active_workspace_row(self, agent_id: str) -> Any:
         with self.db.connection() as conn:
             row = conn.execute(
                 "SELECT * FROM workspaces WHERE agent_id=? AND is_active=1 "
@@ -708,11 +825,150 @@ class AgentService:
                 message="Agent 没有可用工作区",
                 status_code=500,
             )
-        agent_dir = self.agent_dir(agent_id)
+        return row
+
+    def get_workspace(self, agent_id: str) -> WorkspaceOut:
+        self.get_agent_row(agent_id)
+        row = self._active_workspace_row(agent_id)
+        default_path = self.default_workspace_path(agent_id)
+        external = Path(str(row["path"])) if row["kind"] == "external" else None
+        return self._workspace_out(
+            agent_id,
+            row,
+            default_path,
+            self._shared_with(agent_id, external),
+        )
+
+    def _ensure_default_workspace(self, conn: Any, agent_id: str, now: str) -> None:
+        row = conn.execute(
+            "SELECT id FROM workspaces WHERE agent_id=? AND kind='default' LIMIT 1",
+            (agent_id,),
+        ).fetchone()
+        if row is None:
+            self.default_workspace_path(agent_id).mkdir(parents=True, exist_ok=True)
+            conn.execute(
+                "INSERT INTO workspaces("
+                "id, agent_id, kind, path, is_active, created_at, updated_at) "
+                "VALUES(?, ?, 'default', 'default_workspace', 0, ?, ?)",
+                (f"wsp_{uuid.uuid4().hex[:16]}", agent_id, now, now),
+            )
+
+    def _apply_active_workspace(self, agent_id: str, kind: str, now: str) -> None:
+        with self.db.connection() as conn:
+            self._ensure_default_workspace(conn, agent_id, now)
+            conn.execute(
+                "UPDATE workspaces SET is_active = CASE WHEN kind=? THEN 1 ELSE 0 END, "
+                "updated_at=? WHERE agent_id=?",
+                (kind, now, agent_id),
+            )
+            active = conn.execute(
+                "SELECT id FROM workspaces WHERE agent_id=? AND is_active=1 LIMIT 1",
+                (agent_id,),
+            ).fetchone()
+            if active is not None:
+                conn.execute(
+                    "UPDATE sessions SET workspace_id=?, updated_at=? WHERE agent_id=?",
+                    (str(active["id"]), now, agent_id),
+                )
+            conn.commit()
+
+    def set_external_workspace(self, agent_id: str, raw_path: str) -> WorkspaceOut:
+        self.get_agent_row(agent_id)
+        resolved = self._validate_external_workspace(raw_path)
+        self._ensure_agent_not_running(agent_id)
+        now = _now()
+        with self.db.connection() as conn:
+            self._ensure_default_workspace(conn, agent_id, now)
+            existing = conn.execute(
+                "SELECT id FROM workspaces WHERE agent_id=? AND kind='external' LIMIT 1",
+                (agent_id,),
+            ).fetchone()
+            if existing is None:
+                conn.execute(
+                    "INSERT INTO workspaces("
+                    "id, agent_id, kind, path, is_active, created_at, updated_at) "
+                    "VALUES(?, ?, 'external', ?, 1, ?, ?)",
+                    (f"wsp_{uuid.uuid4().hex[:16]}", agent_id, str(resolved), now, now),
+                )
+                conn.commit()
+            else:
+                conn.execute(
+                    "UPDATE workspaces SET path=?, updated_at=? WHERE id=?",
+                    (str(resolved), now, str(existing["id"])),
+                )
+                conn.commit()
+        self._apply_active_workspace(agent_id, "external", now)
+        return self.get_workspace(agent_id)
+
+    def reset_workspace(self, agent_id: str) -> WorkspaceOut:
+        self.get_agent_row(agent_id)
+        self._ensure_agent_not_running(agent_id)
+        now = _now()
+        self._apply_active_workspace(agent_id, "default", now)
+        return self.get_workspace(agent_id)
+
+    def list_directories(self, raw_path: str | None) -> DirectoryListingOut:
+        home = Path.home().resolve()
+        if raw_path is None or not raw_path.strip():
+            current = home
+        else:
+            candidate = Path(raw_path.strip()).expanduser()
+            if not candidate.is_absolute():
+                raise ApiError(
+                    code="validation",
+                    message="目录路径必须是绝对路径",
+                    status_code=422,
+                )
+            current = candidate.resolve()
+        if not current.exists():
+            raise ApiError(
+                code="validation",
+                message=f"目录不存在: {current}",
+                status_code=422,
+            )
+        if not current.is_dir():
+            raise ApiError(
+                code="validation",
+                message=f"路径不是目录: {current}",
+                status_code=422,
+            )
+        entries: list[DirectoryEntryOut] = []
+        try:
+            children = list(current.iterdir())
+        except OSError as exc:
+            raise ApiError(
+                code="validation",
+                message=f"无法读取目录: {exc}",
+                status_code=422,
+            ) from exc
+        for child in sorted(children, key=lambda item: item.name.casefold()):
+            try:
+                if not child.is_dir():
+                    continue
+                resolved_child = child.resolve()
+            except OSError:
+                continue
+            entries.append(DirectoryEntryOut(name=child.name, path=str(resolved_child)))
+        parent = str(current.parent) if current.parent != current else None
+        return DirectoryListingOut(
+            path=str(current),
+            parent=parent,
+            home=str(home),
+            entries=entries,
+        )
+
+    def active_workspace(self, agent_id: str) -> tuple[str, Path]:
+        row = self._active_workspace_row(agent_id)
         if row["kind"] == "default":
-            path = agent_dir / str(row["path"])
+            path = self.default_workspace_path(agent_id)
         else:
             path = Path(str(row["path"]))
+            if not path.exists() or not path.is_dir():
+                raise ApiError(
+                    code="workspace.external_missing",
+                    message=f"外部工作区不存在或不可访问: {path}",
+                    status_code=400,
+                )
         return str(row["id"]), path
 
     # -- sessions -----------------------------------------------------------
