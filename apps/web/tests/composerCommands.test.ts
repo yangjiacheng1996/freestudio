@@ -1,0 +1,49 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  filterSlashCommands,
+  parseSlashCommand,
+  sessionStatusLabel,
+  slashCommandQuery,
+} from "../src/composerCommands";
+
+describe("composer slash commands", () => {
+  it("extracts queries only while typing the command name", () => {
+    expect(slashCommandQuery("/")).toBe("");
+    expect(slashCommandQuery("  /NE")).toBe("ne");
+    expect(slashCommandQuery("/new ")).toBeNull();
+    expect(slashCommandQuery("hello /new")).toBeNull();
+  });
+
+  it("filters matching commands including disabled roadmap commands", () => {
+    expect(filterSlashCommands("ne").map((command) => command.name)).toEqual(["new"]);
+    expect(filterSlashCommands("").map((command) => command.name)).toEqual([
+      "new",
+      "stop",
+      "help",
+      "compact",
+      "model",
+    ]);
+    expect(filterSlashCommands("compact")[0]?.disabled).toBe(true);
+    expect(filterSlashCommands("zzz")).toEqual([]);
+  });
+
+  it("parses sent slash commands without treating normal prompts as commands", () => {
+    expect(parseSlashCommand("/help")).toEqual({ name: "help", args: "" });
+    expect(parseSlashCommand("  /NEW  ")).toEqual({ name: "new", args: "" });
+    expect(parseSlashCommand("/model MiniMax-M4")).toEqual({
+      name: "model",
+      args: "MiniMax-M4",
+    });
+    expect(parseSlashCommand("请帮我 /new 一个项目")).toBeNull();
+    expect(parseSlashCommand("/")).toEqual({ name: "", args: "" });
+  });
+
+  it("maps session statuses to user-facing labels", () => {
+    expect(sessionStatusLabel("idle")).toBe("空闲");
+    expect(sessionStatusLabel("running")).toBe("运行中");
+    expect(sessionStatusLabel("waiting_input")).toBe("等待输入");
+    expect(sessionStatusLabel("error")).toBe("错误");
+    expect(sessionStatusLabel("custom")).toBe("custom");
+  });
+});

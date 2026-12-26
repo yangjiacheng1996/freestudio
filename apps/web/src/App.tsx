@@ -12,6 +12,13 @@ import {
 } from "react";
 
 import { AlertModal } from "./AlertModal";
+import {
+  filterSlashCommands,
+  parseSlashCommand,
+  sessionStatusLabel,
+  slashCommandQuery,
+  SLASH_COMMANDS,
+} from "./composerCommands";
 import { CreateAgentModal } from "./CreateAgentModal";
 import { DeleteAgentModal } from "./DeleteAgentModal";
 import { EditAgentModal } from "./EditAgentModal";
@@ -144,6 +151,53 @@ function formatToolResult(result: unknown): string {
   return JSON.stringify(result, null, 2);
 }
 
+function CopyRawButton({ text }: { text: string }): ReactElement {
+  const [copied, setCopied] = useState(false);
+
+  async function copyText(): Promise<void> {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const textarea = document.createElement("textarea");
+        textarea.value = text;
+        textarea.style.position = "fixed";
+        textarea.style.opacity = "0";
+        document.body.appendChild(textarea);
+        textarea.select();
+        document.execCommand("copy");
+        document.body.removeChild(textarea);
+      }
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    } catch {
+      const textarea = document.createElement("textarea");
+      textarea.value = text;
+      textarea.style.position = "fixed";
+      textarea.style.opacity = "0";
+      document.body.appendChild(textarea);
+      textarea.select();
+      document.execCommand("copy");
+      document.body.removeChild(textarea);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    }
+  }
+
+  return (
+    <div className="message-actions">
+      <button
+        type="button"
+        className="message-action-button"
+        title="复制原始 Markdown 文本（raw text）"
+        onClick={() => void copyText()}
+      >
+        {copied ? "已复制原文" : "复制 raw text"}
+      </button>
+    </div>
+  );
+}
+
 function ToolCallCard({ call }: { call: ToolCallApiModel }): ReactElement {
   const category = toolCategory(call.tool_name);
   const statusLabel = TOOL_STATUS_LABELS[call.status] ?? call.status;
@@ -212,7 +266,11 @@ export function App(): ReactElement {
   const [prompt, setPrompt] = useState("");
   const [pendingImages, setPendingImages] = useState<PendingImage[]>([]);
   const [imageError, setImageError] = useState<string | null>(null);
+  const [plusMenuOpen, setPlusMenuOpen] = useState(false);
+  const [slashIndex, setSlashIndex] = useState(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const plusMenuRef = useRef<HTMLDivElement | null>(null);
   const [initPhase, setInitPhase] = useState("正在启动本地运行时并读取实例信息...");
   const [bootstrapAttempt, setBootstrapAttempt] = useState(0);
   const [activeView, setActiveView] = useState<"agents" | "models" | "permissions">("agents");
@@ -226,6 +284,66 @@ export function App(): ReactElement {
   const messageListRef = useRef<HTMLElement | null>(null);
   const stickToBottomRef = useRef(true);
   const autoBootstrap = Boolean(window.freestudio?.getConnection) || import.meta.env.DEV;
+
+  const slashQuery = slashCommandQuery(prompt);
+  const slashMatches = filterSlashCommands(slashQuery);
+  const enabledSlashMatches = slashMatches.filter((command) => !command.disabled);
+  const showSlashMenu =
+    slashQuery !== null &&
+    slashMatches.length > 0 &&
+    !sending &&
+    interactions.length === 0;
+  const boundedSlashIndex =
+    enabledSlashMatches.length > 0 ? Math.min(slashIndex, enabledSlashMatches.length - 1) : 0;
+
+  useEffect(() => {
+    setSlashIndex(0);
+  }, [slashQuery]);
+
+  useEffect(() => {
+    if (!plusMenuOpen) {
+      return;
+    }
+    function handlePointerDown(event: PointerEvent): void {
+      if (!plusMenuRef.current?.contains(event.target as Node)) {
+        setPlusMenuOpen(false);
+      }
+    }
+    function handleKeyDown(event: KeyboardEvent): void {
+      if (event.key === "Escape") {
+        setPlusMenuOpen(false);
+      }
+    }
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [plusMenuOpen]);
+
+  useEffect(() => {
+    function handleImageShortcut(event: KeyboardEvent): void {
+      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "u") {
+        return;
+      }
+      if (
+        !activeSessionId ||
+        sending ||
+        interactions.length > 0 ||
+        pendingImages.length >= MAX_ATTACHED_IMAGES
+      ) {
+        return;
+      }
+      if (document.querySelector(".modal-backdrop")) {
+        return;
+      }
+      event.preventDefault();
+      fileInputRef.current?.click();
+    }
+    window.addEventListener("keydown", handleImageShortcut);
+    return () => window.removeEventListener("keydown", handleImageShortcut);
+  }, [activeSessionId, sending, interactions.length, pendingImages.length]);
 
   useEffect(() => {
     try {
@@ -334,6 +452,8 @@ export function App(): ReactElement {
     stickToBottomRef.current = true;
     setPendingImages([]);
     setImageError(null);
+    setPlusMenuOpen(false);
+    setPrompt("");
   }, [activeSessionId]);
 
   useEffect(() => {
@@ -389,9 +509,95 @@ export function App(): ReactElement {
     }
   }
 
+  async function executeSlashCommand(commandName: string): Promise<void> {
+    setPlusMenuOpen(false);
+    setSlashIndex(0);
+    setPendingImages([]);
+    setImageError(null);
+    if (commandName === "help") {
+      useAppStore.setState({
+        alertMessage: [
+          "可用斜杠命令：",
+          "/new  新建一个空白会话",
+          "/stop  停止当前运行中的任务",
+          "/help  查看可用命令",
+          "",
+          "第二批将支持：/compact 压缩上下文、/model 切换模型。",
+        ].join("\n"),
+      });
+      return;
+    }
+    if (commandName === "new") {
+      await createSession();
+      return;
+    }
+    if (commandName === "stop") {
+      await cancelRun();
+    }
+  }
+
+  function handleComposerKeyDown(event: ReactKeyboardEvent<HTMLTextAreaElement>): void {
+    if (!showSlashMenu) {
+      return;
+    }
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      if (enabledSlashMatches.length === 0) {
+        return;
+      }
+      const step = event.key === "ArrowDown" ? 1 : -1;
+      setSlashIndex(
+        (boundedSlashIndex + step + enabledSlashMatches.length) % enabledSlashMatches.length,
+      );
+      return;
+    }
+    if (event.key === "Tab") {
+      const selected = enabledSlashMatches[boundedSlashIndex];
+      if (selected) {
+        event.preventDefault();
+        setPrompt(`/${selected.name}`);
+        setSlashIndex(0);
+      }
+      return;
+    }
+    if (event.key === "Enter" && !event.shiftKey) {
+      const selected = enabledSlashMatches[boundedSlashIndex];
+      if (selected) {
+        event.preventDefault();
+        setPrompt("");
+        void executeSlashCommand(selected.name);
+      }
+    }
+  }
+
   async function handleSendPrompt(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
     const content = prompt.trim();
+    const parsedSlashCommand = parseSlashCommand(content);
+    if (parsedSlashCommand && pendingImages.length === 0) {
+      const commandName = parsedSlashCommand.name;
+      if (!commandName) {
+        return;
+      }
+      const definition = SLASH_COMMANDS.find((command) => command.name === commandName);
+      if (!definition) {
+        setPrompt("");
+        useAppStore.setState({
+          alertMessage: `未知命令：/${commandName}\n输入 / 查看可用斜杠命令。`,
+        });
+        return;
+      }
+      if (definition.disabled) {
+        setPrompt("");
+        useAppStore.setState({
+          alertMessage: `/${commandName} 将在第二批功能中提供，当前尚未启用。`,
+        });
+        return;
+      }
+      setPrompt("");
+      await executeSlashCommand(commandName);
+      return;
+    }
     if (!content && pendingImages.length === 0) {
       return;
     }
@@ -623,7 +829,16 @@ export function App(): ReactElement {
                       onClick={() => void selectSession(session.id)}
                     >
                       <span>{displaySessionTitle(session.title)}</span>
-                      <small>{session.status}</small>
+                      <span
+                        className="session-status"
+                        title={sessionStatusLabel(session.status)}
+                        aria-label={`状态：${sessionStatusLabel(session.status)}`}
+                      >
+                        <span
+                          className={`session-status-dot session-status-${session.status}`}
+                          aria-hidden="true"
+                        />
+                      </span>
                     </button>
                     <div className="session-actions">
                       <button
@@ -728,9 +943,12 @@ export function App(): ReactElement {
                 <article key={`message-${item.message.id}`} className={`message ${item.message.role}`}>
                   <div className="message-role">{item.message.role}</div>
                   {item.message.role === "assistant" ? (
-                    <div className="message-content markdown-message">
-                      <Markdown content={item.message.content.text ?? ""} />
-                    </div>
+                    <>
+                      <div className="message-content markdown-message">
+                        <Markdown content={item.message.content.text ?? ""} />
+                      </div>
+                      <CopyRawButton text={item.message.content.text ?? ""} />
+                    </>
                   ) : (
                     <div className="message-content">
                       {item.message.content.text ?? JSON.stringify(item.message.content)}
@@ -808,19 +1026,60 @@ export function App(): ReactElement {
                   </div>
                 ) : null}
                 <textarea
+                  ref={textareaRef}
                   rows={3}
                   placeholder={
                     interactions.length > 0
                       ? "请先完成上方的审批或回答..."
-                      : "输入消息，或粘贴/添加图片..."
+                      : "输入消息，输入 / 使用命令，或粘贴/拖入图片..."
                   }
                   value={prompt}
                   onChange={(event) => setPrompt(event.target.value)}
+                  onKeyDown={handleComposerKeyDown}
                   onPaste={handleComposerPaste}
                   disabled={!activeSessionId || sending || interactions.length > 0}
                 />
                 {imageError ? <p className="error">{imageError}</p> : null}
               </div>
+              {showSlashMenu ? (
+                <div className="slash-menu" role="listbox" aria-label="斜杠命令">
+                  <div className="composer-menu-title">斜杠命令</div>
+                  {slashMatches.map((command) => {
+                    const enabledIndex = enabledSlashMatches.findIndex(
+                      (item) => item.name === command.name,
+                    );
+                    const selected = !command.disabled && enabledIndex === boundedSlashIndex;
+                    return (
+                      <button
+                        key={command.name}
+                        type="button"
+                        role="option"
+                        aria-selected={selected}
+                        className={selected ? "slash-command-row selected" : "slash-command-row"}
+                        disabled={command.disabled}
+                        onMouseEnter={() => {
+                          if (!command.disabled && enabledIndex >= 0) {
+                            setSlashIndex(enabledIndex);
+                          }
+                        }}
+                        onClick={() => {
+                          if (command.disabled) {
+                            return;
+                          }
+                          setPrompt("");
+                          void executeSlashCommand(command.name);
+                        }}
+                      >
+                        <span className="slash-command-name">/{command.name}</span>
+                        <span className="slash-command-desc">{command.description}</span>
+                        {command.hint ? (
+                          <span className="composer-menu-badge">{command.hint}</span>
+                        ) : null}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
               <input
                 ref={fileInputRef}
                 type="file"
@@ -830,21 +1089,81 @@ export function App(): ReactElement {
                 aria-label="选择图片"
                 onChange={handleImageInputChange}
               />
-              <div className="composer-actions">
-                <button
-                  type="button"
-                  className="secondary"
-                  disabled={
-                    !activeSessionId ||
-                    sending ||
-                    interactions.length > 0 ||
-                    pendingImages.length >= MAX_ATTACHED_IMAGES
-                  }
-                  title={`最多 ${MAX_ATTACHED_IMAGES} 张图片，单张不超过 5MB`}
-                  onClick={() => fileInputRef.current?.click()}
-                >
-                  添加图片
-                </button>
+              <div className="composer-toolbar">
+                <div className="plus-menu-wrapper" ref={plusMenuRef}>
+                  <button
+                    type="button"
+                    className="plus-button"
+                    aria-label="更多操作"
+                    aria-haspopup="menu"
+                    aria-expanded={plusMenuOpen}
+                    disabled={!activeSessionId || sending || interactions.length > 0}
+                    onClick={() => setPlusMenuOpen((open) => !open)}
+                  >
+                    ＋
+                  </button>
+                  {plusMenuOpen ? (
+                    <div className="composer-menu plus-menu" role="menu">
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="composer-menu-item"
+                        disabled={
+                          !activeSessionId ||
+                          sending ||
+                          interactions.length > 0 ||
+                          pendingImages.length >= MAX_ATTACHED_IMAGES
+                        }
+                        title={`最多 ${MAX_ATTACHED_IMAGES} 张图片，单张不超过 5MB`}
+                        onClick={() => {
+                          setPlusMenuOpen(false);
+                          fileInputRef.current?.click();
+                        }}
+                      >
+                        <span>添加图片</span>
+                        <kbd>Ctrl U</kbd>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="composer-menu-item"
+                        disabled={!activeSessionId || sending || interactions.length > 0}
+                        onClick={() => {
+                          setPlusMenuOpen(false);
+                          setSlashIndex(0);
+                          setPrompt("/");
+                          textareaRef.current?.focus();
+                        }}
+                      >
+                        <span>命令</span>
+                        <kbd>/</kbd>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="composer-menu-item"
+                        disabled
+                        title="工作区上下文引用将在后续版本支持"
+                      >
+                        <span>上下文</span>
+                        <span className="composer-menu-badge">后续</span>
+                        <kbd>@</kbd>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="composer-menu-item"
+                        disabled
+                        title="Shell 快捷命令将在后续版本支持"
+                      >
+                        <span>Shell 命令</span>
+                        <span className="composer-menu-badge">后续</span>
+                        <kbd>!</kbd>
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+                <div className="composer-toolbar-spacer" />
                 {sending ? (
                   <button
                     type="button"
@@ -857,6 +1176,7 @@ export function App(): ReactElement {
                 ) : null}
                 <button
                   type="submit"
+                  className="send-button"
                   disabled={
                     !activeSessionId ||
                     sending ||
