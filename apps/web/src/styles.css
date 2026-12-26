@@ -2369,60 +2369,61 @@ button.secondary.danger {
   color: var(--text);
 }
 
-.context-meter {
+.context-ring-button {
   display: inline-flex;
   align-items: center;
-  gap: 0.45rem;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  padding: 0.25rem 0.6rem;
+  gap: 0.3rem;
+  border: 1px solid transparent;
+  border-radius: 0.45rem;
+  padding: 0.18rem 0.35rem;
   background: transparent;
   color: var(--muted);
-  font-size: 0.76rem;
+  font-size: 0.78rem;
   white-space: nowrap;
 }
 
-.context-meter:hover:not(:disabled) {
+.context-ring-button:hover:not(:disabled) {
   color: var(--text);
-  border-color: var(--accent);
+  background: color-mix(in srgb, var(--border) 22%, transparent);
+  border-color: var(--border);
 }
 
-.context-meter:disabled {
+.context-ring-button:disabled {
   opacity: 1;
 }
 
-.context-meter-bar {
-  display: inline-block;
-  width: 2.6rem;
-  height: 0.35rem;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--border) 60%, transparent);
-  overflow: hidden;
-}
-
-.context-meter-bar span {
+.context-ring {
+  flex: 0 0 auto;
   display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: var(--accent);
 }
 
-.context-meter-warning {
-  border-color: #f59e0b;
+.context-ring-track {
+  stroke: color-mix(in srgb, var(--border) 75%, transparent);
+}
+
+.context-ring-progress {
+  stroke: var(--accent);
+  transition: stroke-dashoffset 0.25s ease;
+}
+
+.context-ring-label {
+  font-variant-numeric: tabular-nums;
+}
+
+.context-ring-warning .context-ring-progress {
+  stroke: #f59e0b;
+}
+
+.context-ring-warning .context-ring-label {
   color: #b45309;
 }
 
-.context-meter-warning .context-meter-bar span {
-  background: #f59e0b;
+.context-ring-critical .context-ring-progress {
+  stroke: var(--danger);
 }
 
-.context-meter-critical {
-  border-color: var(--danger);
+.context-ring-critical .context-ring-label {
   color: var(--danger);
-}
-
-.context-meter-critical .context-meter-bar span {
-  background: var(--danger);
 }
 
 .message-actions {
