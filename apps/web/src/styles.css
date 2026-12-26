@@ -2213,3 +2213,225 @@ button.secondary.danger {
 .directory-picker .modal-actions {
   flex: 0 0 auto;
 }
+
+.chat-header-status {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex: 0 0 auto;
+}
+
+.agent-activity {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
+  border-radius: 999px;
+  padding: 0.18rem 0.65rem;
+  font-size: 0.78rem;
+  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 10%, var(--panel));
+}
+
+.agent-activity-waiting_input {
+  border-color: #f59e0b;
+  background: color-mix(in srgb, #f59e0b 12%, var(--panel));
+}
+
+.agent-activity-tool,
+.agent-activity-compacting {
+  border-color: var(--accent);
+}
+
+.activity-spinner {
+  width: 0.72rem;
+  height: 0.72rem;
+  border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--accent) 25%, transparent);
+  border-top-color: var(--accent);
+  animation: activity-spin 0.8s linear infinite;
+}
+
+.agent-activity-waiting_input .activity-spinner {
+  border-color: color-mix(in srgb, #f59e0b 25%, transparent);
+  border-top-color: #f59e0b;
+  animation-duration: 1.4s;
+}
+
+@keyframes activity-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.timeline-notice {
+  align-self: flex-start;
+  max-width: 85%;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  border: 1px dashed var(--border);
+  border-radius: 0.55rem;
+  padding: 0.35rem 0.6rem;
+  background: color-mix(in srgb, var(--panel) 75%, var(--bg));
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.timeline-notice-badge {
+  flex: 0 0 auto;
+  border-radius: 999px;
+  padding: 0.05rem 0.45rem;
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-size: 0.68rem;
+}
+
+.reasoning-block {
+  margin: 0.35rem 0 0.55rem;
+  border-left: 2px solid var(--border);
+  padding: 0.15rem 0 0.15rem 0.55rem;
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
+.reasoning-block summary {
+  cursor: pointer;
+  user-select: none;
+  color: var(--muted);
+  font-size: 0.76rem;
+}
+
+.reasoning-content {
+  margin-top: 0.35rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.5;
+}
+
+.streaming-cursor {
+  display: inline-block;
+  width: 0.5ch;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: -0.12em;
+  background: var(--accent);
+  animation: streaming-blink 0.9s steps(2, start) infinite;
+}
+
+@keyframes streaming-blink {
+  50% {
+    opacity: 0;
+  }
+}
+
+.revert-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.55rem;
+  border: 1px solid #f59e0b;
+  border-radius: 0.65rem;
+  padding: 0.55rem 0.7rem;
+  background: color-mix(in srgb, #f59e0b 10%, var(--panel));
+}
+
+.revert-banner-text {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+  flex: 1 1 14rem;
+  font-size: 0.8rem;
+}
+
+.revert-banner-preview {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+
+.revert-banner-actions {
+  display: flex;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.revert-banner-actions button {
+  padding: 0.3rem 0.55rem;
+  font-size: 0.78rem;
+}
+
+.revert-banner-actions button:first-child {
+  background: transparent;
+  color: var(--text);
+}
+
+.context-meter {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0.25rem 0.6rem;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.76rem;
+  white-space: nowrap;
+}
+
+.context-meter:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+.context-meter:disabled {
+  opacity: 1;
+}
+
+.context-meter-bar {
+  display: inline-block;
+  width: 2.6rem;
+  height: 0.35rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--border) 60%, transparent);
+  overflow: hidden;
+}
+
+.context-meter-bar span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+}
+
+.context-meter-warning {
+  border-color: #f59e0b;
+  color: #b45309;
+}
+
+.context-meter-warning .context-meter-bar span {
+  background: #f59e0b;
+}
+
+.context-meter-critical {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.context-meter-critical .context-meter-bar span {
+  background: var(--danger);
+}
+
+.message-actions {
+  gap: 0.15rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .activity-spinner,
+  .streaming-cursor {
+    animation: none;
+  }
+}

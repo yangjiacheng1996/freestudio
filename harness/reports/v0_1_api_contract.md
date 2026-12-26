@@ -103,11 +103,14 @@
 | GET/DELETE | `/sessions/{id}` | 会话详情/删除 |
 | GET | `/sessions/{id}/messages` | 历史消息（含引用与工具结果渲染数据） |
 | GET | `/sessions/{id}/tool-calls` | 会话工具调用时间轴：工具名、参数、风险等级、审批模式、状态与结果 |
-| POST | `/sessions/{id}/prompt` | 发送用户消息（支持 `delivery: "steer" \| "queue"`；`images: [{ "data_url": "data:image/png;base64,...", "filename": "..." }]` 最多 4 张、单张 ≤5MB，模型未声明 `vision` 能力时返回 400 `config.vision_unsupported`） |
+| POST | `/sessions/{id}/prompt` | 发送用户消息（支持 `delivery: "steer" \| "queue"`；`images: [{ "data_url": "data:image/png;base64,...", "filename": "..." }]` 最多 4 张、单张 ≤5MB，模型未声明 `vision` 能力时返回 400 `config.vision_unsupported`；若存在暂存撤销会先自动提交回滚再运行） |
 | POST | `/sessions/{id}/interrupt` | 暂停/取消当前执行（保留 checkpoint） |
-| POST | `/sessions/{id}/revert/stage` | 暂存编辑重发回滚（stage） |
-| POST | `/sessions/{id}/revert/clear` | 取消暂存回滚（redo） |
-| POST | `/sessions/{id}/revert/commit` | 提交回滚并继续（commit；运行中拒绝） |
+| GET | `/sessions/{id}/context` | 当前上下文用量：`used_tokens`、`context_length`、`usable_tokens`、`percent`、`estimated`、`source=provider\|estimate`、`level=ok\|warning\|critical`、阈值与 `compactions` |
+| POST | `/sessions/{id}/compact` | 手动压缩上下文（对 checkpoint 旧历史生成摘要并保留最近消息，写入 `notice` 消息与 `context.compacted` 事件；运行中/等待输入返回 409） |
+| GET | `/sessions/{id}/revert` | 当前暂存撤销状态（`staged`、目标消息/序号、原提示词文本） |
+| POST | `/sessions/{id}/revert/stage` | 暂存撤销到指定用户提示词之前（body `{ "message_id": "..." }`；仅 user 消息，运行中/有待处理交互返回 409；旧持久记录不删除，仅从活跃视图隐藏） |
+| POST | `/sessions/{id}/revert/clear` | 取消暂存回滚（redo，恢复被暂存隐藏的消息与运行记录） |
+| POST | `/sessions/{id}/revert/commit` | 提交回滚：裁剪 checkpoint 到目标提示词之前（运行中拒绝；文件快照回滚仅 Git 工作区，后续里程碑） |
 | GET | `/sessions/{id}/interactions` | 待回答/历史交互列表 |
 | POST | `/interactions/{id}/reply` | 提交交互回答（审批/提问统一协议） |
 
@@ -143,7 +146,7 @@
 {"version": 1, "id": "perm-call_123", "cancelled": false, "answers": {"decision": "approve"}}
 ```
 - `kind="question"` 由 `AskUserQuestionMiddleware` 使用，支持多题、单选/多选/文本/布尔、自定义输入；freestudio 将选项限制为最多 4 个并始终允许自定义答案；前端单击单选选项即直接提交回答。
-- 用户消息 `content_json`：`{ "type": "text", "text": "...", "images": [{ "data_url": "...", "filename": "...", "mime_type": "image/png" }] }`（无图片时不含 `images`）。
+- 用户消息 `content_json`：`{ "type": "text", "text": "...", "images": [{ "data_url": "...", "filename": "...", "mime_type": "image/png" }], "reasoning": "..." }`（无图片/推理时不含对应字段）；上下文压缩会写入 `role="notice"` 的提示消息（不进入模型上下文）。
 - 前端只实现一个统一表单组件协议；非法回答由协议校验拒绝并提示。
 
 ## 3. SSE 事件协议
@@ -166,12 +169,14 @@
 
 ### 3.2 v0.1 事件类型
 - 会话/生命周期：`session.created`、`session.updated`、`session.deleted`、`run.started`、`run.completed`、`run.failed`、`run.cancelled`、`run.interrupted`
-- 消息/流式：`message.user`、`message.assistant.started`、`message.text.delta`、`message.text.completed`、`message.reasoning.delta`、`message.reasoning.completed`、`message.completed`
-- 工具：`tool.call.started`、`tool.call.input.delta`、`tool.call.progress`、`tool.call.completed`、`tool.call.failed`
+- 消息/流式：`message.user`、`message.completed`、`message.delta`（`{run_id, segment, delta}`，文本增量）、`reasoning.delta`（推理增量；`<thinking>` 标签与 `reasoning_content` 归一化为独立推理事件，不混入正式回答）
+- Agent Loop 状态：`run.activity`（`{run_id, phase, label, ...}`，phase 覆盖 `preparing`、`thinking`、`generating`、`tool`、`compacting`、`recovering`、`waiting_input` 等）
+- 上下文：`context.usage`（与 `GET /sessions/{id}/context` 同结构）、`context.compacted`（自动/手动压缩信息）
+- 工具：`tool.call.started`、`tool.call.updated`、`tool.call.awaiting_approval`、`tool.call.completed`、`tool.call.failed`（当前在运行收尾时同步持久化）
 - 交互：`interaction.requested`、`interaction.resolved`、`interaction.cancelled`
 - 回滚/状态：`revert.staged`、`revert.cleared`、`revert.committed`
 - 错误：`error`（按统一错误模型）
-- 其他：`usage.recorded` 仅记录上游返回的原始用量元数据（不提供费用估算/统计界面；可选择不展示）
+- 用量：每个 run 的 `usage_json` 记录最近一次 Provider `usage_metadata`（`input_tokens` / `output_tokens` / 上下文估算）与估算标记；不提供费用统计界面（条款 56）。上下文策略可在 `agent.json` 的 `context_policy` 中配置 `warning_ratio`、`compact_ratio`、`keep_recent_messages`、`keep_tool_results`。
 
 事件 payload 必须包含 UI 所需信息；工具结果包含渲染契约字段（见第 4 节）。
 
