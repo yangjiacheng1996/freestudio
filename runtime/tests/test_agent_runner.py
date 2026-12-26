@@ -136,6 +136,10 @@ def test_code_agent_prompt_with_tool_and_agents_md(tmp_path: Path) -> None:
         first_call_messages = fake_model.calls[0]["messages"]
         joined = "\n".join(str(getattr(m, "content", "")) for m in first_call_messages)
         assert "Always answer concisely." in joined
+        bound_tools = {
+            schema["function"]["name"] for schema in fake_model.calls[0]["kwargs"].get("tools", [])
+        }
+        assert {"browser_open", "browser_snapshot", "web_fetch", "web_search"} <= bound_tools
 
         # Tool result reached the second model call.
         second_call_messages = fake_model.calls[1]["messages"]
@@ -145,3 +149,53 @@ def test_code_agent_prompt_with_tool_and_agents_md(tmp_path: Path) -> None:
         messages = client.get(f"/api/v1/sessions/{session['id']}/messages", headers=headers).json()
         assert [item["role"] for item in messages] == ["user", "assistant"]
         assert messages[-1]["content"]["text"] == "The file says hello."
+
+
+def test_checkpoint_history_survives_runtime_restart(tmp_path: Path) -> None:
+    app1, headers, home = _setup_runtime(tmp_path)
+    with TestClient(app1) as client:
+        model_pk = _create_provider_and_model(client, headers)
+        agent = client.post(
+            "/api/v1/agents",
+            headers=headers,
+            json={"name": "Resume Coder", "template_id": "code", "model_pk": model_pk},
+        ).json()
+        session = client.post(
+            f"/api/v1/agents/{agent['id']}/sessions",
+            headers=headers,
+            json={"title": "Resume test"},
+        ).json()
+        first_model = FakeChatModel([AIMessage(content="First answer")])
+        app1.state.runner.model_factory = lambda _config, _provider, _model: first_model
+        first = client.post(
+            f"/api/v1/sessions/{session['id']}/prompt",
+            headers=headers,
+            json={"content": "Remember alpha"},
+        )
+        assert first.status_code == 200
+        assert first.json()["content"] == "First answer"
+        session_id = session["id"]
+
+    app2 = create_app(home=home)
+    identity = load_or_create_instance(home)
+    headers2 = {
+        "Authorization": f"Bearer {identity.token}",
+        "X-Freestudio-Instance": identity.instance_id,
+    }
+    with TestClient(app2) as client2:
+        second_model = FakeChatModel([AIMessage(content="Second answer")])
+        app2.state.runner.model_factory = lambda _config, _provider, _model: second_model
+        second = client2.post(
+            f"/api/v1/sessions/{session_id}/prompt",
+            headers=headers2,
+            json={"content": "What did I ask before?"},
+        )
+        assert second.status_code == 200, second.text
+        assert second.json()["content"] == "Second answer"
+        history_text = "\n".join(
+            str(getattr(message, "content", "")) for message in second_model.calls[0]["messages"]
+        )
+        assert "Remember alpha" in history_text
+        assert "First answer" in history_text
+        messages = client2.get(f"/api/v1/sessions/{session_id}/messages", headers=headers2).json()
+        assert len(messages) == 4

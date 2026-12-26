@@ -1,13 +1,24 @@
 import { useEffect, useState, type FormEvent, type ReactElement } from "react";
 
+import { AlertModal } from "./AlertModal";
+import { CreateAgentModal } from "./CreateAgentModal";
 import { InitializationScreen } from "./InitializationScreen";
 import { InteractionForm } from "./InteractionForm";
+import { Modal } from "./Modal";
+import { RenameSessionModal } from "./RenameSessionModal";
+import { SettingsPage } from "./SettingsPage";
 import { useAppStore } from "./store";
+
+function displaySessionTitle(title: string): string {
+  return title.trim() ? title : "新会话";
+}
 
 export function App(): ReactElement {
   const client = useAppStore((state) => state.client);
   const status = useAppStore((state) => state.status);
   const error = useAppStore((state) => state.error);
+  const alertMessage = useAppStore((state) => state.alertMessage);
+  const clearAlert = useAppStore((state) => state.clearAlert);
   const templates = useAppStore((state) => state.templates);
   const agents = useAppStore((state) => state.agents);
   const sessions = useAppStore((state) => state.sessions);
@@ -20,6 +31,8 @@ export function App(): ReactElement {
   const selectAgent = useAppStore((state) => state.selectAgent);
   const createAgent = useAppStore((state) => state.createAgent);
   const createSession = useAppStore((state) => state.createSession);
+  const renameSession = useAppStore((state) => state.renameSession);
+  const deleteSession = useAppStore((state) => state.deleteSession);
   const selectSession = useAppStore((state) => state.selectSession);
   const sendPrompt = useAppStore((state) => state.sendPrompt);
   const replyInteraction = useAppStore((state) => state.replyInteraction);
@@ -27,11 +40,13 @@ export function App(): ReactElement {
   const [baseUrl, setBaseUrl] = useState("http://127.0.0.1:20001");
   const [instanceId, setInstanceId] = useState("");
   const [token, setToken] = useState("");
-  const [agentName, setAgentName] = useState("");
-  const [templateId, setTemplateId] = useState("code");
   const [prompt, setPrompt] = useState("");
   const [initPhase, setInitPhase] = useState("正在启动本地运行时并读取实例信息...");
   const [bootstrapAttempt, setBootstrapAttempt] = useState(0);
+  const [activeView, setActiveView] = useState<"agents" | "settings">("agents");
+  const [showCreateAgent, setShowCreateAgent] = useState(false);
+  const [renameSessionId, setRenameSessionId] = useState<string | null>(null);
+  const [deleteSessionId, setDeleteSessionId] = useState<string | null>(null);
   const bridgeAvailable = Boolean(window.freestudio?.getConnection);
 
   useEffect(() => {
@@ -64,22 +79,9 @@ export function App(): ReactElement {
 
   function handleManualConnect(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
+    const currentToken = token;
     setToken("");
-    void connect({ baseUrl, instanceId, token });
-  }
-
-  function handleCreateAgent(event: FormEvent<HTMLFormElement>): void {
-    event.preventDefault();
-    const name = agentName.trim();
-    if (!name) {
-      return;
-    }
-    setAgentName("");
-    void createAgent(name, templateId);
-  }
-
-  function handleCreateSession(): void {
-    void createSession();
+    void connect({ baseUrl, instanceId, token: currentToken });
   }
 
   function handleSendPrompt(event: FormEvent<HTMLFormElement>): void {
@@ -145,6 +147,9 @@ export function App(): ReactElement {
 
   const activeAgent = agents.find((agent) => agent.id === activeAgentId);
   const activeSession = sessions.find((session) => session.id === activeSessionId);
+  const renameTarget = sessions.find((session) => session.id === renameSessionId);
+  const deleteTarget = sessions.find((session) => session.id === deleteSessionId);
+  const sessionsDisabled = !activeAgentId;
 
   return (
     <div className="studio-layout">
@@ -153,104 +158,209 @@ export function App(): ReactElement {
           <h1>freestudio</h1>
           <small>{status}</small>
         </div>
-        <section className="sidebar-section">
-          <h2>智能体</h2>
-          <div className="agent-list">
-            {agents.map((agent) => (
-              <button
-                key={agent.id}
-                type="button"
-                className={agent.id === activeAgentId ? "list-item active" : "list-item"}
-                onClick={() => void selectAgent(agent.id)}
-              >
-                <span>{agent.name}</span>
-                <small>{agent.template_id}</small>
-              </button>
-            ))}
-            {agents.length === 0 ? <p className="hint">暂无 Agent，请先创建。</p> : null}
-          </div>
-          <form className="mini-form" onSubmit={handleCreateAgent}>
-            <input
-              placeholder="新 Agent 名称"
-              value={agentName}
-              onChange={(event) => setAgentName(event.target.value)}
-            />
-            <select value={templateId} onChange={(event) => setTemplateId(event.target.value)}>
-              {templates.map((template) => (
-                <option key={template.id} value={template.id}>
-                  {template.name}
-                </option>
-              ))}
-            </select>
-            <button type="submit">创建 Agent</button>
-          </form>
-        </section>
-        <section className="sidebar-section">
-          <h2>会话</h2>
-          <div className="session-list">
-            {sessions.map((session) => (
-              <button
-                key={session.id}
-                type="button"
-                className={session.id === activeSessionId ? "list-item active" : "list-item"}
-                onClick={() => void selectSession(session.id)}
-              >
-                <span>{session.title}</span>
-                <small>{session.status}</small>
-              </button>
-            ))}
-          </div>
-          <button type="button" className="secondary" onClick={handleCreateSession}>
-            新建会话
+
+        <nav className="sidebar-nav">
+          <button
+            type="button"
+            className={activeView === "agents" ? "nav-button active" : "nav-button"}
+            onClick={() => setActiveView("agents")}
+          >
+            智能体
           </button>
-        </section>
+          <button
+            type="button"
+            className={activeView === "settings" ? "nav-button active" : "nav-button"}
+            onClick={() => setActiveView("settings")}
+          >
+            设置
+          </button>
+          {window.freestudio?.openBrowser ? (
+            <button
+              type="button"
+              className="nav-button"
+              onClick={() => void window.freestudio?.openBrowser?.()}
+            >
+              浏览器
+            </button>
+          ) : null}
+        </nav>
+
+        {activeView === "agents" ? (
+          <>
+            <section className="sidebar-section">
+              <h2>智能体管理</h2>
+              <div className="agent-list">
+                {agents.map((agent) => (
+                  <button
+                    key={agent.id}
+                    type="button"
+                    className={agent.id === activeAgentId ? "list-item active" : "list-item"}
+                    onClick={() => void selectAgent(agent.id)}
+                  >
+                    <span>{agent.name}</span>
+                    <small>{agent.template_id}</small>
+                  </button>
+                ))}
+                {agents.length === 0 ? <p className="hint">暂无 Agent，请先创建。</p> : null}
+              </div>
+              <button type="button" onClick={() => setShowCreateAgent(true)}>
+                创建 Agent
+              </button>
+            </section>
+
+            <section className={sessionsDisabled ? "sidebar-section disabled" : "sidebar-section"}>
+              <h2>会话管理</h2>
+              <div className="session-list">
+                {sessions.map((session) => (
+                  <div key={session.id} className="session-row">
+                    <button
+                      type="button"
+                      disabled={sessionsDisabled}
+                      className={session.id === activeSessionId ? "list-item active" : "list-item"}
+                      onClick={() => void selectSession(session.id)}
+                    >
+                      <span>{displaySessionTitle(session.title)}</span>
+                      <small>{session.status}</small>
+                    </button>
+                    <div className="session-actions">
+                      <button
+                        type="button"
+                        className="icon-button"
+                        disabled={sessionsDisabled}
+                        title="重命名会话"
+                        onClick={() => setRenameSessionId(session.id)}
+                      >
+                        重命名
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-button danger"
+                        disabled={sessionsDisabled}
+                        title="删除会话"
+                        onClick={() => setDeleteSessionId(session.id)}
+                      >
+                        删除
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <button
+                type="button"
+                className="secondary"
+                disabled={sessionsDisabled}
+                onClick={() => void createSession()}
+              >
+                新建会话
+              </button>
+              {sessionsDisabled ? <p className="hint">请先选择或创建 Agent</p> : null}
+            </section>
+          </>
+        ) : null}
       </aside>
 
-      <main className="chat-panel">
-        <header className="chat-header">
-          <div>
-            <strong>{activeAgent?.name ?? "未选择 Agent"}</strong>
-            <span> / {activeSession?.title ?? "未选择会话"}</span>
+      {activeView === "settings" ? (
+        <main className="settings-main">
+          <SettingsPage client={client} />
+        </main>
+      ) : (
+        <main className="chat-panel">
+          <header className="chat-header">
+            <div>
+              <strong>{activeAgent?.name ?? "未选择 Agent"}</strong>
+              <span> / {activeSession ? displaySessionTitle(activeSession.title) : "未选择会话"}</span>
+            </div>
+            {error ? <span className="error">{error}</span> : null}
+          </header>
+
+          <section className="message-list">
+            {messages.length === 0 ? <p className="hint">发送一条消息开始对话。</p> : null}
+            {messages.map((message) => {
+              const text = message.content.text ?? JSON.stringify(message.content);
+              return (
+                <article key={message.id} className={`message ${message.role}`}>
+                  <div className="message-role">{message.role}</div>
+                  <div className="message-content">{text}</div>
+                </article>
+              );
+            })}
+          </section>
+
+          {interactions.map((interaction) => (
+            <InteractionForm
+              key={interaction.id}
+              interaction={interaction}
+              disabled={sending}
+              onSubmit={(reply) => void replyInteraction(interaction.id, reply)}
+              onCancel={(reply) => void replyInteraction(interaction.id, reply)}
+            />
+          ))}
+
+          <form className="composer" onSubmit={handleSendPrompt}>
+            <textarea
+              rows={3}
+              placeholder="输入消息..."
+              value={prompt}
+              onChange={(event) => setPrompt(event.target.value)}
+              disabled={!activeSessionId || sending}
+            />
+            <button type="submit" disabled={!activeSessionId || sending}>
+              {sending ? "执行中..." : "发送"}
+            </button>
+          </form>
+        </main>
+      )}
+
+      {showCreateAgent ? (
+        <CreateAgentModal
+          templates={templates}
+          onCancel={() => setShowCreateAgent(false)}
+          onSubmit={(name, templateId) => {
+            setShowCreateAgent(false);
+            void createAgent(name, templateId);
+          }}
+        />
+      ) : null}
+
+      {renameTarget ? (
+        <RenameSessionModal
+          initialTitle={renameTarget.title}
+          onCancel={() => setRenameSessionId(null)}
+          onSubmit={(title) => {
+            setRenameSessionId(null);
+            void renameSession(renameTarget.id, title);
+          }}
+        />
+      ) : null}
+
+      {deleteTarget ? (
+        <Modal title="删除会话" onClose={() => setDeleteSessionId(null)}>
+          <p className="modal-message">
+            确认删除会话“{displaySessionTitle(deleteTarget.title)}”吗？该操作不可恢复。
+          </p>
+          <div className="modal-actions">
+            <button
+              type="button"
+              className="danger"
+              onClick={() => {
+                setDeleteSessionId(null);
+                void deleteSession(deleteTarget.id);
+              }}
+            >
+              删除
+            </button>
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => setDeleteSessionId(null)}
+            >
+              取消
+            </button>
           </div>
-          {error ? <span className="error">{error}</span> : null}
-        </header>
+        </Modal>
+      ) : null}
 
-        <section className="message-list">
-          {messages.length === 0 ? <p className="hint">发送一条消息开始对话。</p> : null}
-          {messages.map((message) => {
-            const text = message.content.text ?? JSON.stringify(message.content);
-            return (
-              <article key={message.id} className={`message ${message.role}`}>
-                <div className="message-role">{message.role}</div>
-                <div className="message-content">{text}</div>
-              </article>
-            );
-          })}
-        </section>
-
-        {interactions.map((interaction) => (
-          <InteractionForm
-            key={interaction.id}
-            interaction={interaction}
-            disabled={sending}
-            onSubmit={(reply) => void replyInteraction(interaction.id, reply)}
-            onCancel={(reply) => void replyInteraction(interaction.id, reply)}
-          />
-        ))}
-
-        <form className="composer" onSubmit={handleSendPrompt}>
-          <textarea
-            rows={3}
-            placeholder="输入消息..."
-            value={prompt}
-            onChange={(event) => setPrompt(event.target.value)}
-            disabled={!activeSessionId || sending}
-          />
-          <button type="submit" disabled={!activeSessionId || sending}>
-            {sending ? "执行中..." : "发送"}
-          </button>
-        </form>
-      </main>
+      {alertMessage ? <AlertModal message={alertMessage} onClose={clearAlert} /> : null}
     </div>
   );
 }
