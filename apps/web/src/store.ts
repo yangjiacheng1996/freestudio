@@ -41,6 +41,7 @@ interface AppState {
   toolCalls: ToolCallApiModel[];
   interactions: InteractionApiModel[];
   sending: boolean;
+  stopping: boolean;
   connecting: boolean;
   streamAbort: AbortController | null;
 
@@ -63,6 +64,7 @@ interface AppState {
   selectSession(sessionId: string): Promise<void>;
   refreshSession(): Promise<void>;
   sendPrompt(content: string): Promise<void>;
+  cancelRun(): Promise<void>;
   clearAlert(): void;
   replyInteraction(interactionId: string, reply: Parameters<RuntimeClient["replyInteraction"]>[1]): Promise<void>;
 }
@@ -84,6 +86,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   toolCalls: [],
   interactions: [],
   sending: false,
+  stopping: false,
   connecting: false,
   streamAbort: null,
 
@@ -373,12 +376,14 @@ export const useAppStore = create<AppState>((set, get) => ({
             event.type === "message.completed" ||
             event.type === "interaction.requested" ||
             event.type === "interaction.resolved" ||
-            event.type === "tool_call.started" ||
-            event.type === "tool_call.updated" ||
-            event.type === "tool_call.awaiting_approval" ||
-            event.type === "tool_call.completed" ||
-            event.type === "tool_call.failed" ||
+            event.type === "interaction.cancelled" ||
+            event.type === "tool.call.started" ||
+            event.type === "tool.call.updated" ||
+            event.type === "tool.call.awaiting_approval" ||
+            event.type === "tool.call.completed" ||
+            event.type === "tool.call.failed" ||
             event.type === "run.completed" ||
+            event.type === "run.cancelled" ||
             event.type === "run.failed"
           ) {
             scheduleRefresh();
@@ -430,6 +435,25 @@ export const useAppStore = create<AppState>((set, get) => ({
       set({ error: formatError(error) });
     } finally {
       set({ sending: false });
+    }
+  },
+
+  async cancelRun() {
+    const { client, activeSessionId, sending } = get();
+    if (!client || !activeSessionId || !sending) {
+      return;
+    }
+    set({ stopping: true, error: null });
+    try {
+      const result = await client.interruptSession(activeSessionId);
+      if (!result.cancelled) {
+        set({ alertMessage: result.message || "当前会话没有运行中的任务" });
+      }
+      await get().refreshSession();
+    } catch (error) {
+      set({ error: formatError(error) });
+    } finally {
+      set({ stopping: false });
     }
   },
 
