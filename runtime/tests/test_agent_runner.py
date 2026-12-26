@@ -1,0 +1,147 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+from freechain.chat_models import FakeChatModel
+from freechain.messages import AIMessage
+
+from freestudio_runtime.app import create_app
+from freestudio_runtime.instance import load_or_create_instance
+
+
+def _setup_runtime(tmp_path: Path):
+    home = tmp_path / "home"
+    home.mkdir()
+    app = create_app(home=home)
+    identity = load_or_create_instance(home)
+    headers = {
+        "Authorization": f"Bearer {identity.token}",
+        "X-Freestudio-Instance": identity.instance_id,
+    }
+    return app, headers, home
+
+
+def _create_provider_and_model(client: TestClient, headers: dict[str, str]) -> str:
+    provider = client.post(
+        "/api/v1/providers",
+        headers=headers,
+        json={
+            "name": "Demo",
+            "base_url": "http://127.0.0.1:9999/v1",
+            "is_local": True,
+        },
+    ).json()
+    model = client.post(
+        f"/api/v1/providers/{provider['id']}/models",
+        headers=headers,
+        json={
+            "provider_id": provider["id"],
+            "model_id": "demo-model",
+            "display_name": "Demo Model",
+            "context_length": 32768,
+            "reasoning_efforts": ["low", "medium", "high"],
+            "default_reasoning_effort": "medium",
+        },
+    ).json()
+    return model["id"]
+
+
+def test_builtin_templates_and_agent_creation(tmp_path: Path) -> None:
+    app, headers, home = _setup_runtime(tmp_path)
+    with TestClient(app) as client:
+        templates = client.get("/api/v1/templates", headers=headers)
+        assert templates.status_code == 200
+        ids = [item["id"] for item in templates.json()]
+        assert ids == ["code", "general", "office", "research"]
+
+        created = client.post(
+            "/api/v1/agents",
+            headers=headers,
+            json={"name": "My Coder", "template_id": "code"},
+        )
+        assert created.status_code == 201
+        agent = created.json()
+        assert agent["template_id"] == "code"
+        assert agent["type"] == "main"
+        agent_dir = home / ".freestudio" / "agents" / agent["id"]
+        assert (agent_dir / "agent.json").is_file()
+        assert (agent_dir / "default_workspace").is_dir()
+        assert (agent_dir / "skills").is_dir()
+
+        duplicate = client.post(
+            "/api/v1/agents",
+            headers=headers,
+            json={"name": "my coder", "template_id": "code"},
+        )
+        assert duplicate.status_code == 409
+        assert duplicate.json()["error"]["code"] == "conflict"
+
+        sessions = client.get(f"/api/v1/agents/{agent['id']}/sessions", headers=headers)
+        assert sessions.status_code == 200
+        assert sessions.json() == []
+        session = client.post(
+            f"/api/v1/agents/{agent['id']}/sessions",
+            headers=headers,
+            json={"title": "Task 1"},
+        )
+        assert session.status_code == 201
+        assert session.json()["agent_id"] == agent["id"]
+
+
+def test_code_agent_prompt_with_tool_and_agents_md(tmp_path: Path) -> None:
+    app, headers, home = _setup_runtime(tmp_path)
+    with TestClient(app) as client:
+        model_pk = _create_provider_and_model(client, headers)
+        agent = client.post(
+            "/api/v1/agents",
+            headers=headers,
+            json={"name": "Coder", "template_id": "code", "model_pk": model_pk},
+        ).json()
+        workspace = home / ".freestudio" / "agents" / agent["id"] / "default_workspace"
+        (workspace / "note.txt").write_text("hello from workspace", encoding="utf-8")
+        (workspace / "AGENTS.md").write_text(
+            "# Rules\n- Always answer concisely.\n", encoding="utf-8"
+        )
+        session = client.post(
+            f"/api/v1/agents/{agent['id']}/sessions",
+            headers=headers,
+            json={"title": "Read note"},
+        ).json()
+
+        fake_model = FakeChatModel(
+            [
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {"id": "call_1", "name": "read_file", "args": {"path": "/note.txt"}}
+                    ],
+                ),
+                AIMessage(content="The file says hello."),
+            ]
+        )
+        app.state.runner.model_factory = lambda _config, _provider, _model: fake_model
+
+        prompt = client.post(
+            f"/api/v1/sessions/{session['id']}/prompt",
+            headers=headers,
+            json={"content": "Read note.txt and summarize"},
+        )
+        assert prompt.status_code == 200, prompt.text
+        result = prompt.json()
+        assert result["content"] == "The file says hello."
+        assert result["status"] == "completed"
+
+        # AGENTS.md is injected into the system prompt sent to the model.
+        first_call_messages = fake_model.calls[0]["messages"]
+        joined = "\n".join(str(getattr(m, "content", "")) for m in first_call_messages)
+        assert "Always answer concisely." in joined
+
+        # Tool result reached the second model call.
+        second_call_messages = fake_model.calls[1]["messages"]
+        joined2 = "\n".join(str(getattr(m, "content", "")) for m in second_call_messages)
+        assert "hello from workspace" in joined2
+
+        messages = client.get(f"/api/v1/sessions/{session['id']}/messages", headers=headers).json()
+        assert [item["role"] for item in messages] == ["user", "assistant"]
+        assert messages[-1]["content"]["text"] == "The file says hello."
