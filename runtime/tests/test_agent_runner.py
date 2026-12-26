@@ -442,10 +442,10 @@ def test_active_run_cancellation_preserves_checkpoint(tmp_path: Path) -> None:
             def __init__(self) -> None:
                 super().__init__([AIMessage(content="slow done")])
 
-            def _generate(self, messages, **kwargs):  # type: ignore[no-untyped-def]
+            def _stream(self, messages, **kwargs):  # type: ignore[no-untyped-def]
                 started.set()
                 release.wait(timeout=10)
-                return super()._generate(messages, **kwargs)
+                yield from super()._stream(messages, **kwargs)
 
         slow_model = SlowFakeChatModel()
         app.state.runner.model_factory = lambda _config, _provider, _model: slow_model
@@ -527,10 +527,10 @@ def test_cancelled_dangling_tool_call_is_repaired_before_next_prompt(
                     ]
                 )
 
-            def _generate(self, messages, **kwargs):  # type: ignore[no-untyped-def]
+            def _stream(self, messages, **kwargs):  # type: ignore[no-untyped-def]
                 started.set()
                 release.wait(timeout=10)
-                return super()._generate(messages, **kwargs)
+                yield from super()._stream(messages, **kwargs)
 
         first_model = SlowToolCallModel()
         app.state.runner.model_factory = lambda _config, _provider, _model: first_model

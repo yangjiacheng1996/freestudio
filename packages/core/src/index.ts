@@ -177,10 +177,52 @@ export interface MessageApiModel {
   session_id: string;
   run_id: string | null;
   role: string;
-  content: { type?: string; text?: string; images?: MessageImageApiModel[] };
+  content: {
+    type?: string;
+    text?: string;
+    images?: MessageImageApiModel[];
+    reasoning?: string;
+    compaction?: Record<string, unknown>;
+  };
   status: string;
   created_at: string;
   seq: number;
+}
+
+export interface ContextUsageApiModel {
+  session_id: string;
+  model_pk: string | null;
+  model_id: string | null;
+  context_length: number;
+  usable_tokens: number;
+  used_tokens: number;
+  remaining_tokens: number;
+  percent: number;
+  estimated: boolean;
+  source: "provider" | "estimate";
+  warning_ratio: number;
+  compact_ratio: number;
+  warning_tokens: number;
+  compact_tokens: number;
+  level: "ok" | "warning" | "critical";
+  compactions: number;
+  updated_at: string | null;
+}
+
+export interface ContextCompactApiModel {
+  compacted: boolean;
+  message: string;
+  context: ContextUsageApiModel;
+}
+
+export interface SessionRevertApiModel {
+  session_id: string;
+  staged: boolean;
+  target_message_id: string | null;
+  target_seq: number | null;
+  target_run_id: string | null;
+  prompt_text: string | null;
+  created_at: string | null;
 }
 
 export interface PromptImageInput {
@@ -572,6 +614,42 @@ export class RuntimeClient {
     return this.request<InteractionApiModel[]>(
       `/sessions/${sessionId}/interactions${query}`,
     );
+  }
+
+  async getSessionContext(sessionId: string): Promise<ContextUsageApiModel> {
+    return this.request<ContextUsageApiModel>(`/sessions/${sessionId}/context`);
+  }
+
+  async compactSession(sessionId: string): Promise<ContextCompactApiModel> {
+    return this.request<ContextCompactApiModel>(`/sessions/${sessionId}/compact`, {
+      method: "POST",
+    });
+  }
+
+  async getSessionRevert(sessionId: string): Promise<SessionRevertApiModel> {
+    return this.request<SessionRevertApiModel>(`/sessions/${sessionId}/revert`);
+  }
+
+  async stageSessionRevert(
+    sessionId: string,
+    messageId: string,
+  ): Promise<SessionRevertApiModel> {
+    return this.request<SessionRevertApiModel>(`/sessions/${sessionId}/revert/stage`, {
+      method: "POST",
+      body: JSON.stringify({ message_id: messageId }),
+    });
+  }
+
+  async clearSessionRevert(sessionId: string): Promise<SessionRevertApiModel> {
+    return this.request<SessionRevertApiModel>(`/sessions/${sessionId}/revert/clear`, {
+      method: "POST",
+    });
+  }
+
+  async commitSessionRevert(sessionId: string): Promise<SessionRevertApiModel> {
+    return this.request<SessionRevertApiModel>(`/sessions/${sessionId}/revert/commit`, {
+      method: "POST",
+    });
   }
 
   async replyInteraction(interactionId: string, reply: InteractionReply): Promise<PromptResult> {
