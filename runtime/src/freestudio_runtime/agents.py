@@ -217,6 +217,18 @@ class AgentService:
     def agent_dir(self, agent_id: str) -> Path:
         return self.paths.root / "agents" / agent_id
 
+    def _enabled_model_ids(self, model_pks: list[str]) -> set[str]:
+        if not model_pks:
+            return set()
+        placeholders = ",".join("?" for _ in model_pks)
+        with self.db.connection() as conn:
+            rows = conn.execute(
+                "SELECT m.id FROM models m JOIN provider_configs p ON p.id=m.provider_id "
+                f"WHERE m.enabled=1 AND p.enabled=1 AND m.id IN ({placeholders})",
+                tuple(model_pks),
+            ).fetchall()
+        return {str(row["id"]) for row in rows}
+
     def read_agent_config(self, agent_id: str) -> dict[str, Any]:
         row = self.get_agent_row(agent_id)
         path = self.paths.root / str(row["config_path"]) / "agent.json"
@@ -228,7 +240,22 @@ class AgentService:
                 message=f"无法读取 Agent 配置: {exc}",
                 status_code=500,
             ) from exc
-        return data if isinstance(data, dict) else {}
+        config = data if isinstance(data, dict) else {}
+        model_pks = config.get("model_pks")
+        default_pk = config.get("default_model_pk")
+        if isinstance(model_pks, list) and model_pks and default_pk:
+            string_pks = [str(pk) for pk in model_pks if isinstance(pk, str)]
+            enabled_ids = self._enabled_model_ids(string_pks)
+            if default_pk not in enabled_ids or default_pk not in string_pks:
+                config["default_model_pk"] = None
+                first_available = next(
+                    (pk for pk in string_pks if pk in enabled_ids),
+                    string_pks[0] if string_pks else None,
+                )
+                if first_available is not None:
+                    config["model_pk"] = first_available
+                path.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
+        return config
 
     @staticmethod
     def _agent_out(row: Any) -> AgentOut:
@@ -254,6 +281,39 @@ class AgentService:
 
     def create_agent(self, payload: AgentCreate) -> AgentOut:
         template = self.get_template_row(payload.template_id)
+        selected_model_pks: list[str] = []
+        for pk in payload.model_pks:
+            if pk and pk not in selected_model_pks:
+                selected_model_pks.append(pk)
+        if not selected_model_pks and payload.model_pk:
+            selected_model_pks.append(payload.model_pk)
+        if selected_model_pks:
+            placeholders = ",".join("?" for _ in selected_model_pks)
+            with self.db.connection() as conn:
+                rows = conn.execute(
+                    "SELECT m.id, m.enabled AS model_enabled, p.enabled AS provider_enabled "
+                    "FROM models m JOIN provider_configs p ON p.id=m.provider_id "
+                    f"WHERE m.id IN ({placeholders})",
+                    tuple(selected_model_pks),
+                ).fetchall()
+            valid_ids = {
+                str(row["id"]) for row in rows if row["model_enabled"] and row["provider_enabled"]
+            }
+            if any(pk not in valid_ids for pk in selected_model_pks):
+                raise ApiError(
+                    code="validation",
+                    message="所选模型不存在或未启用",
+                    status_code=422,
+                )
+        if payload.default_model_pk and payload.default_model_pk not in selected_model_pks:
+            raise ApiError(
+                code="validation",
+                message="默认模型必须在已选模型中",
+                status_code=422,
+            )
+        effective_default = payload.default_model_pk or (
+            selected_model_pks[0] if selected_model_pks else payload.model_pk
+        )
         template_config = json.loads(template["config_json"])
         agent_id = f"agt_{uuid.uuid4().hex[:16]}"
         key = name_key(payload.name)
@@ -280,7 +340,9 @@ class AgentService:
                 "template_id": template["id"],
                 "template_version": template["version"],
                 "system_prompt": payload.system_prompt or template_config.get("system_prompt", ""),
-                "model_pk": payload.model_pk,
+                "model_pk": effective_default,
+                "model_pks": selected_model_pks,
+                "default_model_pk": payload.default_model_pk or None,
             }
         )
         config_path = f"agents/{agent_id}"
@@ -318,6 +380,27 @@ class AgentService:
             shutil.rmtree(agent_dir, ignore_errors=True)
             raise
         return self.get_agent(agent_id)
+
+    def clear_default_model(self, model_pk: str) -> None:
+        """Clear explicit default model when that model is disabled or deleted."""
+        with self.db.connection() as conn:
+            rows = conn.execute("SELECT config_path FROM agents").fetchall()
+        for row in rows:
+            path = self.paths.root / str(row["config_path"]) / "agent.json"
+            try:
+                config = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if not isinstance(config, dict) or config.get("default_model_pk") != model_pk:
+                continue
+            config["default_model_pk"] = None
+            model_pks = config.get("model_pks")
+            if isinstance(model_pks, list) and model_pks:
+                config["model_pk"] = next(
+                    (pk for pk in model_pks if pk != model_pk),
+                    model_pks[0],
+                )
+            path.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
 
     def delete_agent(self, agent_id: str) -> None:
         row = self.get_agent_row(agent_id)
