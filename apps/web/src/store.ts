@@ -469,8 +469,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   async cancelRun() {
-    const { client, activeSessionId, sending } = get();
-    if (!client || !activeSessionId || !sending) {
+    const { client, activeSessionId } = get();
+    if (!client || !activeSessionId) {
       return;
     }
     set({ stopping: true, error: null });
