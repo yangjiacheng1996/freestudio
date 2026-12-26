@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
+import re
 import sqlite3
 import threading
 import uuid
@@ -17,30 +19,43 @@ from freechain.agents.middleware import (
     FilesystemFileSearchMiddleware,
     FilesystemMiddleware,
     InteractionValidationError,
+    SummarizationMiddleware,
     TodoListMiddleware,
     ToolPermissionPolicyMiddleware,
+    count_tokens_approximately,
     resume_with_interaction,
     validate_interaction_response,
 )
 from freechain.chat_models import BaseChatModel, OpenAIChatModel
-from freechain.messages import HumanMessage, ToolMessage
+from freechain.messages import AIMessage, HumanMessage, ToolMessage
 from freechain.persistence import register_message_types
-from freegraph.persistence import SqliteSaver
+from freegraph.contracts import RemoveMessage
+from freegraph.persistence import SqliteSaver, TypeCodec
 
 from .agents import AgentService
 from .browser import make_browser_tools
 from .cancellation import CancellationMiddleware, RunCancelled
 from .config import StoragePaths
+from .context import (
+    ContextPolicy,
+    RunActivityMiddleware,
+    RunTracker,
+    build_context_middlewares,
+    compute_budget,
+)
 from .db import Database
 from .errors import ApiError
 from .providers import ProviderService
 from .questions import FreestudioAskUserQuestionMiddleware, normalize_question_payload
 from .schemas import (
+    ContextCompactOut,
+    ContextUsageOut,
     InteractionOut,
     InteractionReplyIn,
     PromptImage,
     PromptOut,
     SessionInterruptOut,
+    SessionRevertOut,
     ToolCallOut,
 )
 from .shell import WorkspaceShellToolMiddleware
@@ -67,10 +82,21 @@ class AgentRunner:
         self.agents = agents
         self.providers = providers
         self._checkpoint_conn = sqlite3.connect(str(db.path), check_same_thread=False)
-        self.checkpointer = register_message_types(SqliteSaver(self._checkpoint_conn))
+        saver = SqliteSaver(self._checkpoint_conn).with_registered_types(
+            (
+                TypeCodec(
+                    cls=RemoveMessage,
+                    encoder=lambda message: message.id,
+                    decoder=lambda value: RemoveMessage(id=str(value)),
+                    type_id="freegraph.remove_message.v1",
+                ),
+            )
+        )
+        self.checkpointer = register_message_types(saver)
         self.model_factory: ModelFactory = self._default_model_factory
         self._cancel_lock = threading.Lock()
         self._cancel_events: dict[str, threading.Event] = {}
+        self._context_trackers: dict[str, RunTracker] = {}
 
     def close(self) -> None:
         self._checkpoint_conn.close()
@@ -217,6 +243,7 @@ class AgentRunner:
         agent_config: dict[str, Any],
         workspace: Path,
         cancel_event: threading.Event | None = None,
+        tracker: RunTracker | None = None,
     ) -> tuple[Any, Any, Any]:
         provider_row, model_row = self._resolve_model_rows(agent_config)
         model = self.model_factory(agent_config, provider_row, model_row)
@@ -252,7 +279,7 @@ class AgentRunner:
             "wait_background_command",
         ):
             risk_levels.setdefault(tool_name, "high")
-        middleware: list[Any] = [
+        base_middleware: list[Any] = [
             TodoListMiddleware(),
             FilesystemFileSearchMiddleware(root_path=str(workspace)),
             FilesystemMiddleware(str(workspace)),
@@ -266,8 +293,6 @@ class AgentRunner:
             ),
             FreestudioAskUserQuestionMiddleware(),
         ]
-        if cancel_event is not None:
-            middleware.insert(0, CancellationMiddleware(cancel_event))
         system_prompt = str(agent_config.get("system_prompt", ""))
         agents_md = self._load_agents_md(workspace)
         if agents_md:
@@ -277,6 +302,35 @@ class AgentRunner:
                 f"{agents_md}"
             )
         tools = make_browser_tools(workspace)
+        middleware: list[Any] = []
+        if tracker is not None:
+            all_tools = [
+                *tools,
+                *(tool for mw in base_middleware for tool in (getattr(mw, "tools", None) or ())),
+            ]
+            budget = tracker.configure(
+                model_row=model_row,
+                agent_config=agent_config,
+                system_prompt=system_prompt,
+                tools=all_tools,
+            )
+            policy = ContextPolicy.from_agent_config(agent_config)
+            context_middleware = build_context_middlewares(
+                model,
+                tracker=tracker,
+                budget=budget,
+                policy=policy,
+            )
+            middleware.extend(
+                [
+                    RunActivityMiddleware(tracker),
+                    *context_middleware,
+                ]
+            )
+            tracker.record_request_estimate([], include_overhead=True)
+        middleware.extend(base_middleware)
+        if cancel_event is not None:
+            middleware.insert(0, CancellationMiddleware(cancel_event))
         graph = create_agent(
             model,
             tools,
@@ -298,7 +352,12 @@ class AgentRunner:
         return int(row["max_seq"]) + 1
 
     def _append_message(
-        self, session_id: str, role: str, content: dict[str, Any], run_id: str | None
+        self,
+        session_id: str,
+        role: str,
+        content: dict[str, Any],
+        run_id: str | None,
+        usage: dict[str, Any] | None = None,
     ) -> str:
         message_id = f"msg_{uuid.uuid4().hex[:16]}"
         now = _now()
@@ -306,8 +365,8 @@ class AgentRunner:
             seq = self._next_seq(conn, "messages", session_id)
             conn.execute(
                 "INSERT INTO messages("
-                "id, session_id, run_id, role, content_json, status, created_at, seq) "
-                "VALUES(?, ?, ?, ?, ?, 'completed', ?, ?)",
+                "id, session_id, run_id, role, content_json, status, created_at, seq, "
+                "usage_json) VALUES(?, ?, ?, ?, ?, 'completed', ?, ?, ?)",
                 (
                     message_id,
                     session_id,
@@ -316,10 +375,60 @@ class AgentRunner:
                     json.dumps(content, ensure_ascii=False),
                     now,
                     seq,
+                    json.dumps(usage, ensure_ascii=False) if usage is not None else None,
                 ),
             )
             conn.commit()
         return message_id
+
+    def _persist_run_usage(self, run_id: str, snapshot: dict[str, Any]) -> None:
+        with self.db.connection() as conn:
+            conn.execute(
+                "UPDATE runs SET usage_json=? WHERE id=?",
+                (json.dumps(snapshot, ensure_ascii=False), run_id),
+            )
+            conn.commit()
+
+    def _persist_tracker(self, tracker: RunTracker | None) -> None:
+        if tracker is not None:
+            self._persist_run_usage(tracker.run_id, tracker.snapshot())
+
+    def _handle_context_compacted(
+        self,
+        session_id: str,
+        run_id: str,
+        tracker: RunTracker,
+        info: dict[str, Any],
+    ) -> None:
+        before = info.get("before_tokens")
+        after = info.get("after_tokens")
+        note = f"上下文已压缩：已保留关键对话摘要与最近消息，估算 {before} → {after} tokens。"
+        self._append_message(
+            session_id,
+            "notice",
+            {"type": "notice", "text": note, "compaction": info},
+            run_id,
+        )
+
+    def _create_run_tracker(
+        self,
+        session_id: str,
+        run_id: str,
+        cancel_event: threading.Event,
+    ) -> RunTracker:
+        tracker = RunTracker(
+            session_id=session_id,
+            run_id=run_id,
+            emit=lambda event_type, payload: self._append_event(
+                session_id, event_type, payload, run_id
+            ),
+            persist=lambda snapshot: self._persist_run_usage(run_id, snapshot),
+            cancel_event=cancel_event,
+        )
+        tracker.on_compacted = lambda info: self._handle_context_compacted(
+            session_id, run_id, tracker, info
+        )
+        return tracker
 
     def _append_event(
         self, session_id: str, event_type: str, payload: dict[str, Any], run_id: str | None
@@ -377,16 +486,21 @@ class AgentRunner:
 
     def list_interactions(self, session_id: str, status: str | None = None) -> list[InteractionOut]:
         self.agents.get_session_row(session_id)
+        active_filter = (
+            " AND (run_id IS NULL OR run_id NOT IN "
+            "(SELECT id FROM runs WHERE reverted_at IS NOT NULL))"
+        )
         with self.db.connection() as conn:
             if status:
                 rows = conn.execute(
-                    "SELECT * FROM interactions WHERE session_id=? AND status=? "
-                    "ORDER BY created_at, id",
+                    "SELECT * FROM interactions WHERE session_id=? AND status=?"
+                    f"{active_filter} ORDER BY created_at, id",
                     (session_id, status),
                 ).fetchall()
             else:
                 rows = conn.execute(
-                    "SELECT * FROM interactions WHERE session_id=? ORDER BY created_at, id",
+                    "SELECT * FROM interactions WHERE session_id=?"
+                    f"{active_filter} ORDER BY created_at, id",
                     (session_id,),
                 ).fetchall()
         return [self._interaction_out(row) for row in rows]
@@ -465,7 +579,7 @@ class AgentRunner:
         with self.db.connection() as conn:
             rows = conn.execute(
                 "SELECT tc.* FROM tool_calls tc JOIN runs r ON r.id=tc.run_id "
-                "WHERE r.session_id=? ORDER BY tc.rowid",
+                "WHERE r.session_id=? AND r.reverted_at IS NULL ORDER BY tc.rowid",
                 (session_id,),
             ).fetchall()
         return [self._tool_call_out(row) for row in rows]
@@ -730,10 +844,13 @@ class AgentRunner:
         graph: Any,
         result: Any,
         agent_config: dict[str, Any],
+        tracker: RunTracker | None = None,
     ) -> PromptOut:
         payload = self._pending_interrupt_payload(graph, session_id)
         checkpoint_ref = self._latest_checkpoint_id(session_id)
         self._sync_tool_calls(session_id, run_id, graph, agent_config, payload)
+        if tracker is not None:
+            self._persist_run_usage(run_id, tracker.snapshot())
         if payload is not None:
             interaction = self._save_interaction(session_id, run_id, payload)
             now = _now()
@@ -754,6 +871,8 @@ class AgentRunner:
                 interaction.id,
                 checkpoint_ref,
             )
+            if tracker is not None:
+                tracker.notify_activity("waiting_input", "等待输入", interaction_id=interaction.id)
             self._append_event(
                 session_id,
                 "interaction.requested",
@@ -767,8 +886,16 @@ class AgentRunner:
             return PromptOut(run_id=run_id, status="interrupted", interaction=interaction)
 
         reply_text = self._reply_text(result)
+        reasoning = tracker.reasoning.strip() if tracker is not None else ""
+        message_content: dict[str, Any] = {"type": "text", "text": reply_text}
+        if reasoning:
+            message_content["reasoning"] = reasoning
         assistant_message_id = self._append_message(
-            session_id, "assistant", {"type": "text", "text": reply_text}, run_id
+            session_id,
+            "assistant",
+            message_content,
+            run_id,
+            usage=tracker.snapshot() if tracker is not None else None,
         )
         finished = _now()
         with self.db.connection() as conn:
@@ -802,6 +929,580 @@ class AgentRunner:
             content=reply_text,
             status="completed",
         )
+
+    # -- context usage / compaction ----------------------------------------
+
+    @staticmethod
+    def _build_context_usage(
+        *,
+        session_id: str,
+        model_row: Any,
+        budget: Any,
+        policy: ContextPolicy,
+        used_tokens: int,
+        estimated: bool,
+        source: str,
+        compactions: int,
+        updated_at: str | None,
+    ) -> ContextUsageOut:
+        context_length = max(1, int(budget.context_length))
+        used = max(0, int(used_tokens))
+        percent = round(min(100.0, used / context_length * 100.0), 1)
+        remaining = max(0, context_length - used)
+        if used >= budget.compact_tokens:
+            level = "critical"
+        elif used >= budget.warning_tokens:
+            level = "warning"
+        else:
+            level = "ok"
+        return ContextUsageOut(
+            session_id=session_id,
+            model_pk=str(model_row["id"]) if model_row["id"] is not None else None,
+            model_id=str(model_row["model_id"]) if model_row["model_id"] is not None else None,
+            context_length=context_length,
+            usable_tokens=budget.usable_tokens,
+            used_tokens=used,
+            remaining_tokens=remaining,
+            percent=percent,
+            estimated=estimated,
+            source="provider" if source == "provider" else "estimate",
+            warning_ratio=policy.warning_ratio,
+            compact_ratio=policy.compact_ratio,
+            warning_tokens=budget.warning_tokens,
+            compact_tokens=budget.compact_tokens,
+            level=level,  # type: ignore[arg-type]
+            compactions=compactions,
+            updated_at=updated_at,
+        )
+
+    def _context_compaction_count(self, session_id: str) -> int:
+        with self.db.connection() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS count FROM events "
+                "WHERE session_id=? AND type='context.compacted'",
+                (session_id,),
+            ).fetchone()
+        return int(row["count"]) if row is not None else 0
+
+    @staticmethod
+    def _estimate_db_rows_tokens(rows: list[Any]) -> int:
+        total = 0
+        for row in rows:
+            if row["role"] == "notice":
+                continue
+            try:
+                content = json.loads(row["content_json"])
+            except (TypeError, json.JSONDecodeError):
+                content = {}
+            text = content.get("text") if isinstance(content, dict) else ""
+            if not isinstance(text, str):
+                text = ""
+            images = content.get("images") if isinstance(content, dict) else None
+            image_count = len(images) if isinstance(images, list) else 0
+            total += 4 + max(1, len(text) // 4) + image_count * 64
+        return total
+
+    @staticmethod
+    def _system_overhead_estimate(agent_config: dict[str, Any]) -> int:
+        prompt = str(agent_config.get("system_prompt", ""))
+        return (max(1, len(prompt) // 4) if prompt else 0) + 256
+
+    def get_context_usage(self, session_id: str) -> ContextUsageOut:
+        session = self.agents.get_session_row(session_id)
+        agent_id = str(session["agent_id"])
+        agent_config = self.agents.read_agent_config(agent_id)
+        _provider_row, model_row = self._resolve_model_rows(agent_config)
+        policy = ContextPolicy.from_agent_config(agent_config)
+        budget = compute_budget(model_row, policy)
+        compactions = self._context_compaction_count(session_id)
+        with self._cancel_lock:
+            tracker = self._context_trackers.get(session_id)
+        if tracker is not None and tracker.context_length > 0:
+            snapshot = tracker.snapshot()
+            return self._build_context_usage(
+                session_id=session_id,
+                model_row=model_row,
+                budget=budget,
+                policy=policy,
+                used_tokens=int(snapshot["used_tokens"]),
+                estimated=bool(snapshot["estimated"]),
+                source=str(snapshot["source"]),
+                compactions=max(compactions, int(snapshot.get("compactions", 0))),
+                updated_at=snapshot.get("updated_at"),
+            )
+        with self.db.connection() as conn:
+            run_row = conn.execute(
+                "SELECT usage_json FROM runs WHERE session_id=? AND usage_json IS NOT NULL "
+                "AND reverted_at IS NULL ORDER BY rowid DESC LIMIT 1",
+                (session_id,),
+            ).fetchone()
+        if run_row is not None and run_row["usage_json"]:
+            try:
+                snapshot = json.loads(run_row["usage_json"])
+            except json.JSONDecodeError:
+                snapshot = {}
+            if isinstance(snapshot, dict) and "used_tokens" in snapshot:
+                return self._build_context_usage(
+                    session_id=session_id,
+                    model_row=model_row,
+                    budget=budget,
+                    policy=policy,
+                    used_tokens=int(snapshot.get("used_tokens", 0)),
+                    estimated=bool(snapshot.get("estimated", True)),
+                    source=str(snapshot.get("source", "estimate")),
+                    compactions=max(compactions, int(snapshot.get("compactions", 0))),
+                    updated_at=snapshot.get("updated_at"),
+                )
+        with self.db.connection() as conn:
+            rows = conn.execute(
+                "SELECT * FROM messages WHERE session_id=? AND reverted_at IS NULL ORDER BY seq",
+                (session_id,),
+            ).fetchall()
+        used = self._estimate_db_rows_tokens(rows) + self._system_overhead_estimate(agent_config)
+        return self._build_context_usage(
+            session_id=session_id,
+            model_row=model_row,
+            budget=budget,
+            policy=policy,
+            used_tokens=used,
+            estimated=True,
+            source="estimate",
+            compactions=compactions,
+            updated_at=None,
+        )
+
+    def _apply_checkpoint_replacement(
+        self,
+        session_id: str,
+        graph: Any,
+        messages: list[Any],
+    ) -> None:
+        config = {"configurable": {"thread_id": session_id}}
+        with self.db.connection() as conn:
+            conn.execute("DELETE FROM writes WHERE thread_id=?", (session_id,))
+            conn.execute("DELETE FROM checkpoints WHERE thread_id=?", (session_id,))
+            conn.commit()
+        if messages:
+            graph.update_state(config, {"messages": messages})
+
+    def compact_session(self, session_id: str) -> ContextCompactOut:
+        session = self.agents.get_session_row(session_id)
+        if str(session["status"]) in ("running", "waiting_input"):
+            raise ApiError(
+                code="conflict.agent_running",
+                message="当前会话正在运行或等待输入，暂时无法压缩上下文",
+                status_code=409,
+            )
+        agent_id = str(session["agent_id"])
+        agent_config = self.agents.read_agent_config(agent_id)
+        _workspace_id, workspace = self.agents.active_workspace(agent_id)
+        workspace.mkdir(parents=True, exist_ok=True)
+        provider_row, model_row = self._resolve_model_rows(agent_config)
+        model = self.model_factory(agent_config, provider_row, model_row)
+        policy = ContextPolicy.from_agent_config(agent_config)
+        budget = compute_budget(model_row, policy)
+        overhead = self._system_overhead_estimate(agent_config)
+        graph, _provider, _model = self.build_agent(agent_config, workspace)
+        state = graph.get_state({"configurable": {"thread_id": session_id}})
+        values = getattr(state, "values", {}) or {}
+        messages = list(values.get("messages", [])) if isinstance(values, dict) else []
+        if not messages:
+            return ContextCompactOut(
+                compacted=False,
+                message="当前会话还没有可压缩的上下文",
+                context=self.get_context_usage(session_id),
+            )
+        summarizer = SummarizationMiddleware(
+            model,
+            trigger=("tokens", 1),
+            keep=("messages", policy.keep_recent_messages),
+            token_counter=count_tokens_approximately,
+        )
+        cutoff = summarizer._determine_cutoff_index(messages)
+        if cutoff <= 0:
+            return ContextCompactOut(
+                compacted=False,
+                message="当前历史较短，无需压缩上下文",
+                context=self.get_context_usage(session_id),
+            )
+        before_tokens = count_tokens_approximately(messages) + overhead
+        summary = summarizer._create_summary(messages[:cutoff])
+        preserved = messages[cutoff:]
+        new_messages = [*summarizer._build_new_messages(summary), *preserved]
+        after_tokens = count_tokens_approximately(new_messages) + overhead
+        self._apply_checkpoint_replacement(session_id, graph, new_messages)
+        now = _now()
+        info = {
+            "manual": True,
+            "summary": summary,
+            "before_tokens": before_tokens,
+            "after_tokens": after_tokens,
+            "compactions": self._context_compaction_count(session_id) + 1,
+            "timestamp": now,
+        }
+        self._append_message(
+            session_id,
+            "notice",
+            {
+                "type": "notice",
+                "text": f"上下文已手动压缩：估算 {before_tokens} → {after_tokens} tokens。",
+                "compaction": info,
+            },
+            None,
+        )
+        with self.db.connection() as conn:
+            run_row = conn.execute(
+                "SELECT id FROM runs WHERE session_id=? AND reverted_at IS NULL "
+                "ORDER BY rowid DESC LIMIT 1",
+                (session_id,),
+            ).fetchone()
+        if run_row is not None:
+            snapshot = self._build_context_usage(
+                session_id=session_id,
+                model_row=model_row,
+                budget=budget,
+                policy=policy,
+                used_tokens=after_tokens,
+                estimated=True,
+                source="estimate",
+                compactions=int(info["compactions"]),
+                updated_at=now,
+            ).model_dump()
+            self._persist_run_usage(str(run_row["id"]), snapshot)
+            self._append_event(session_id, "context.usage", snapshot, None)
+        self._append_event(session_id, "context.compacted", info, None)
+        return ContextCompactOut(
+            compacted=True,
+            message=f"上下文已压缩：估算 {before_tokens} → {after_tokens} tokens",
+            context=self.get_context_usage(session_id),
+        )
+
+    # -- revert / edit-resend ----------------------------------------------
+
+    @staticmethod
+    def _revert_out(row: Any | None, session_id: str) -> SessionRevertOut:
+        if row is None:
+            return SessionRevertOut(session_id=session_id, staged=False)
+        return SessionRevertOut(
+            session_id=session_id,
+            staged=True,
+            target_message_id=str(row["target_message_id"]),
+            target_seq=int(row["target_seq"]),
+            target_run_id=str(row["target_run_id"]) if row["target_run_id"] else None,
+            prompt_text=str(row["prompt_text"]),
+            created_at=str(row["created_at"]),
+        )
+
+    @staticmethod
+    def _staged_revert_row(conn: Any, session_id: str) -> Any | None:
+        return conn.execute(
+            "SELECT * FROM session_reverts WHERE session_id=? AND status='staged' "
+            "ORDER BY rowid DESC LIMIT 1",
+            (session_id,),
+        ).fetchone()
+
+    def get_session_revert(self, session_id: str) -> SessionRevertOut:
+        self.agents.get_session_row(session_id)
+        with self.db.connection() as conn:
+            row = self._staged_revert_row(conn, session_id)
+        return self._revert_out(row, session_id)
+
+    def stage_revert(self, session_id: str, message_id: str) -> SessionRevertOut:
+        session = self.agents.get_session_row(session_id)
+        if str(session["status"]) == "running":
+            raise ApiError(
+                code="conflict.agent_running",
+                message="Agent 正在运行中，请先停止运行后再撤销",
+                status_code=409,
+            )
+        with self.db.connection() as conn:
+            pending = conn.execute(
+                "SELECT id FROM interactions WHERE session_id=? AND status='pending' LIMIT 1",
+                (session_id,),
+            ).fetchone()
+            if pending is not None:
+                raise ApiError(
+                    code="conflict.pending_interaction",
+                    message="当前会话有待处理的交互，请先完成或取消后再撤销",
+                    status_code=409,
+                )
+            message_row = conn.execute(
+                "SELECT * FROM messages WHERE id=? AND session_id=?",
+                (message_id, session_id),
+            ).fetchone()
+            if message_row is None:
+                raise ApiError(code="not_found", message="消息不存在", status_code=404)
+            if str(message_row["role"]) != "user":
+                raise ApiError(
+                    code="validation",
+                    message="只能撤销用户提示词",
+                    status_code=422,
+                )
+            if message_row["reverted_at"] is not None:
+                raise ApiError(
+                    code="conflict",
+                    message="该提示词已被撤销",
+                    status_code=409,
+                )
+            now = _now()
+            previous = self._staged_revert_row(conn, session_id)
+            if previous is not None:
+                conn.execute(
+                    "UPDATE messages SET reverted_at=NULL, revert_id=NULL WHERE revert_id=?",
+                    (previous["id"],),
+                )
+                conn.execute(
+                    "UPDATE runs SET reverted_at=NULL, revert_id=NULL WHERE revert_id=?",
+                    (previous["id"],),
+                )
+                conn.execute(
+                    "UPDATE session_reverts SET status='cleared', updated_at=? WHERE id=?",
+                    (now, previous["id"]),
+                )
+            revert_id = f"rev_{uuid.uuid4().hex[:16]}"
+            try:
+                content = json.loads(message_row["content_json"])
+            except (TypeError, json.JSONDecodeError):
+                content = {}
+            prompt_text = str(content.get("text") or "") if isinstance(content, dict) else ""
+            target_seq = int(message_row["seq"])
+            target_run_id = (
+                str(message_row["run_id"]) if message_row["run_id"] is not None else None
+            )
+            conn.execute(
+                "UPDATE messages SET reverted_at=?, revert_id=? "
+                "WHERE session_id=? AND seq>=? AND reverted_at IS NULL",
+                (now, revert_id, session_id, target_seq),
+            )
+            if target_run_id:
+                run_row = conn.execute(
+                    "SELECT rowid FROM runs WHERE id=? AND session_id=?",
+                    (target_run_id, session_id),
+                ).fetchone()
+                if run_row is not None:
+                    conn.execute(
+                        "UPDATE runs SET reverted_at=?, revert_id=? "
+                        "WHERE session_id=? AND rowid>=? AND reverted_at IS NULL",
+                        (now, revert_id, session_id, int(run_row["rowid"])),
+                    )
+            conn.execute(
+                "INSERT INTO session_reverts("
+                "id, session_id, target_message_id, target_seq, target_run_id, prompt_text, "
+                "status, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, 'staged', ?, ?)",
+                (
+                    revert_id,
+                    session_id,
+                    message_id,
+                    target_seq,
+                    target_run_id,
+                    prompt_text,
+                    now,
+                    now,
+                ),
+            )
+            conn.commit()
+            row = conn.execute("SELECT * FROM session_reverts WHERE id=?", (revert_id,)).fetchone()
+        revert_out = self._revert_out(row, session_id)
+        self._append_event(
+            session_id,
+            "revert.staged",
+            revert_out.model_dump(),
+            target_run_id,
+        )
+        return revert_out
+
+    def clear_staged_revert(self, session_id: str) -> SessionRevertOut:
+        self.agents.get_session_row(session_id)
+        with self.db.connection() as conn:
+            row = self._staged_revert_row(conn, session_id)
+            if row is None:
+                return SessionRevertOut(session_id=session_id, staged=False)
+            now = _now()
+            conn.execute(
+                "UPDATE messages SET reverted_at=NULL, revert_id=NULL WHERE revert_id=?",
+                (row["id"],),
+            )
+            conn.execute(
+                "UPDATE runs SET reverted_at=NULL, revert_id=NULL WHERE revert_id=?",
+                (row["id"],),
+            )
+            conn.execute(
+                "UPDATE session_reverts SET status='cleared', updated_at=? WHERE id=?",
+                (now, row["id"]),
+            )
+            conn.commit()
+        self._append_event(
+            session_id,
+            "revert.cleared",
+            {"revert_id": row["id"], "target_message_id": row["target_message_id"]},
+            row["target_run_id"],
+        )
+        return SessionRevertOut(session_id=session_id, staged=False)
+
+    @staticmethod
+    def _find_revert_message_index(
+        messages: list[Any],
+        *,
+        target_message_id: str,
+        prompt_text: str,
+    ) -> int | None:
+        for index, message in enumerate(messages):
+            if getattr(message, "id", None) == target_message_id:
+                return index
+        candidates: list[int] = []
+        for index, message in enumerate(messages):
+            if getattr(message, "type", None) != "human":
+                continue
+            kwargs = getattr(message, "additional_kwargs", {}) or {}
+            if kwargs.get("freechain_source") == "summarization":
+                continue
+            text = str(getattr(message, "content", ""))
+            if text == prompt_text or (prompt_text and prompt_text in text):
+                candidates.append(index)
+        if candidates:
+            return candidates[-1]
+        return None
+
+    @staticmethod
+    def _db_rows_to_graph_messages(rows: list[Any]) -> list[Any]:
+        result: list[Any] = []
+        image_pattern = re.compile(r"^data:(image/[A-Za-z0-9.+-]+);base64,(.+)$", re.IGNORECASE)
+        for row in rows:
+            role = str(row["role"])
+            if role == "notice":
+                continue
+            try:
+                content = json.loads(row["content_json"])
+            except (TypeError, json.JSONDecodeError):
+                content = {}
+            text = str(content.get("text") or "") if isinstance(content, dict) else ""
+            if role == "assistant":
+                result.append(AIMessage(content=text))
+                continue
+            if role != "user":
+                continue
+            images = content.get("images") if isinstance(content, dict) else None
+            if isinstance(images, list) and images:
+                blocks: list[dict[str, Any]] = []
+                if text:
+                    blocks.append({"type": "text", "text": text})
+                for image in images:
+                    if not isinstance(image, dict):
+                        continue
+                    data_url = image.get("data_url")
+                    if not isinstance(data_url, str):
+                        continue
+                    match = image_pattern.match(data_url)
+                    if match is None:
+                        continue
+                    try:
+                        base64.b64decode(match.group(2), validate=True)
+                    except Exception:
+                        continue
+                    blocks.append(
+                        {
+                            "type": "image",
+                            "base64": match.group(2),
+                            "mime_type": match.group(1).lower(),
+                        }
+                    )
+                result.append(HumanMessage(content=blocks))
+            else:
+                result.append(HumanMessage(content=text))
+        return result
+
+    def _prune_checkpoint_for_revert(
+        self,
+        session_id: str,
+        revert_row: Any,
+        agent_config: dict[str, Any],
+        workspace: Path,
+    ) -> None:
+        graph, _provider, _model = self.build_agent(agent_config, workspace)
+        config = {"configurable": {"thread_id": session_id}}
+        state = graph.get_state(config)
+        values = getattr(state, "values", {}) or {}
+        messages = list(values.get("messages", [])) if isinstance(values, dict) else []
+        target_message_id = str(revert_row["target_message_id"])
+        prompt_text = str(revert_row["prompt_text"])
+        target_seq = int(revert_row["target_seq"])
+        index = self._find_revert_message_index(
+            messages,
+            target_message_id=target_message_id,
+            prompt_text=prompt_text,
+        )
+        preserved: list[Any]
+        if index is not None:
+            preserved = messages[:index]
+        else:
+            with self.db.connection() as conn:
+                rows = conn.execute(
+                    "SELECT * FROM messages WHERE session_id=? AND reverted_at IS NULL "
+                    "AND seq<? AND role IN ('user', 'assistant') ORDER BY seq",
+                    (session_id, target_seq),
+                ).fetchall()
+            preserved = self._db_rows_to_graph_messages(list(rows))
+        self._apply_checkpoint_replacement(session_id, graph, preserved)
+
+    def _commit_staged_revert(
+        self,
+        session_id: str,
+        revert_row: Any,
+        agent_config: dict[str, Any],
+        workspace: Path,
+    ) -> None:
+        self._prune_checkpoint_for_revert(session_id, revert_row, agent_config, workspace)
+        now = _now()
+        with self.db.connection() as conn:
+            conn.execute(
+                "UPDATE session_reverts SET status='committed', updated_at=? WHERE id=?",
+                (now, revert_row["id"]),
+            )
+            conn.execute(
+                "UPDATE sessions SET updated_at=? WHERE id=?",
+                (now, session_id),
+            )
+            conn.commit()
+        self._append_event(
+            session_id,
+            "revert.committed",
+            {
+                "revert_id": revert_row["id"],
+                "target_message_id": revert_row["target_message_id"],
+                "target_seq": int(revert_row["target_seq"]),
+            },
+            revert_row["target_run_id"],
+        )
+
+    def commit_staged_revert(self, session_id: str) -> SessionRevertOut:
+        session = self.agents.get_session_row(session_id)
+        if str(session["status"]) == "running":
+            raise ApiError(
+                code="conflict.agent_running",
+                message="Agent 正在运行中，请先停止运行后再确认撤销",
+                status_code=409,
+            )
+        with self.db.connection() as conn:
+            row = self._staged_revert_row(conn, session_id)
+        if row is None:
+            return SessionRevertOut(session_id=session_id, staged=False)
+        agent_id = str(session["agent_id"])
+        agent_config = self.agents.read_agent_config(agent_id)
+        _workspace_id, workspace = self.agents.active_workspace(agent_id)
+        workspace.mkdir(parents=True, exist_ok=True)
+        self._commit_staged_revert(session_id, row, agent_config, workspace)
+        return SessionRevertOut(session_id=session_id, staged=False)
+
+    def _commit_staged_revert_if_any(
+        self,
+        session_id: str,
+        agent_config: dict[str, Any],
+        workspace: Path,
+    ) -> None:
+        with self.db.connection() as conn:
+            row = self._staged_revert_row(conn, session_id)
+        if row is not None:
+            self._commit_staged_revert(session_id, row, agent_config, workspace)
 
     @staticmethod
     def _clip_title(raw: str) -> str:
@@ -934,6 +1635,7 @@ class AgentRunner:
                 )
         _workspace_id, workspace = self.agents.active_workspace(agent_id)
         workspace.mkdir(parents=True, exist_ok=True)
+        self._commit_staged_revert_if_any(session_id, agent_config, workspace)
 
         run_id = f"run_{uuid.uuid4().hex[:16]}"
         now = _now()
@@ -981,26 +1683,41 @@ class AgentRunner:
         with self._cancel_lock:
             self._cancel_events[session_id] = cancel_event
         graph: Any = None
+        tracker: RunTracker | None = None
         try:
             if cancel_event.is_set():
                 raise RunCancelled("Run cancelled by user")
+            tracker = self._create_run_tracker(session_id, run_id, cancel_event)
+            with self._cancel_lock:
+                self._context_trackers[session_id] = tracker
+            tracker.notify_activity("preparing", "准备中")
             graph, _provider_row, _model_row = self.build_agent(
-                agent_config, workspace, cancel_event
+                agent_config, workspace, cancel_event, tracker=tracker
             )
             self._repair_dangling_tool_calls(session_id, graph)
             result = graph.invoke(
-                {"messages": [HumanMessage(content=self._human_content(content, images))]},
+                {
+                    "messages": [
+                        HumanMessage(
+                            content=self._human_content(content, images),
+                            id=user_message_id,
+                        )
+                    ]
+                },
                 config={"configurable": {"thread_id": session_id}},
             )
             if cancel_event.is_set():
                 raise RunCancelled("Run cancelled by user")
         except RunCancelled:
+            self._persist_tracker(tracker)
             self._cancel_run(session_id, run_id, graph, agent_config)
             return PromptOut(run_id=run_id, status="cancelled")
         except ApiError as exc:
+            self._persist_tracker(tracker)
             self._fail_run(session_id, run_id, exc=exc, code=exc.code)
             raise
         except Exception as exc:
+            self._persist_tracker(tracker)
             self._fail_run(session_id, run_id, exc=exc)
             if isinstance(exc, ValueError) and "checkpointer" in str(exc):
                 raise ApiError(
@@ -1017,8 +1734,12 @@ class AgentRunner:
             with self._cancel_lock:
                 if self._cancel_events.get(session_id) is cancel_event:
                     del self._cancel_events[session_id]
+                if tracker is not None and self._context_trackers.get(session_id) is tracker:
+                    del self._context_trackers[session_id]
 
-        return self._handle_graph_outcome(session_id, run_id, graph, result, agent_config)
+        return self._handle_graph_outcome(
+            session_id, run_id, graph, result, agent_config, tracker=tracker
+        )
 
     def resume_interaction(self, interaction_id: str, reply: InteractionReplyIn) -> PromptOut:
         with self.db.connection() as conn:
@@ -1072,11 +1793,16 @@ class AgentRunner:
         with self._cancel_lock:
             self._cancel_events[session_id] = cancel_event
         graph: Any = None
+        tracker: RunTracker | None = None
         try:
             if cancel_event.is_set():
                 raise RunCancelled("Run cancelled by user")
+            tracker = self._create_run_tracker(session_id, run_id, cancel_event)
+            with self._cancel_lock:
+                self._context_trackers[session_id] = tracker
+            tracker.notify_activity("recovering", "恢复执行中")
             graph, _provider_row, _model_row = self.build_agent(
-                agent_config, workspace, cancel_event
+                agent_config, workspace, cancel_event, tracker=tracker
             )
             result = graph.invoke(
                 resume_with_interaction(response),
@@ -1085,12 +1811,15 @@ class AgentRunner:
             if cancel_event.is_set():
                 raise RunCancelled("Run cancelled by user")
         except RunCancelled:
+            self._persist_tracker(tracker)
             self._cancel_run(session_id, run_id, graph, agent_config)
             return PromptOut(run_id=run_id, status="cancelled")
         except ApiError as exc:
+            self._persist_tracker(tracker)
             self._fail_run(session_id, run_id, exc=exc, code=exc.code)
             raise
         except Exception as exc:
+            self._persist_tracker(tracker)
             self._fail_run(session_id, run_id, exc=exc)
             raise ApiError(
                 code="agent.run_failed",
@@ -1101,8 +1830,12 @@ class AgentRunner:
             with self._cancel_lock:
                 if self._cancel_events.get(session_id) is cancel_event:
                     del self._cancel_events[session_id]
+                if tracker is not None and self._context_trackers.get(session_id) is tracker:
+                    del self._context_trackers[session_id]
 
-        return self._handle_graph_outcome(session_id, run_id, graph, result, agent_config)
+        return self._handle_graph_outcome(
+            session_id, run_id, graph, result, agent_config, tracker=tracker
+        )
 
     def request_cancel(self, session_id: str) -> SessionInterruptOut:
         self.agents.get_session_row(session_id)
