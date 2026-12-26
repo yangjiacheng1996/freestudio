@@ -93,6 +93,7 @@
 | POST | `/agents/{id}/workspace/external` | 选择外部工作区，body `{ "path": "/abs/path" }`；校验目录存在/可读写/不在存储目录内部，运行中返回 409 |
 | POST | `/agents/{id}/workspace/reset` | 切回默认工作区（Agent 运行中返回 409） |
 | GET | `/fs/directories?path=/abs/path` | 浏览本机目录（返回当前路径、父目录、用户主目录与子目录列表），用于浏览器端目录选择器 |
+| POST | `/clipboard` | 本机回环连接专用的系统剪贴板写入桥接（body `{ "text": "..." }`），用于浏览器拒绝网页剪贴板权限时的回退；非回环来源返回 403 |
 | POST | `/workspaces/open` | 请求桌面端打开工作区目录（仅 Electron） |
 
 ### 2.5 会话、消息与运行
