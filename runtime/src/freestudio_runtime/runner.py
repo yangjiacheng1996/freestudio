@@ -14,7 +14,6 @@ from typing import Any
 
 from freechain.agents import create_agent
 from freechain.agents.middleware import (
-    AskUserQuestionMiddleware,
     FilesystemFileSearchMiddleware,
     FilesystemMiddleware,
     InteractionValidationError,
@@ -35,6 +34,7 @@ from .config import StoragePaths
 from .db import Database
 from .errors import ApiError
 from .providers import ProviderService
+from .questions import FreestudioAskUserQuestionMiddleware, normalize_question_payload
 from .schemas import (
     InteractionOut,
     InteractionReplyIn,
@@ -263,7 +263,7 @@ class AgentRunner:
                 remember_choices=bool(permission.get("remember_choices", True)),
                 decision_model=model if mode == "smart" else None,
             ),
-            AskUserQuestionMiddleware(),
+            FreestudioAskUserQuestionMiddleware(),
         ]
         if cancel_event is not None:
             middleware.insert(0, CancellationMiddleware(cancel_event))
@@ -347,7 +347,19 @@ class AgentRunner:
             conn.commit()
 
     @staticmethod
-    def _interaction_out(row: Any) -> InteractionOut:
+    def _normalize_interaction_request(request: dict[str, Any]) -> dict[str, Any]:
+        normalized = dict(request)
+        if normalized.get("kind") == "question":
+            questions = normalized.get("questions")
+            if isinstance(questions, list):
+                normalized["questions"] = [
+                    normalize_question_payload(question) if isinstance(question, dict) else question
+                    for question in questions
+                ]
+        return normalized
+
+    @classmethod
+    def _interaction_out(cls, row: Any) -> InteractionOut:
         response_raw = row["response_json"]
         return InteractionOut(
             id=row["id"],
@@ -356,7 +368,7 @@ class AgentRunner:
             tool_call_id=row["tool_call_id"],
             kind=row["kind"],
             status=row["status"],
-            request=json.loads(row["request_json"]),
+            request=cls._normalize_interaction_request(json.loads(row["request_json"])),
             response=json.loads(response_raw) if response_raw else None,
             created_at=row["created_at"],
             resolved_at=row["resolved_at"],
@@ -384,6 +396,7 @@ class AgentRunner:
         interaction_id = str(payload.get("id") or f"int_{uuid.uuid4().hex[:16]}")
         kind = str(payload.get("kind") or "tool_approval")
         metadata = payload.get("metadata") if isinstance(payload.get("metadata"), dict) else {}
+        payload = self._normalize_interaction_request(payload)
         tool_call_id = metadata.get("tool_call_id")
         tool_call_id = str(tool_call_id) if isinstance(tool_call_id, str) else None
         now = _now()
@@ -962,7 +975,7 @@ class AgentRunner:
             raise ApiError(code="not_found", message="交互不存在", status_code=404)
         if row["status"] != "pending":
             raise ApiError(code="conflict", message="该交互已处理", status_code=409)
-        request = json.loads(row["request_json"])
+        request = self._normalize_interaction_request(json.loads(row["request_json"]))
         response = reply.model_dump()
         try:
             validate_interaction_response(request, response)
