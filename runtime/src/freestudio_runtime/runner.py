@@ -38,6 +38,7 @@ from .questions import FreestudioAskUserQuestionMiddleware, normalize_question_p
 from .schemas import (
     InteractionOut,
     InteractionReplyIn,
+    PromptImage,
     PromptOut,
     SessionInterruptOut,
     ToolCallOut,
@@ -878,7 +879,30 @@ class AgentRunner:
 
     # -- execution ----------------------------------------------------------
 
-    def run_prompt(self, session_id: str, content: str) -> PromptOut:
+    @staticmethod
+    def _human_content(content: str, images: list[PromptImage]) -> str | list[dict[str, Any]]:
+        if not images:
+            return content
+        blocks: list[dict[str, Any]] = []
+        if content.strip():
+            blocks.append({"type": "text", "text": content})
+        for image in images:
+            blocks.append(
+                {
+                    "type": "image",
+                    "base64": image.base64_data,
+                    "mime_type": image.mime_type,
+                }
+            )
+        return blocks
+
+    def run_prompt(
+        self,
+        session_id: str,
+        content: str,
+        images: list[PromptImage] | None = None,
+    ) -> PromptOut:
+        images = images or []
         session = self.agents.get_session_row(session_id)
         with self.db.connection() as conn:
             pending_interaction = conn.execute(
@@ -893,6 +917,21 @@ class AgentRunner:
             )
         agent_id = str(session["agent_id"])
         agent_config = self.agents.read_agent_config(agent_id)
+        if images:
+            _provider_row, model_row = self._resolve_model_rows(agent_config)
+            try:
+                capabilities = json.loads(model_row["capabilities_json"] or "{}")
+            except (TypeError, json.JSONDecodeError):
+                capabilities = {}
+            if not isinstance(capabilities, dict) or not capabilities.get("vision"):
+                raise ApiError(
+                    code="config.vision_unsupported",
+                    message=(
+                        "当前模型未启用视觉能力，无法识别图片。请在模型管理中开启该模型的"
+                        "“视觉”能力，或切换支持视觉的模型。"
+                    ),
+                    status_code=400,
+                )
         _workspace_id, workspace = self.agents.active_workspace(agent_id)
         workspace.mkdir(parents=True, exist_ok=True)
 
@@ -911,17 +950,32 @@ class AgentRunner:
             conn.commit()
         logger.info("run.started session=%s run=%s agent=%s", session_id, run_id, agent_id)
 
-        user_message_id = self._append_message(
-            session_id, "user", {"type": "text", "text": content}, run_id
-        )
+        message_content: dict[str, Any] = {"type": "text", "text": content}
+        if images:
+            message_content["images"] = [
+                {
+                    "data_url": image.data_url,
+                    "filename": image.filename,
+                    "mime_type": image.mime_type,
+                }
+                for image in images
+            ]
+        user_message_id = self._append_message(session_id, "user", message_content, run_id)
         self._append_event(
             session_id,
             "message.user",
-            {"message_id": user_message_id, "content": content},
+            {
+                "message_id": user_message_id,
+                "content": content,
+                "image_count": len(images),
+                "images": [
+                    {"filename": image.filename, "mime_type": image.mime_type} for image in images
+                ],
+            },
             run_id,
         )
         self._append_event(session_id, "run.started", {"run_id": run_id}, run_id)
-        self._ensure_auto_title(session_id, agent_config, content)
+        self._ensure_auto_title(session_id, agent_config, content or "图片消息")
 
         cancel_event = threading.Event()
         with self._cancel_lock:
@@ -935,7 +989,7 @@ class AgentRunner:
             )
             self._repair_dangling_tool_calls(session_id, graph)
             result = graph.invoke(
-                {"messages": [HumanMessage(content=content)]},
+                {"messages": [HumanMessage(content=self._human_content(content, images))]},
                 config={"configurable": {"thread_id": session_id}},
             )
             if cancel_event.is_set():

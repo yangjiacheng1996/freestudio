@@ -75,7 +75,7 @@
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/templates` | 内置模板（code/general/office/research）及版本 |
-| POST | `/agents` | 基于模板创建 Agent，或使用自定义配置 |
+| POST | `/agents` | 基于模板创建 Agent，或使用自定义配置；可选 `workspace_path` 指定外部工作区 |
 | GET | `/agents` | Agent 列表（含类型 main/sub、模板来源/版本） |
 | GET/PATCH/DELETE | `/agents/{id}` | Agent 详情/修改/删除；PATCH 支持 `name`、`model_pks`、`default_model_pk`、`system_prompt` |
 | GET | `/agents/{id}/config` | Agent 可编辑配置：已选模型、默认模型、系统提示词、模板默认提示词、模板来源/版本 |
@@ -89,9 +89,10 @@
 ### 2.4 工作区
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/agents/{id}/workspace` | 默认工作区/关联外部工作区 |
-| POST | `/agents/{id}/workspace/external` | 选择外部工作区（显式授权、提示并发风险） |
-| POST | `/agents/{id}/workspace/reset` | 重置/切回默认工作区规则（需确认） |
+| GET | `/agents/{id}/workspace` | 返回当前工作区（`kind: default \| external`、绝对 `path`、`default_path`、共用同一路径的其他 Agent `shared_with`） |
+| POST | `/agents/{id}/workspace/external` | 选择外部工作区，body `{ "path": "/abs/path" }`；校验目录存在/可读写/不在存储目录内部，运行中返回 409 |
+| POST | `/agents/{id}/workspace/reset` | 切回默认工作区（Agent 运行中返回 409） |
+| GET | `/fs/directories?path=/abs/path` | 浏览本机目录（返回当前路径、父目录、用户主目录与子目录列表），用于浏览器端目录选择器 |
 | POST | `/workspaces/open` | 请求桌面端打开工作区目录（仅 Electron） |
 
 ### 2.5 会话、消息与运行
@@ -101,7 +102,7 @@
 | GET/DELETE | `/sessions/{id}` | 会话详情/删除 |
 | GET | `/sessions/{id}/messages` | 历史消息（含引用与工具结果渲染数据） |
 | GET | `/sessions/{id}/tool-calls` | 会话工具调用时间轴：工具名、参数、风险等级、审批模式、状态与结果 |
-| POST | `/sessions/{id}/prompt` | 发送用户消息（支持 `delivery: "steer" \| "queue"`） |
+| POST | `/sessions/{id}/prompt` | 发送用户消息（支持 `delivery: "steer" \| "queue"`；`images: [{ "data_url": "data:image/png;base64,...", "filename": "..." }]` 最多 4 张、单张 ≤5MB，模型未声明 `vision` 能力时返回 400 `config.vision_unsupported`） |
 | POST | `/sessions/{id}/interrupt` | 暂停/取消当前执行（保留 checkpoint） |
 | POST | `/sessions/{id}/revert/stage` | 暂存编辑重发回滚（stage） |
 | POST | `/sessions/{id}/revert/clear` | 取消暂存回滚（redo） |
@@ -140,7 +141,8 @@
 ```json
 {"version": 1, "id": "perm-call_123", "cancelled": false, "answers": {"decision": "approve"}}
 ```
-- `kind="question"` 由 `AskUserQuestionMiddleware` 使用，支持多题、单选/多选/文本/布尔、自定义输入。
+- `kind="question"` 由 `AskUserQuestionMiddleware` 使用，支持多题、单选/多选/文本/布尔、自定义输入；freestudio 将选项限制为最多 4 个并始终允许自定义答案；前端单击单选选项即直接提交回答。
+- 用户消息 `content_json`：`{ "type": "text", "text": "...", "images": [{ "data_url": "...", "filename": "...", "mime_type": "image/png" }] }`（无图片时不含 `images`）。
 - 前端只实现一个统一表单组件协议；非法回答由协议校验拒绝并提示。
 
 ## 3. SSE 事件协议
