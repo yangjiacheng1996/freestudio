@@ -44,6 +44,7 @@ from .schemas import (
     ProviderUpdate,
     ReasoningEffortsOut,
     SessionCreate,
+    SessionInterruptOut,
     SessionOut,
     SessionUpdate,
     StorageOut,
@@ -574,6 +575,14 @@ def create_app(
     )
     def prompt(session_id: str, payload: PromptIn, runner: AgentRunnerDep) -> PromptOut:
         return runner.run_prompt(session_id, payload.content)
+
+    @app.post(
+        "/api/v1/sessions/{session_id}/interrupt",
+        response_model=SessionInterruptOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def interrupt_session(session_id: str, runner: AgentRunnerDep) -> SessionInterruptOut:
+        return runner.request_cancel(session_id)
 
     @app.get(
         "/api/v1/sessions/{session_id}/interactions",
