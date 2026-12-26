@@ -48,6 +48,9 @@ from .schemas import (
     SessionUpdate,
     StorageOut,
     TemplateOut,
+    ToolCallOut,
+    ToolPermissionsOut,
+    ToolPermissionsUpdate,
 )
 from .security import (
     INSTANCE_HEADER,
@@ -453,6 +456,26 @@ def create_app(
     ) -> AgentDetailOut:
         return agent_service.update_agent(agent_id, payload)
 
+    @app.get(
+        "/api/v1/agents/{agent_id}/tool-permissions",
+        response_model=ToolPermissionsOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def get_tool_permissions(agent_id: str, agent_service: AgentServiceDep) -> ToolPermissionsOut:
+        return agent_service.get_tool_permissions(agent_id)
+
+    @app.put(
+        "/api/v1/agents/{agent_id}/tool-permissions",
+        response_model=ToolPermissionsOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def update_tool_permissions(
+        agent_id: str,
+        payload: ToolPermissionsUpdate,
+        agent_service: AgentServiceDep,
+    ) -> ToolPermissionsOut:
+        return agent_service.update_tool_permissions(agent_id, payload)
+
     @app.delete(
         "/api/v1/agents/{agent_id}",
         status_code=status.HTTP_204_NO_CONTENT,
@@ -532,6 +555,17 @@ def create_app(
             )
             for row in rows
         ]
+
+    @app.get(
+        "/api/v1/sessions/{session_id}/tool-calls",
+        response_model=list[ToolCallOut],
+        dependencies=[Depends(_require_auth)],
+    )
+    def list_tool_calls(
+        session_id: str,
+        runner: AgentRunnerDep,
+    ) -> list[ToolCallOut]:
+        return runner.list_tool_calls(session_id)
 
     @app.post(
         "/api/v1/sessions/{session_id}/prompt",

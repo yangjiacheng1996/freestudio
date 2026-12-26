@@ -106,6 +106,30 @@ export interface UpdateAgentInput {
   system_prompt?: string;
 }
 
+export type ToolRiskLevel = "read" | "write" | "high";
+export type ToolApprovalMode = "strict" | "smart" | "loose";
+
+export interface ToolPermissionItem {
+  name: string;
+  risk_level: ToolRiskLevel;
+  configurable: boolean;
+}
+
+export interface ToolPermissionsApiModel {
+  agent_id: string;
+  mode: ToolApprovalMode;
+  default_risk: ToolRiskLevel;
+  remember_choices: boolean;
+  tools: ToolPermissionItem[];
+}
+
+export interface UpdateToolPermissionsInput {
+  mode: ToolApprovalMode;
+  default_risk: ToolRiskLevel;
+  remember_choices: boolean;
+  risk_levels: Record<string, ToolRiskLevel>;
+}
+
 export interface SessionApiModel {
   id: string;
   agent_id: string;
@@ -126,6 +150,19 @@ export interface MessageApiModel {
   status: string;
   created_at: string;
   seq: number;
+}
+
+export interface ToolCallApiModel {
+  id: string;
+  run_id: string;
+  tool_name: string;
+  args: Record<string, unknown>;
+  risk_level: string;
+  approval_mode: string;
+  status: string;
+  result: unknown;
+  started_at: string | null;
+  finished_at: string | null;
 }
 
 export interface QuestionOption {
@@ -399,6 +436,20 @@ export class RuntimeClient {
     });
   }
 
+  async getToolPermissions(agentId: string): Promise<ToolPermissionsApiModel> {
+    return this.request<ToolPermissionsApiModel>(`/agents/${agentId}/tool-permissions`);
+  }
+
+  async updateToolPermissions(
+    agentId: string,
+    input: UpdateToolPermissionsInput,
+  ): Promise<ToolPermissionsApiModel> {
+    return this.request<ToolPermissionsApiModel>(`/agents/${agentId}/tool-permissions`, {
+      method: "PUT",
+      body: JSON.stringify(input),
+    });
+  }
+
   async deleteAgent(agentId: string): Promise<void> {
     await this.request<void>(`/agents/${agentId}`, { method: "DELETE" });
   }
@@ -430,6 +481,10 @@ export class RuntimeClient {
 
   async listMessages(sessionId: string): Promise<MessageApiModel[]> {
     return this.request<MessageApiModel[]>(`/sessions/${sessionId}/messages`);
+  }
+
+  async listToolCalls(sessionId: string): Promise<ToolCallApiModel[]> {
+    return this.request<ToolCallApiModel[]>(`/sessions/${sessionId}/tool-calls`);
   }
 
   async listInteractions(
