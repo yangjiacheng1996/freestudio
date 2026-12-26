@@ -33,7 +33,8 @@ from .config import StoragePaths
 from .db import Database
 from .errors import ApiError
 from .providers import ProviderService
-from .schemas import InteractionOut, InteractionReplyIn, PromptOut
+from .schemas import InteractionOut, InteractionReplyIn, PromptOut, ToolCallOut
+from .shell import WorkspaceShellToolMiddleware
 
 ModelFactory = Callable[[dict[str, Any], Any, Any], BaseChatModel]
 
@@ -205,7 +206,19 @@ class AgentRunner:
         model = self.model_factory(agent_config, provider_row, model_row)
 
         permission = agent_config.get("tool_permission", {})
-        risk_levels = dict(permission.get("risk_levels", {}))
+        if not isinstance(permission, dict):
+            permission = {}
+        risk_levels = {
+            str(key): str(value)
+            for key, value in dict(permission.get("risk_levels", {})).items()
+            if value in ("read", "write", "high")
+        }
+        mode = str(permission.get("mode", "strict"))
+        if mode not in ("strict", "smart", "loose"):
+            mode = "strict"
+        default_risk = str(permission.get("default_risk", "high"))
+        if default_risk not in ("read", "write", "high"):
+            default_risk = "high"
         risk_levels.setdefault("ask_user_question", "read")
         for tool_name in ("browser_snapshot", "web_fetch", "web_search"):
             risk_levels.setdefault(tool_name, "read")
@@ -217,15 +230,23 @@ class AgentRunner:
             "browser_screenshot",
         ):
             risk_levels.setdefault(tool_name, "write")
+        for tool_name in (
+            "run_command",
+            "run_background_command",
+            "wait_background_command",
+        ):
+            risk_levels.setdefault(tool_name, "high")
         middleware: list[Any] = [
             TodoListMiddleware(),
             FilesystemFileSearchMiddleware(root_path=str(workspace)),
             FilesystemMiddleware(str(workspace)),
+            WorkspaceShellToolMiddleware(workspace),
             ToolPermissionPolicyMiddleware(
-                mode=permission.get("mode", "strict"),
+                mode=mode,
                 risk_levels=risk_levels,
-                default_risk=permission.get("default_risk", "high"),
+                default_risk=default_risk,
                 remember_choices=bool(permission.get("remember_choices", True)),
+                decision_model=model if mode == "smart" else None,
             ),
             AskUserQuestionMiddleware(),
         ]
@@ -389,6 +410,186 @@ class AgentRunner:
             conn.commit()
         return self._interaction_out(row)
 
+    @staticmethod
+    def _tool_call_out(row: Any) -> ToolCallOut:
+        args = json.loads(row["args_json"]) if row["args_json"] else {}
+        if not isinstance(args, dict):
+            args = {"value": args}
+        result = json.loads(row["result_json"]) if row["result_json"] else None
+        return ToolCallOut(
+            id=row["id"],
+            run_id=row["run_id"],
+            tool_name=row["tool_name"],
+            args=args,
+            risk_level=row["risk_level"],
+            approval_mode=row["approval_mode"],
+            status=row["status"],
+            result=result,
+            started_at=row["started_at"],
+            finished_at=row["finished_at"],
+        )
+
+    def list_tool_calls(self, session_id: str) -> list[ToolCallOut]:
+        self.agents.get_session_row(session_id)
+        with self.db.connection() as conn:
+            rows = conn.execute(
+                "SELECT tc.* FROM tool_calls tc JOIN runs r ON r.id=tc.run_id "
+                "WHERE r.session_id=? ORDER BY tc.rowid",
+                (session_id,),
+            ).fetchall()
+        return [self._tool_call_out(row) for row in rows]
+
+    @staticmethod
+    def _tool_risk_level(agent_config: dict[str, Any], tool_name: str) -> str:
+        permission = agent_config.get("tool_permission", {})
+        if not isinstance(permission, dict):
+            return "high"
+        risk_levels = permission.get("risk_levels", {})
+        if isinstance(risk_levels, dict) and tool_name in risk_levels:
+            return str(risk_levels[tool_name])
+        return str(permission.get("default_risk", "high"))
+
+    def _sync_tool_calls(
+        self,
+        session_id: str,
+        run_id: str,
+        graph: Any,
+        agent_config: dict[str, Any],
+        pending_payload: dict[str, Any] | None = None,
+    ) -> None:
+        state = graph.get_state({"configurable": {"thread_id": session_id}})
+        values = getattr(state, "values", {}) or {}
+        messages = values.get("messages", []) if isinstance(values, dict) else []
+        pending_tool_call_id: str | None = None
+        pending_risk: str | None = None
+        if isinstance(pending_payload, dict):
+            metadata = pending_payload.get("metadata")
+            if isinstance(metadata, dict):
+                raw_id = metadata.get("tool_call_id")
+                if isinstance(raw_id, str) and raw_id:
+                    pending_tool_call_id = raw_id
+                raw_risk = metadata.get("risk")
+                if isinstance(raw_risk, str) and raw_risk:
+                    pending_risk = raw_risk
+
+        tool_messages: dict[str, Any] = {}
+        for message in messages:
+            if getattr(message, "type", None) != "tool":
+                continue
+            tool_call_id = getattr(message, "tool_call_id", None)
+            if isinstance(tool_call_id, str) and tool_call_id:
+                tool_messages[tool_call_id] = message
+
+        permission = agent_config.get("tool_permission", {})
+        approval_mode = (
+            str(permission.get("mode", "strict")) if isinstance(permission, dict) else "strict"
+        )
+        events: list[tuple[str, dict[str, Any]]] = []
+        now = _now()
+        with self.db.connection() as conn:
+            for message in messages:
+                if getattr(message, "type", None) != "ai":
+                    continue
+                for call in getattr(message, "tool_calls", None) or []:
+                    if not isinstance(call, dict):
+                        continue
+                    call_id = call.get("id")
+                    name = call.get("name")
+                    if not isinstance(call_id, str) or not call_id or not isinstance(name, str):
+                        continue
+                    raw_args = call.get("args")
+                    args = raw_args if isinstance(raw_args, dict) else {"value": raw_args}
+                    tool_message = tool_messages.get(call_id)
+                    result: dict[str, Any] | None = None
+                    if tool_message is not None:
+                        content = getattr(tool_message, "content", "")
+                        if not isinstance(content, str):
+                            content = json.dumps(content, ensure_ascii=False)
+                        tool_status = str(getattr(tool_message, "status", "success"))
+                        status = "completed" if tool_status != "error" else "failed"
+                        result = {"content": content, "status": tool_status}
+                    elif call_id == pending_tool_call_id:
+                        status = "awaiting_approval"
+                    else:
+                        status = "pending"
+                    risk_level = (
+                        pending_risk
+                        if call_id == pending_tool_call_id and pending_risk
+                        else self._tool_risk_level(agent_config, name)
+                    )
+                    result_json = (
+                        json.dumps(result, ensure_ascii=False) if result is not None else None
+                    )
+                    existing = conn.execute(
+                        "SELECT * FROM tool_calls WHERE id=?", (call_id,)
+                    ).fetchone()
+                    if existing is None:
+                        conn.execute(
+                            "INSERT INTO tool_calls("
+                            "id, run_id, message_id, tool_name, args_json, risk_level, "
+                            "approval_mode, status, result_json, started_at, finished_at) "
+                            "VALUES(?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)",
+                            (
+                                call_id,
+                                run_id,
+                                name,
+                                json.dumps(args, ensure_ascii=False),
+                                risk_level,
+                                approval_mode,
+                                status,
+                                result_json,
+                                now,
+                                now if result is not None else None,
+                            ),
+                        )
+                        payload_base = {
+                            "tool_call_id": call_id,
+                            "tool_name": name,
+                            "status": status,
+                            "risk_level": risk_level,
+                        }
+                        events.append(("tool_call.started", payload_base))
+                        follow_up = {
+                            "awaiting_approval": "tool_call.awaiting_approval",
+                            "completed": "tool_call.completed",
+                            "failed": "tool_call.failed",
+                        }.get(status)
+                        if follow_up:
+                            events.append((follow_up, payload_base))
+                    elif existing["status"] != status or existing["result_json"] != result_json:
+                        finished_at = now if result is not None else existing["finished_at"]
+                        conn.execute(
+                            "UPDATE tool_calls SET status=?, result_json=?, finished_at=?, "
+                            "risk_level=?, approval_mode=? WHERE id=?",
+                            (
+                                status,
+                                result_json,
+                                finished_at,
+                                risk_level,
+                                approval_mode,
+                                call_id,
+                            ),
+                        )
+                        event_type = {
+                            "completed": "tool_call.completed",
+                            "failed": "tool_call.failed",
+                            "awaiting_approval": "tool_call.awaiting_approval",
+                        }.get(status, "tool_call.updated")
+                        events.append(
+                            (
+                                event_type,
+                                {
+                                    "tool_call_id": call_id,
+                                    "tool_name": name,
+                                    "status": status,
+                                    "risk_level": risk_level,
+                                },
+                            )
+                        )
+            conn.commit()
+        for event_type, payload in events:
+            self._append_event(session_id, event_type, payload, run_id)
+
     def _pending_interrupt_payload(self, graph: Any, session_id: str) -> dict[str, Any] | None:
         state = graph.get_state({"configurable": {"thread_id": session_id}})
         interrupts = getattr(state, "interrupts", ()) or ()
@@ -421,10 +622,16 @@ class AgentRunner:
         return str(row["checkpoint_id"]) if row is not None else None
 
     def _handle_graph_outcome(
-        self, session_id: str, run_id: str, graph: Any, result: Any
+        self,
+        session_id: str,
+        run_id: str,
+        graph: Any,
+        result: Any,
+        agent_config: dict[str, Any],
     ) -> PromptOut:
         payload = self._pending_interrupt_payload(graph, session_id)
         checkpoint_ref = self._latest_checkpoint_id(session_id)
+        self._sync_tool_calls(session_id, run_id, graph, agent_config, payload)
         if payload is not None:
             interaction = self._save_interaction(session_id, run_id, payload)
             now = _now()
@@ -627,7 +834,7 @@ class AgentRunner:
                 status_code=502,
             ) from exc
 
-        return self._handle_graph_outcome(session_id, run_id, graph, result)
+        return self._handle_graph_outcome(session_id, run_id, graph, result, agent_config)
 
     def resume_interaction(self, interaction_id: str, reply: InteractionReplyIn) -> PromptOut:
         with self.db.connection() as conn:
@@ -694,7 +901,7 @@ class AgentRunner:
                 status_code=502,
             ) from exc
 
-        return self._handle_graph_outcome(session_id, run_id, graph, result)
+        return self._handle_graph_outcome(session_id, run_id, graph, result, agent_config)
 
     def _fail_run(
         self,

@@ -81,7 +81,7 @@
 | GET | `/agents/{id}/config` | Agent 可编辑配置：已选模型、默认模型、系统提示词、模板默认提示词、模板来源/版本 |
 | POST | `/agents/{id}/clone` | fork/复制为自定义 Agent |
 | GET/PUT | `/agents/{id}/tools` | 工具清单、开关（自定义/Skills）与权限策略配置 |
-| GET/PUT | `/agents/{id}/tool-permissions` | 独立工具权限页面数据：风险等级映射、审批模式（strict/smart/loose）、记住选择开关 |
+| GET/PUT | `/agents/{id}/tool-permissions` | 独立工具权限页面数据：工具清单与风险等级映射、默认风险、审批模式（strict/smart/loose）、记住选择开关；按 Agent 持久化到 agent.json |
 | GET/PUT | `/agents/{id}/skills` | 该 Agent 私有技能启用/禁用（不设全局技能） |
 | POST | `/agents/{id}/export` | 导出定义包/完整迁移包（选项：含历史、含默认工作区等） |
 | POST | `/agents/import` | 导入 Agent 压缩包 |
@@ -100,6 +100,7 @@
 | GET/POST | `/agents/{id}/sessions` | 列表/创建会话（会话代表一个待办任务） |
 | GET/DELETE | `/sessions/{id}` | 会话详情/删除 |
 | GET | `/sessions/{id}/messages` | 历史消息（含引用与工具结果渲染数据） |
+| GET | `/sessions/{id}/tool-calls` | 会话工具调用时间轴：工具名、参数、风险等级、审批模式、状态与结果 |
 | POST | `/sessions/{id}/prompt` | 发送用户消息（支持 `delivery: "steer" \| "queue"`） |
 | POST | `/sessions/{id}/interrupt` | 暂停/取消当前执行（保留 checkpoint） |
 | POST | `/sessions/{id}/revert/stage` | 暂存编辑重发回滚（stage） |

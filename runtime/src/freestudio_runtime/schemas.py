@@ -178,6 +178,40 @@ class AgentDetailOut(AgentOut):
     template_system_prompt: str
 
 
+class ToolCallOut(ApiModel):
+    id: str
+    run_id: str
+    tool_name: str
+    args: dict[str, Any]
+    risk_level: str
+    approval_mode: str
+    status: str
+    result: Any | None = None
+    started_at: str | None = None
+    finished_at: str | None = None
+
+
+class ToolPermissionItem(ApiModel):
+    name: str
+    risk_level: Literal["read", "write", "high"]
+    configurable: bool = True
+
+
+class ToolPermissionsOut(ApiModel):
+    agent_id: str
+    mode: Literal["strict", "smart", "loose"]
+    default_risk: Literal["read", "write", "high"]
+    remember_choices: bool
+    tools: list[ToolPermissionItem]
+
+
+class ToolPermissionsUpdate(ApiModel):
+    mode: Literal["strict", "smart", "loose"]
+    default_risk: Literal["read", "write", "high"] = "high"
+    remember_choices: bool = True
+    risk_levels: dict[str, Literal["read", "write", "high"]] = Field(default_factory=dict)
+
+
 class SessionCreate(ApiModel):
     title: str | None = Field(default=None, max_length=200)
 
