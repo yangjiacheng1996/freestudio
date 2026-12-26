@@ -1,0 +1,260 @@
+import { create } from "zustand";
+
+import {
+  RuntimeApiError,
+  RuntimeClient,
+  type AgentApiModel,
+  type InteractionApiModel,
+  type MessageApiModel,
+  type RuntimeConnection,
+  type SessionApiModel,
+  type TemplateApiModel,
+} from "@freestudio/core";
+
+function formatError(error: unknown): string {
+  if (error instanceof RuntimeApiError) {
+    return `${error.code}: ${error.message}`;
+  }
+  if (error instanceof Error) {
+    return error.message;
+  }
+  return String(error);
+}
+
+interface AppState {
+  client: RuntimeClient | null;
+  status: string;
+  error: string | null;
+  templates: TemplateApiModel[];
+  agents: AgentApiModel[];
+  sessions: SessionApiModel[];
+  activeAgentId: string | null;
+  activeSessionId: string | null;
+  messages: MessageApiModel[];
+  interactions: InteractionApiModel[];
+  sending: boolean;
+  streamAbort: AbortController | null;
+
+  connect(connection: RuntimeConnection): Promise<void>;
+  refreshAgents(): Promise<void>;
+  selectAgent(agentId: string): Promise<void>;
+  createAgent(name: string, templateId: string): Promise<void>;
+  createSession(title?: string): Promise<void>;
+  selectSession(sessionId: string): Promise<void>;
+  refreshSession(): Promise<void>;
+  sendPrompt(content: string): Promise<void>;
+  replyInteraction(interactionId: string, reply: Parameters<RuntimeClient["replyInteraction"]>[1]): Promise<void>;
+}
+
+export const useAppStore = create<AppState>((set, get) => ({
+  client: null,
+  status: "未连接 runtime",
+  error: null,
+  templates: [],
+  agents: [],
+  sessions: [],
+  activeAgentId: null,
+  activeSessionId: null,
+  messages: [],
+  interactions: [],
+  sending: false,
+  streamAbort: null,
+
+  async connect(connection) {
+    set({ status: "正在连接...", error: null });
+    try {
+      const client = new RuntimeClient(connection);
+      const health = await client.health();
+      set({
+        client,
+        status: `已连接 protocol v${health.protocolVersion} / ${health.version}`,
+        error: null,
+      });
+      await get().refreshAgents();
+    } catch (error) {
+      set({ status: "连接失败", error: formatError(error) });
+    }
+  },
+
+  async refreshAgents() {
+    const { client } = get();
+    if (!client) {
+      return;
+    }
+    try {
+      const [templates, agents] = await Promise.all([client.listTemplates(), client.listAgents()]);
+      set({ templates, agents, error: null });
+      const activeAgentId = get().activeAgentId;
+      if (!activeAgentId && agents[0]) {
+        await get().selectAgent(agents[0].id);
+      } else if (activeAgentId && !agents.some((agent) => agent.id === activeAgentId)) {
+        await get().selectAgent(agents[0]?.id ?? "");
+      }
+    } catch (error) {
+      set({ error: formatError(error) });
+    }
+  },
+
+  async selectAgent(agentId) {
+    get().streamAbort?.abort();
+    if (!agentId) {
+      set({
+        activeAgentId: null,
+        activeSessionId: null,
+        sessions: [],
+        messages: [],
+        interactions: [],
+        streamAbort: null,
+      });
+      return;
+    }
+    set({
+      activeAgentId: agentId,
+      activeSessionId: null,
+      sessions: [],
+      messages: [],
+      interactions: [],
+      streamAbort: null,
+    });
+    const { client } = get();
+    if (!client) {
+      return;
+    }
+    try {
+      const sessions = await client.listSessions(agentId);
+      set({ sessions, error: null });
+      if (sessions[0]) {
+        await get().selectSession(sessions[0].id);
+      }
+    } catch (error) {
+      set({ error: formatError(error) });
+    }
+  },
+
+  async createAgent(name, templateId) {
+    const { client } = get();
+    if (!client) {
+      return;
+    }
+    try {
+      const agent = await client.createAgent({ name, template_id: templateId });
+      await get().refreshAgents();
+      await get().selectAgent(agent.id);
+      set({ error: null });
+    } catch (error) {
+      set({ error: formatError(error) });
+    }
+  },
+
+  async createSession(title) {
+    const { client, activeAgentId } = get();
+    if (!client || !activeAgentId) {
+      return;
+    }
+    try {
+      const session = await client.createSession(activeAgentId, title ? { title } : {});
+      const sessions = await client.listSessions(activeAgentId);
+      set({ sessions, error: null });
+      await get().selectSession(session.id);
+    } catch (error) {
+      set({ error: formatError(error) });
+    }
+  },
+
+  async selectSession(sessionId) {
+    get().streamAbort?.abort();
+    const controller = new AbortController();
+    set({
+      activeSessionId: sessionId,
+      messages: [],
+      interactions: [],
+      streamAbort: controller,
+    });
+    await get().refreshSession();
+    const { client, activeAgentId } = get();
+    if (!client) {
+      return;
+    }
+    void (async () => {
+      try {
+        for await (const event of client.streamEvents(sessionId, {
+          signal: controller.signal,
+        })) {
+          if (controller.signal.aborted) {
+            break;
+          }
+          if (
+            event.type === "message.user" ||
+            event.type === "message.completed" ||
+            event.type === "interaction.requested" ||
+            event.type === "interaction.resolved" ||
+            event.type === "run.completed" ||
+            event.type === "run.failed"
+          ) {
+            await get().refreshSession();
+            if (activeAgentId) {
+              const sessions = await client.listSessions(activeAgentId);
+              set({ sessions });
+            }
+          }
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          set({ error: formatError(error) });
+        }
+      }
+    })();
+  },
+
+  async refreshSession() {
+    const { client, activeSessionId, activeAgentId } = get();
+    if (!client || !activeSessionId) {
+      return;
+    }
+    try {
+      const [messages, interactions, sessions] = await Promise.all([
+        client.listMessages(activeSessionId),
+        client.listInteractions(activeSessionId, "pending"),
+        activeAgentId ? client.listSessions(activeAgentId) : Promise.resolve(get().sessions),
+      ]);
+      if (get().activeSessionId !== activeSessionId) {
+        return;
+      }
+      set({ messages, interactions, sessions, error: null });
+    } catch (error) {
+      set({ error: formatError(error) });
+    }
+  },
+
+  async sendPrompt(content) {
+    const { client, activeSessionId } = get();
+    if (!client || !activeSessionId) {
+      return;
+    }
+    set({ sending: true, error: null });
+    try {
+      await client.sendPrompt(activeSessionId, { content });
+      await get().refreshSession();
+    } catch (error) {
+      set({ error: formatError(error) });
+    } finally {
+      set({ sending: false });
+    }
+  },
+
+  async replyInteraction(interactionId, reply) {
+    const { client } = get();
+    if (!client) {
+      return;
+    }
+    set({ sending: true, error: null });
+    try {
+      await client.replyInteraction(interactionId, reply);
+      await get().refreshSession();
+    } catch (error) {
+      set({ error: formatError(error) });
+    } finally {
+      set({ sending: false });
+    }
+  },
+}));

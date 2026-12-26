@@ -76,11 +76,69 @@ export interface MessageApiModel {
   seq: number;
 }
 
+export interface QuestionOption {
+  value: string;
+  label: string;
+  description?: string;
+}
+
+export interface InteractionQuestion {
+  id: string;
+  label: string;
+  type: "single_select" | "multi_select" | "text" | "boolean";
+  options?: QuestionOption[];
+  allow_custom?: boolean;
+  required?: boolean;
+  default?: unknown;
+}
+
+export interface InteractionRequest {
+  version: number;
+  kind: "tool_approval" | "question";
+  id: string;
+  title: string;
+  description?: string;
+  questions: InteractionQuestion[];
+  metadata?: Record<string, unknown>;
+}
+
+export interface InteractionApiModel {
+  id: string;
+  session_id: string;
+  run_id: string | null;
+  tool_call_id: string | null;
+  kind: string;
+  status: string;
+  request: InteractionRequest;
+  response: Record<string, unknown> | null;
+  created_at: string;
+  resolved_at: string | null;
+}
+
+export interface InteractionReply {
+  version: number;
+  id: string;
+  cancelled: boolean;
+  answers: Record<string, unknown>;
+}
+
 export interface PromptResult {
   run_id: string;
-  assistant_message_id: string;
+  assistant_message_id: string | null;
   content: string;
-  status: "completed";
+  status: "completed" | "interrupted";
+  interaction: InteractionApiModel | null;
+}
+
+export interface RuntimeEvent {
+  id: string;
+  seq: number;
+  sessionId: string;
+  runId: string | null;
+  type: string;
+  ts: string;
+  payload: Record<string, unknown>;
+  protocolVersion: number;
 }
 
 export class RuntimeApiError extends Error {
@@ -216,6 +274,10 @@ export class RuntimeClient {
     });
   }
 
+  async listSessions(agentId: string): Promise<SessionApiModel[]> {
+    return this.request<SessionApiModel[]>(`/agents/${agentId}/sessions`);
+  }
+
   async createSession(agentId: string, input: { title?: string }): Promise<SessionApiModel> {
     return this.request<SessionApiModel>(`/agents/${agentId}/sessions`, {
       method: "POST",
@@ -227,6 +289,23 @@ export class RuntimeClient {
     return this.request<MessageApiModel[]>(`/sessions/${sessionId}/messages`);
   }
 
+  async listInteractions(
+    sessionId: string,
+    status?: "pending" | "resolved" | "cancelled",
+  ): Promise<InteractionApiModel[]> {
+    const query = status ? `?status=${encodeURIComponent(status)}` : "";
+    return this.request<InteractionApiModel[]>(
+      `/sessions/${sessionId}/interactions${query}`,
+    );
+  }
+
+  async replyInteraction(interactionId: string, reply: InteractionReply): Promise<PromptResult> {
+    return this.request<PromptResult>(`/interactions/${interactionId}/reply`, {
+      method: "POST",
+      body: JSON.stringify(reply),
+    });
+  }
+
   async sendPrompt(
     sessionId: string,
     input: { content: string; delivery?: "queue" | "steer" },
@@ -235,6 +314,61 @@ export class RuntimeClient {
       method: "POST",
       body: JSON.stringify(input),
     });
+  }
+
+  async *streamEvents(
+    sessionId: string,
+    options?: { after?: number; signal?: AbortSignal },
+  ): AsyncGenerator<RuntimeEvent> {
+    const after = options?.after ?? 0;
+    const response = await this.fetchImpl(
+      `${this.baseUrl}/api/v1/events?session_id=${encodeURIComponent(sessionId)}&after=${after}`,
+      {
+        headers: this.headers({ Accept: "text/event-stream" }),
+        ...(options?.signal ? { signal: options.signal } : {}),
+      },
+    );
+    if (!response.ok) {
+      throw new RuntimeApiError(`事件流连接失败 (HTTP ${response.status})`, {
+        code: "stream.failed",
+        status: response.status,
+      });
+    }
+    if (!response.body) {
+      throw new RuntimeApiError("事件流没有响应体", { code: "stream.failed", status: 500 });
+    }
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) {
+          break;
+        }
+        buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+        let boundary = buffer.indexOf("\n\n");
+        while (boundary >= 0) {
+          const block = buffer.slice(0, boundary);
+          buffer = buffer.slice(boundary + 2);
+          const dataLines = block
+            .split("\n")
+            .filter((line) => line.startsWith("data:"))
+            .map((line) => line.slice(5).trim());
+          if (dataLines.length > 0) {
+            const payload = dataLines.join("\n");
+            try {
+              yield JSON.parse(payload) as RuntimeEvent;
+            } catch {
+              // Ignore malformed/unknown events instead of breaking the stream.
+            }
+          }
+          boundary = buffer.indexOf("\n\n");
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
   }
 }
 
