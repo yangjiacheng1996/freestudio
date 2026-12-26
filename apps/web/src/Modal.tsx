@@ -1,4 +1,5 @@
 import type { ReactElement, ReactNode } from "react";
+import { createPortal } from "react-dom";
 
 interface ModalProps {
   title: string;
@@ -7,7 +8,7 @@ interface ModalProps {
 }
 
 export function Modal({ title, children, onClose }: ModalProps): ReactElement {
-  return (
+  return createPortal(
     <div className="modal-backdrop" role="presentation">
       <div className="modal-card" role="dialog" aria-modal="true" aria-label={title}>
         <div className="modal-header">
@@ -20,6 +21,7 @@ export function Modal({ title, children, onClose }: ModalProps): ReactElement {
         </div>
         {children}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
