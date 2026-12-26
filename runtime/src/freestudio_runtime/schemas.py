@@ -129,3 +129,68 @@ class ReasoningEffortsOut(ApiModel):
     reasoning_efforts: list[str]
     default_reasoning_effort: str | None
     preferred_effort: str = "medium"
+
+
+class TemplateOut(ApiModel):
+    id: str
+    name: str
+    version: str
+    description: str
+    config: dict[str, Any]
+
+
+class AgentCreate(ApiModel):
+    name: str = Field(min_length=1, max_length=128)
+    template_id: str = "code"
+    model_pk: str | None = None
+    system_prompt: str | None = None
+
+
+class AgentOut(ApiModel):
+    id: str
+    name: str
+    type: str
+    template_id: str | None
+    template_version: str | None
+    config_path: str
+    enabled: bool
+    created_at: str
+    updated_at: str
+
+
+class SessionCreate(ApiModel):
+    title: str | None = None
+
+
+class SessionOut(ApiModel):
+    id: str
+    agent_id: str
+    workspace_id: str | None
+    title: str
+    status: str
+    parent_session_id: str | None
+    created_at: str
+    updated_at: str
+
+
+class PromptIn(ApiModel):
+    content: str = Field(min_length=1)
+    delivery: Literal["queue", "steer"] = "queue"
+
+
+class PromptOut(ApiModel):
+    run_id: str
+    assistant_message_id: str
+    content: str
+    status: Literal["completed"] = "completed"
+
+
+class MessageOut(ApiModel):
+    id: str
+    session_id: str
+    run_id: str | None
+    role: str
+    content: dict[str, Any]
+    status: str
+    created_at: str
+    seq: int

@@ -34,6 +34,55 @@ export interface CreateProviderInput {
   enabled?: boolean;
 }
 
+export interface TemplateApiModel {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  config: Record<string, unknown>;
+}
+
+export interface AgentApiModel {
+  id: string;
+  name: string;
+  type: string;
+  template_id: string | null;
+  template_version: string | null;
+  config_path: string;
+  enabled: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SessionApiModel {
+  id: string;
+  agent_id: string;
+  workspace_id: string | null;
+  title: string;
+  status: string;
+  parent_session_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MessageApiModel {
+  id: string;
+  session_id: string;
+  run_id: string | null;
+  role: string;
+  content: { type?: string; text?: string };
+  status: string;
+  created_at: string;
+  seq: number;
+}
+
+export interface PromptResult {
+  run_id: string;
+  assistant_message_id: string;
+  content: string;
+  status: "completed";
+}
+
 export class RuntimeApiError extends Error {
   readonly code: string;
   readonly status: number;
@@ -142,6 +191,47 @@ export class RuntimeClient {
 
   async createProvider(input: CreateProviderInput): Promise<ProviderApiModel> {
     return this.request<ProviderApiModel>("/providers", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async listTemplates(): Promise<TemplateApiModel[]> {
+    return this.request<TemplateApiModel[]>("/templates");
+  }
+
+  async listAgents(): Promise<AgentApiModel[]> {
+    return this.request<AgentApiModel[]>("/agents");
+  }
+
+  async createAgent(input: {
+    name: string;
+    template_id?: string;
+    model_pk?: string;
+    system_prompt?: string;
+  }): Promise<AgentApiModel> {
+    return this.request<AgentApiModel>("/agents", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async createSession(agentId: string, input: { title?: string }): Promise<SessionApiModel> {
+    return this.request<SessionApiModel>(`/agents/${agentId}/sessions`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async listMessages(sessionId: string): Promise<MessageApiModel[]> {
+    return this.request<MessageApiModel[]>(`/sessions/${sessionId}/messages`);
+  }
+
+  async sendPrompt(
+    sessionId: string,
+    input: { content: string; delivery?: "queue" | "steer" },
+  ): Promise<PromptResult> {
+    return this.request<PromptResult>(`/sessions/${sessionId}/prompt`, {
       method: "POST",
       body: JSON.stringify(input),
     });

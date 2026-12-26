@@ -1,0 +1,406 @@
+"""Builtin templates, Agent management and workspace layout."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import unicodedata
+import uuid
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from .config import StoragePaths
+from .db import Database
+from .errors import ApiError
+from .schemas import AgentCreate, AgentOut, SessionCreate, SessionOut, TemplateOut
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def name_key(name: str) -> str:
+    return unicodedata.normalize("NFKC", name).casefold()
+
+
+BUILTIN_TEMPLATES: list[dict[str, Any]] = [
+    {
+        "id": "code",
+        "name": "code",
+        "version": "1.0.0",
+        "config": {
+            "description": "编程智能体（默认，核心编码闭环）",
+            "system_prompt": (
+                "You are the freestudio default code agent. Work carefully in the current "
+                "workspace. Inspect files before editing, use tools to verify your changes, "
+                "and follow project AGENTS.md instructions."
+            ),
+            "skills": [],
+            "tools": [
+                "ls",
+                "read_file",
+                "write_file",
+                "edit_file",
+                "delete_file",
+                "move_file",
+                "apply_patch",
+                "glob_search",
+                "grep_search",
+                "write_todos",
+                "ask_user_question",
+            ],
+            "tool_permission": {
+                "mode": "strict",
+                "default_risk": "high",
+                "risk_levels": {
+                    "ls": "read",
+                    "read_file": "read",
+                    "glob_search": "read",
+                    "grep_search": "read",
+                    "write_todos": "read",
+                    "ask_user_question": "read",
+                    "write_file": "write",
+                    "edit_file": "write",
+                    "delete_file": "high",
+                    "move_file": "high",
+                    "apply_patch": "high",
+                },
+                "remember_choices": True,
+            },
+        },
+    },
+    {
+        "id": "general",
+        "name": "general",
+        "version": "1.0.0",
+        "config": {
+            "description": "非专一用途通用智能体",
+            "system_prompt": (
+                "You are the freestudio general agent. Help with a broad range of tasks, "
+                "use tools when needed, and ask the user when requirements are ambiguous."
+            ),
+            "skills": [],
+            "tools": ["ls", "read_file", "write_todos", "ask_user_question"],
+            "tool_permission": {
+                "mode": "strict",
+                "default_risk": "high",
+                "risk_levels": {
+                    "ls": "read",
+                    "read_file": "read",
+                    "write_todos": "read",
+                    "ask_user_question": "read",
+                },
+                "remember_choices": True,
+            },
+        },
+    },
+    {
+        "id": "office",
+        "name": "office",
+        "version": "1.0.0",
+        "config": {
+            "description": "办公智能体（docx/xlsx/pptx 等办公任务）",
+            "system_prompt": (
+                "You are the freestudio office agent. Assist with document, spreadsheet and "
+                "presentation tasks inside the workspace; verify outputs before finishing."
+            ),
+            "skills": [],
+            "tools": ["ls", "read_file", "write_file", "write_todos", "ask_user_question"],
+            "tool_permission": {
+                "mode": "strict",
+                "default_risk": "high",
+                "risk_levels": {
+                    "ls": "read",
+                    "read_file": "read",
+                    "write_todos": "read",
+                    "ask_user_question": "read",
+                    "write_file": "write",
+                },
+                "remember_choices": True,
+            },
+        },
+    },
+    {
+        "id": "research",
+        "name": "research",
+        "version": "1.0.0",
+        "config": {
+            "description": "科研、计算与论文相关智能体",
+            "system_prompt": (
+                "You are the freestudio research agent. Support research, calculation and "
+                "paper-related work; cite sources and state assumptions clearly."
+            ),
+            "skills": [],
+            "tools": ["ls", "read_file", "write_file", "write_todos", "ask_user_question"],
+            "tool_permission": {
+                "mode": "strict",
+                "default_risk": "high",
+                "risk_levels": {
+                    "ls": "read",
+                    "read_file": "read",
+                    "write_todos": "read",
+                    "ask_user_question": "read",
+                    "write_file": "write",
+                },
+                "remember_choices": True,
+            },
+        },
+    },
+]
+
+
+class AgentService:
+    def __init__(self, db: Database, paths: StoragePaths) -> None:
+        self.db = db
+        self.paths = paths
+
+    # -- templates ----------------------------------------------------------
+
+    def seed_builtin_templates(self) -> None:
+        now = _now()
+        with self.db.connection() as conn:
+            for template in BUILTIN_TEMPLATES:
+                conn.execute(
+                    "INSERT INTO agent_templates("
+                    "id, name, kind, version, source_template_id, config_json, "
+                    "created_at, updated_at) "
+                    "VALUES(?, ?, 'builtin', ?, NULL, ?, ?, ?) "
+                    "ON CONFLICT(id) DO UPDATE SET "
+                    "name=excluded.name, version=excluded.version, "
+                    "config_json=excluded.config_json, updated_at=excluded.updated_at",
+                    (
+                        template["id"],
+                        template["name"],
+                        template["version"],
+                        json.dumps(template["config"], ensure_ascii=False),
+                        now,
+                        now,
+                    ),
+                )
+            conn.commit()
+
+    def list_templates(self) -> list[TemplateOut]:
+        with self.db.connection() as conn:
+            rows = conn.execute(
+                "SELECT * FROM agent_templates WHERE kind='builtin' ORDER BY rowid"
+            ).fetchall()
+        return [
+            TemplateOut(
+                id=row["id"],
+                name=row["name"],
+                version=row["version"],
+                description=json.loads(row["config_json"]).get("description", ""),
+                config=json.loads(row["config_json"]),
+            )
+            for row in rows
+        ]
+
+    def get_template_row(self, template_id: str) -> Any:
+        with self.db.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM agent_templates WHERE id=?", (template_id,)
+            ).fetchone()
+        if row is None:
+            raise ApiError(code="not_found", message="模板不存在", status_code=404)
+        return row
+
+    # -- agents -------------------------------------------------------------
+
+    def get_agent_row(self, agent_id: str) -> Any:
+        with self.db.connection() as conn:
+            row = conn.execute("SELECT * FROM agents WHERE id=?", (agent_id,)).fetchone()
+        if row is None:
+            raise ApiError(code="not_found", message="Agent 不存在", status_code=404)
+        return row
+
+    def agent_dir(self, agent_id: str) -> Path:
+        return self.paths.root / "agents" / agent_id
+
+    def read_agent_config(self, agent_id: str) -> dict[str, Any]:
+        row = self.get_agent_row(agent_id)
+        path = self.paths.root / str(row["config_path"]) / "agent.json"
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ApiError(
+                code="storage.agent_config_invalid",
+                message=f"无法读取 Agent 配置: {exc}",
+                status_code=500,
+            ) from exc
+        return data if isinstance(data, dict) else {}
+
+    @staticmethod
+    def _agent_out(row: Any) -> AgentOut:
+        return AgentOut(
+            id=row["id"],
+            name=row["name"],
+            type=row["type"],
+            template_id=row["template_id"],
+            template_version=row["template_version"],
+            config_path=row["config_path"],
+            enabled=bool(row["enabled"]),
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+        )
+
+    def list_agents(self) -> list[AgentOut]:
+        with self.db.connection() as conn:
+            rows = conn.execute("SELECT * FROM agents ORDER BY created_at, id").fetchall()
+        return [self._agent_out(row) for row in rows]
+
+    def get_agent(self, agent_id: str) -> AgentOut:
+        return self._agent_out(self.get_agent_row(agent_id))
+
+    def create_agent(self, payload: AgentCreate) -> AgentOut:
+        template = self.get_template_row(payload.template_id)
+        template_config = json.loads(template["config_json"])
+        agent_id = f"agt_{uuid.uuid4().hex[:16]}"
+        key = name_key(payload.name)
+        with self.db.connection() as conn:
+            existing = conn.execute("SELECT id FROM agents WHERE name_key=?", (key,)).fetchone()
+        if existing is not None:
+            raise ApiError(
+                code="conflict",
+                message="已存在同名 Agent（大小写不敏感）",
+                status_code=409,
+            )
+
+        agent_dir = self.agent_dir(agent_id)
+        workspace_dir = agent_dir / "default_workspace"
+        skills_dir = agent_dir / "skills"
+        workspace_dir.mkdir(parents=True, exist_ok=True)
+        skills_dir.mkdir(parents=True, exist_ok=True)
+        config = dict(template_config)
+        config.update(
+            {
+                "id": agent_id,
+                "name": payload.name,
+                "type": "main",
+                "template_id": template["id"],
+                "template_version": template["version"],
+                "system_prompt": payload.system_prompt or template_config.get("system_prompt", ""),
+                "model_pk": payload.model_pk,
+            }
+        )
+        config_path = f"agents/{agent_id}"
+        (agent_dir / "agent.json").write_text(
+            json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+
+        now = _now()
+        workspace_id = f"wsp_{uuid.uuid4().hex[:16]}"
+        try:
+            with self.db.connection() as conn:
+                conn.execute(
+                    "INSERT INTO agents("
+                    "id, name, name_key, type, template_id, template_version, config_path, "
+                    "enabled, created_at, updated_at) VALUES(?, ?, ?, 'main', ?, ?, ?, 1, ?, ?)",
+                    (
+                        agent_id,
+                        payload.name,
+                        key,
+                        template["id"],
+                        template["version"],
+                        config_path,
+                        now,
+                        now,
+                    ),
+                )
+                conn.execute(
+                    "INSERT INTO workspaces("
+                    "id, agent_id, kind, path, is_active, created_at, updated_at) "
+                    "VALUES(?, ?, 'default', ?, 1, ?, ?)",
+                    (workspace_id, agent_id, "default_workspace", now, now),
+                )
+                conn.commit()
+        except Exception:
+            shutil.rmtree(agent_dir, ignore_errors=True)
+            raise
+        return self.get_agent(agent_id)
+
+    def delete_agent(self, agent_id: str) -> None:
+        row = self.get_agent_row(agent_id)
+        with self.db.connection() as conn:
+            conn.execute("DELETE FROM agents WHERE id=?", (agent_id,))
+            conn.commit()
+        agent_dir = self.paths.root / str(row["config_path"])
+        shutil.rmtree(agent_dir, ignore_errors=True)
+
+    # -- workspaces ---------------------------------------------------------
+
+    def active_workspace(self, agent_id: str) -> tuple[str, Path]:
+        with self.db.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM workspaces WHERE agent_id=? AND is_active=1 "
+                "ORDER BY created_at LIMIT 1",
+                (agent_id,),
+            ).fetchone()
+        if row is None:
+            raise ApiError(
+                code="storage.workspace_missing",
+                message="Agent 没有可用工作区",
+                status_code=500,
+            )
+        agent_dir = self.agent_dir(agent_id)
+        if row["kind"] == "default":
+            path = agent_dir / str(row["path"])
+        else:
+            path = Path(str(row["path"]))
+        return str(row["id"]), path
+
+    # -- sessions -----------------------------------------------------------
+
+    @staticmethod
+    def _session_out(row: Any) -> SessionOut:
+        return SessionOut(
+            id=row["id"],
+            agent_id=row["agent_id"],
+            workspace_id=row["workspace_id"],
+            title=row["title"],
+            status=row["status"],
+            parent_session_id=row["parent_session_id"],
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+        )
+
+    def list_sessions(self, agent_id: str) -> list[SessionOut]:
+        self.get_agent_row(agent_id)
+        with self.db.connection() as conn:
+            rows = conn.execute(
+                "SELECT * FROM sessions WHERE agent_id=? ORDER BY created_at DESC",
+                (agent_id,),
+            ).fetchall()
+        return [self._session_out(row) for row in rows]
+
+    def get_session_row(self, session_id: str) -> Any:
+        with self.db.connection() as conn:
+            row = conn.execute("SELECT * FROM sessions WHERE id=?", (session_id,)).fetchone()
+        if row is None:
+            raise ApiError(code="not_found", message="会话不存在", status_code=404)
+        return row
+
+    def get_session(self, session_id: str) -> SessionOut:
+        return self._session_out(self.get_session_row(session_id))
+
+    def create_session(self, agent_id: str, payload: SessionCreate) -> SessionOut:
+        self.get_agent_row(agent_id)
+        workspace_id, _ = self.active_workspace(agent_id)
+        session_id = f"ses_{uuid.uuid4().hex[:16]}"
+        now = _now()
+        with self.db.connection() as conn:
+            conn.execute(
+                "INSERT INTO sessions("
+                "id, agent_id, workspace_id, title, status, parent_session_id, last_seq, "
+                "created_at, updated_at) VALUES(?, ?, ?, ?, 'idle', NULL, 0, ?, ?)",
+                (
+                    session_id,
+                    agent_id,
+                    workspace_id,
+                    payload.title or "新会话",
+                    now,
+                    now,
+                ),
+            )
+            conn.commit()
+        return self.get_session(session_id)
