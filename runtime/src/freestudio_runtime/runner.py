@@ -24,7 +24,7 @@ from freechain.agents.middleware import (
     validate_interaction_response,
 )
 from freechain.chat_models import BaseChatModel, OpenAIChatModel
-from freechain.messages import HumanMessage
+from freechain.messages import HumanMessage, ToolMessage
 from freechain.persistence import register_message_types
 from freegraph.persistence import SqliteSaver
 
@@ -573,6 +573,15 @@ class AgentRunner:
                         }.get(status)
                         if follow_up:
                             events.append((follow_up, payload_base))
+                    elif (
+                        existing["status"] == "cancelled"
+                        and existing["result_json"] is None
+                        and result is not None
+                    ):
+                        conn.execute(
+                            "UPDATE tool_calls SET result_json=?, finished_at=? WHERE id=?",
+                            (result_json, now, call_id),
+                        )
                     elif existing["status"] != status or existing["result_json"] != result_json:
                         finished_at = now if result is not None else existing["finished_at"]
                         conn.execute(
@@ -606,6 +615,68 @@ class AgentRunner:
             conn.commit()
         for event_type, payload in events:
             self._append_event(session_id, event_type, payload, run_id)
+
+    def _repair_dangling_tool_calls(self, session_id: str, graph: Any) -> int:
+        """Append synthetic error results for cancelled tool calls left in checkpoints."""
+        state = graph.get_state({"configurable": {"thread_id": session_id}})
+        values = getattr(state, "values", {}) or {}
+        messages = values.get("messages", []) if isinstance(values, dict) else []
+        result_ids = {
+            str(getattr(message, "tool_call_id", ""))
+            for message in messages
+            if getattr(message, "type", None) == "tool"
+        }
+        missing: list[tuple[str, str]] = []
+        for message in messages:
+            if getattr(message, "type", None) != "ai":
+                continue
+            for call in getattr(message, "tool_calls", None) or []:
+                if not isinstance(call, dict):
+                    continue
+                call_id = call.get("id")
+                if isinstance(call_id, str) and call_id and call_id not in result_ids:
+                    missing.append((call_id, str(call.get("name") or "tool")))
+        if not missing:
+            return 0
+        with self.db.connection() as conn:
+            pending_ids = {
+                str(row["tool_call_id"])
+                for row in conn.execute(
+                    "SELECT tool_call_id FROM interactions WHERE session_id=? AND status='pending'",
+                    (session_id,),
+                ).fetchall()
+                if row["tool_call_id"]
+            }
+        repair = [(call_id, name) for call_id, name in missing if call_id not in pending_ids]
+        if not repair:
+            return 0
+        synthetic = [
+            ToolMessage(
+                content=(
+                    f"[Tool call {name} was not executed because the previous run was cancelled.]"
+                ),
+                tool_call_id=call_id,
+                status="error",
+                id=f"cancelled-{call_id}",
+            )
+            for call_id, name in repair
+        ]
+        sanitized_messages = [*messages, *synthetic]
+        with self.db.connection() as conn:
+            conn.execute("DELETE FROM writes WHERE thread_id=?", (session_id,))
+            conn.execute("DELETE FROM checkpoints WHERE thread_id=?", (session_id,))
+            conn.commit()
+        graph.update_state(
+            {"configurable": {"thread_id": session_id}},
+            {"messages": sanitized_messages},
+        )
+        logger.info(
+            "repaired dangling tool calls session=%s count=%s ids=%s",
+            session_id,
+            len(synthetic),
+            [call_id for call_id, _ in repair],
+        )
+        return len(synthetic)
 
     def _pending_interrupt_payload(self, graph: Any, session_id: str) -> dict[str, Any] | None:
         state = graph.get_state({"configurable": {"thread_id": session_id}})
@@ -796,6 +867,17 @@ class AgentRunner:
 
     def run_prompt(self, session_id: str, content: str) -> PromptOut:
         session = self.agents.get_session_row(session_id)
+        with self.db.connection() as conn:
+            pending_interaction = conn.execute(
+                "SELECT id FROM interactions WHERE session_id=? AND status='pending' LIMIT 1",
+                (session_id,),
+            ).fetchone()
+        if pending_interaction is not None:
+            raise ApiError(
+                code="conflict.pending_interaction",
+                message="当前会话有待处理的交互，请先完成审批或回答",
+                status_code=409,
+            )
         agent_id = str(session["agent_id"])
         agent_config = self.agents.read_agent_config(agent_id)
         _workspace_id, workspace = self.agents.active_workspace(agent_id)
@@ -838,6 +920,7 @@ class AgentRunner:
             graph, _provider_row, _model_row = self.build_agent(
                 agent_config, workspace, cancel_event
             )
+            self._repair_dangling_tool_calls(session_id, graph)
             result = graph.invoke(
                 {"messages": [HumanMessage(content=content)]},
                 config={"configurable": {"thread_id": session_id}},
