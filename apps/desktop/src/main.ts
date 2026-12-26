@@ -6,7 +6,15 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 
-import { app, BrowserWindow, dialog, ipcMain, shell, type OpenDialogOptions } from "electron";
+import {
+  app,
+  BrowserWindow,
+  clipboard,
+  dialog,
+  ipcMain,
+  shell,
+  type OpenDialogOptions,
+} from "electron";
 
 const RUNTIME_HOST = "127.0.0.1";
 const DEFAULT_RUNTIME_PORT = 20001;
@@ -476,6 +484,13 @@ void app.whenReady().then(async () => {
     const window = ensureAgentBrowserWindow();
     window.show();
     window.focus();
+    return true;
+  });
+  ipcMain.handle("freestudio:write-clipboard", (_event, text: unknown) => {
+    if (typeof text !== "string") {
+      return false;
+    }
+    clipboard.writeText(text);
     return true;
   });
   ipcMain.handle("freestudio:select-directory", async () => {

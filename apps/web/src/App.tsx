@@ -75,6 +75,71 @@ function readImageFile(file: File): Promise<PendingImage> {
   });
 }
 
+function legacyCopyText(text: string): boolean {
+  try {
+    const textarea = document.createElement("textarea");
+    textarea.value = text;
+    textarea.setAttribute("readonly", "");
+    textarea.style.position = "fixed";
+    textarea.style.top = "0";
+    textarea.style.left = "-9999px";
+    textarea.style.opacity = "0";
+    const previousFocus = document.activeElement;
+    document.body.appendChild(textarea);
+    textarea.focus({ preventScroll: true });
+    textarea.select();
+    textarea.setSelectionRange(0, textarea.value.length);
+    let handled = false;
+    const onCopy = (event: ClipboardEvent): void => {
+      if (!event.clipboardData) {
+        return;
+      }
+      event.clipboardData.setData("text/plain", text);
+      event.preventDefault();
+      handled = true;
+    };
+    document.addEventListener("copy", onCopy, true);
+    let copied = false;
+    try {
+      copied = document.execCommand("copy");
+    } finally {
+      document.removeEventListener("copy", onCopy, true);
+      document.body.removeChild(textarea);
+      if (previousFocus instanceof HTMLElement) {
+        previousFocus.focus({ preventScroll: true });
+      }
+    }
+    return copied || handled;
+  } catch {
+    return false;
+  }
+}
+
+async function writeClipboardText(text: string): Promise<boolean> {
+  if (window.freestudio?.writeClipboard) {
+    try {
+      if (await window.freestudio.writeClipboard(text)) {
+        return true;
+      }
+    } catch {
+      // Fall through to browser clipboard implementations.
+    }
+  }
+  // Run the synchronous path first so it still has the click's user activation.
+  if (legacyCopyText(text)) {
+    return true;
+  }
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 function clampSidebarWidth(width: number): number {
   return Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, Math.round(width)));
 }
@@ -160,49 +225,26 @@ function CopyRawButton({
   tooltip: string;
   align: "left" | "right";
 }): ReactElement {
-  const [copied, setCopied] = useState(false);
-  const currentTooltip = copied ? "已复制" : tooltip;
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
+  const currentTooltip =
+    copyState === "copied" ? "已复制" : copyState === "failed" ? "复制失败" : tooltip;
 
   async function copyText(): Promise<void> {
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(text);
-      } else {
-        const textarea = document.createElement("textarea");
-        textarea.value = text;
-        textarea.style.position = "fixed";
-        textarea.style.opacity = "0";
-        document.body.appendChild(textarea);
-        textarea.select();
-        document.execCommand("copy");
-        document.body.removeChild(textarea);
-      }
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
-    } catch {
-      const textarea = document.createElement("textarea");
-      textarea.value = text;
-      textarea.style.position = "fixed";
-      textarea.style.opacity = "0";
-      document.body.appendChild(textarea);
-      textarea.select();
-      document.execCommand("copy");
-      document.body.removeChild(textarea);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
-    }
+    const copied = await writeClipboardText(text);
+    setCopyState(copied ? "copied" : "failed");
+    window.setTimeout(() => setCopyState("idle"), copied ? 1500 : 1800);
   }
 
   return (
     <div className={`message-actions message-actions-${align}`}>
       <button
         type="button"
-        className="message-action-button"
+        className={`message-action-button${copyState === "failed" ? " failed" : ""}`}
         aria-label={currentTooltip}
         data-tooltip={currentTooltip}
         onClick={() => void copyText()}
       >
-        {copied ? (
+        {copyState === "copied" ? (
           <svg
             width="14"
             height="14"
