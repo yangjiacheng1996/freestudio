@@ -619,10 +619,14 @@ export function App(): ReactElement {
           <form className="composer" onSubmit={handleSendPrompt}>
             <textarea
               rows={3}
-              placeholder="输入消息..."
+              placeholder={
+                interactions.length > 0
+                  ? "请先完成上方的审批或回答..."
+                  : "输入消息..."
+              }
               value={prompt}
               onChange={(event) => setPrompt(event.target.value)}
-              disabled={!activeSessionId || sending}
+              disabled={!activeSessionId || sending || interactions.length > 0}
             />
             <div className="composer-actions">
               {sending ? (
@@ -635,7 +639,10 @@ export function App(): ReactElement {
                   {stopping ? "停止中..." : "停止"}
                 </button>
               ) : null}
-              <button type="submit" disabled={!activeSessionId || sending}>
+              <button
+                type="submit"
+                disabled={!activeSessionId || sending || interactions.length > 0}
+              >
                 {sending ? "执行中..." : "发送"}
               </button>
             </div>
