@@ -152,6 +152,13 @@ class AgentCreate(ApiModel):
     system_prompt: str | None = None
 
 
+class AgentUpdate(ApiModel):
+    name: str | None = Field(default=None, min_length=1, max_length=128)
+    model_pks: list[str] | None = None
+    default_model_pk: str | None = None
+    system_prompt: str | None = None
+
+
 class AgentOut(ApiModel):
     id: str
     name: str
@@ -162,6 +169,13 @@ class AgentOut(ApiModel):
     enabled: bool
     created_at: str
     updated_at: str
+
+
+class AgentDetailOut(AgentOut):
+    model_pks: list[str]
+    default_model_pk: str | None
+    system_prompt: str
+    template_system_prompt: str
 
 
 class SessionCreate(ApiModel):
