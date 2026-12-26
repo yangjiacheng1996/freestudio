@@ -151,17 +151,31 @@ def create_app(home: Path | None = None, storage_root: Path | None = None) -> Fa
 
     @app.middleware("http")
     async def auth_headers_and_origin(request: Request, call_next):  # type: ignore[no-untyped-def]
-        if request.url.path.startswith("/api/"):
-            origin = request.headers.get("origin")
-            if not is_allowed_origin(origin):
-                error = origin_rejected_error()
-                return JSONResponse(
-                    status_code=error.status_code,
-                    content=error.to_payload(),
-                    headers={INSTANCE_HEADER: identity.instance_id},
-                )
-        response: Response = await call_next(request)
+        origin = request.headers.get("origin")
+        is_api = request.url.path.startswith("/api/")
+        if is_api and not is_allowed_origin(origin):
+            error = origin_rejected_error()
+            return JSONResponse(
+                status_code=error.status_code,
+                content=error.to_payload(),
+                headers={INSTANCE_HEADER: identity.instance_id},
+            )
+        is_preflight = request.method == "OPTIONS" and is_api
+        response: Response = Response(status_code=204) if is_preflight else await call_next(request)
         response.headers[INSTANCE_HEADER] = identity.instance_id
+        if origin is not None and is_allowed_origin(origin):
+            response.headers["Access-Control-Allow-Origin"] = origin
+            response.headers["Vary"] = "Origin"
+            response.headers["Access-Control-Expose-Headers"] = INSTANCE_HEADER
+            if is_preflight:
+                response.headers["Access-Control-Allow-Methods"] = (
+                    "GET, POST, PATCH, DELETE, OPTIONS"
+                )
+                requested_headers = request.headers.get("access-control-request-headers")
+                response.headers["Access-Control-Allow-Headers"] = (
+                    requested_headers or f"Authorization, Content-Type, {INSTANCE_HEADER}"
+                )
+                response.headers["Access-Control-Max-Age"] = "600"
         return response
 
     @app.get("/api/v1/ping")
