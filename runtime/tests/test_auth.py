@@ -66,6 +66,38 @@ def test_origin_rejection_and_rate_limit(tmp_path: Path) -> None:
         assert limited.json()["error"]["code"] == "auth.rate_limited"
 
 
+def test_cors_allows_local_and_file_origins(runtime_env) -> None:  # type: ignore[no-untyped-def]
+    client, headers, _identity, _home = runtime_env
+    preflight = client.options(
+        "/api/v1/health",
+        headers={
+            "Origin": "null",
+            "Access-Control-Request-Method": "GET",
+            "Access-Control-Request-Headers": "authorization,x-freestudio-instance",
+        },
+    )
+    assert preflight.status_code == 204
+    assert preflight.headers["access-control-allow-origin"] == "null"
+    allowed_headers = preflight.headers["access-control-allow-headers"].lower()
+    assert "authorization" in allowed_headers
+    assert "x-freestudio-instance" in allowed_headers
+
+    health = client.get(
+        "/api/v1/health",
+        headers={**headers, "Origin": "http://localhost:5173"},
+    )
+    assert health.status_code == 200
+    assert health.headers["access-control-allow-origin"] == "http://localhost:5173"
+    assert health.headers["access-control-expose-headers"] == INSTANCE_HEADER
+
+    rejected = client.get(
+        "/api/v1/health",
+        headers={**headers, "Origin": "http://localhost.evil.example"},
+    )
+    assert rejected.status_code == 403
+    assert "access-control-allow-origin" not in rejected.headers
+
+
 def test_storage_endpoint_returns_pointer_and_schema_version(runtime_env) -> None:  # type: ignore[no-untyped-def]
     client, headers, _identity, home = runtime_env
     response = client.get("/api/v1/storage", headers=headers)

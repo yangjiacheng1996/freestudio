@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent, type ReactElement } from "react";
 
+import { InitializationScreen } from "./InitializationScreen";
 import { InteractionForm } from "./InteractionForm";
 import { useAppStore } from "./store";
 
@@ -23,27 +24,43 @@ export function App(): ReactElement {
   const sendPrompt = useAppStore((state) => state.sendPrompt);
   const replyInteraction = useAppStore((state) => state.replyInteraction);
 
-  const [baseUrl, setBaseUrl] = useState("http://127.0.0.1:48731");
+  const [baseUrl, setBaseUrl] = useState("http://127.0.0.1:20001");
   const [instanceId, setInstanceId] = useState("");
   const [token, setToken] = useState("");
   const [agentName, setAgentName] = useState("");
   const [templateId, setTemplateId] = useState("code");
   const [prompt, setPrompt] = useState("");
+  const [initPhase, setInitPhase] = useState("正在启动本地运行时并读取实例信息...");
+  const [bootstrapAttempt, setBootstrapAttempt] = useState(0);
+  const bridgeAvailable = Boolean(window.freestudio?.getConnection);
 
   useEffect(() => {
     const bridge = window.freestudio;
     if (!bridge?.getConnection) {
       return;
     }
+    let cancelled = false;
+    setInitPhase("正在启动本地运行时并读取实例信息...");
     void (async () => {
       try {
         const connection = await bridge.getConnection();
+        if (cancelled) {
+          return;
+        }
+        setInitPhase("正在校验实例身份并加载智能体与模板...");
         await connect(connection);
       } catch (caught) {
-        console.error("Electron runtime connection failed", caught);
+        if (!cancelled) {
+          useAppStore.setState({
+            error: caught instanceof Error ? caught.message : String(caught),
+          });
+        }
       }
     })();
-  }, [connect]);
+    return () => {
+      cancelled = true;
+    };
+  }, [connect, bootstrapAttempt]);
 
   function handleManualConnect(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
@@ -73,6 +90,20 @@ export function App(): ReactElement {
     }
     setPrompt("");
     void sendPrompt(content);
+  }
+
+  if (!client && bridgeAvailable) {
+    return (
+      <InitializationScreen
+        phase={initPhase}
+        error={error}
+        onRetry={() => {
+          useAppStore.setState({ error: null, status: "正在重新初始化..." });
+          setInitPhase("正在重新启动本地运行时...");
+          setBootstrapAttempt((attempt) => attempt + 1);
+        }}
+      />
+    );
   }
 
   if (!client) {

@@ -13,7 +13,14 @@ from typing import Any
 DEFAULT_STORAGE_DIRNAME = ".freestudio"
 POINTER_FILENAME = ".freestudio.toml"
 
-CONFIG_ORDER = ("storage_dir", "instance_id", "token", "created_at")
+CONFIG_ORDER = (
+    "storage_dir",
+    "runtime_host",
+    "runtime_port",
+    "instance_id",
+    "token",
+    "created_at",
+)
 
 
 class StorageConfigError(RuntimeError):
@@ -134,6 +141,17 @@ def write_pointer_atomic(home: Path, storage_dir: Path) -> Path:
         existing = read_config_file(home)
     existing["storage_dir"] = str(storage_dir)
     return write_config_atomic(home, {key: str(value) for key, value in existing.items()})
+
+
+def update_runtime_endpoint(home: Path, host: str, port: int) -> None:
+    """Persist the active local runtime host/port into ~/.freestudio.toml."""
+    existing: dict[str, Any] = {}
+    if pointer_path(home).exists():
+        existing = read_config_file(home)
+    values = {key: str(value) for key, value in existing.items()}
+    values["runtime_host"] = host
+    values["runtime_port"] = str(port)
+    write_config_atomic(home, values)
 
 
 def load_storage_dir(home: Path) -> Path:
