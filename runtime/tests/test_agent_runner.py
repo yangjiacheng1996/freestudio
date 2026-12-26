@@ -592,6 +592,78 @@ def test_cancelled_dangling_tool_call_is_repaired_before_next_prompt(
         )
 
 
+def test_question_options_limited_to_four_and_custom_answer(tmp_path: Path) -> None:
+    app, headers, _home = _setup_runtime(tmp_path)
+    with TestClient(app) as client:
+        model_pk = _create_provider_and_model(client, headers)
+        agent = client.post(
+            "/api/v1/agents",
+            headers=headers,
+            json={"name": "Question UI", "template_id": "code", "model_pk": model_pk},
+        ).json()
+        session = client.post(
+            f"/api/v1/agents/{agent['id']}/sessions",
+            headers=headers,
+            json={"title": "Question UI"},
+        ).json()
+        fake_model = FakeChatModel(
+            [
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "id": "call_ask",
+                            "name": "ask_user_question",
+                            "args": {
+                                "questions": [
+                                    {
+                                        "id": "choice",
+                                        "label": "Pick one",
+                                        "type": "single_select",
+                                        "options": [
+                                            {"value": f"o{i}", "label": f"Option {i}"}
+                                            for i in range(6)
+                                        ],
+                                        "allow_custom": False,
+                                    }
+                                ]
+                            },
+                        }
+                    ],
+                ),
+                AIMessage(content="answered"),
+            ]
+        )
+        app.state.runner.model_factory = lambda _config, _provider, _model: fake_model
+        result = client.post(
+            f"/api/v1/sessions/{session['id']}/prompt",
+            headers=headers,
+            json={"content": "ask me a question"},
+        )
+        assert result.status_code == 200, result.text
+        interaction = result.json()["interaction"]
+        request = interaction["request"]
+        assert request["title"] == "需要你的回答"
+        question = request["questions"][0]
+        assert len(question["options"]) == 4
+        assert question["allow_custom"] is True
+        assert question["options"][0]["value"] == "o0"
+
+        replied = client.post(
+            f"/api/v1/interactions/{interaction['id']}/reply",
+            headers=headers,
+            json={
+                "version": 1,
+                "id": interaction["id"],
+                "cancelled": False,
+                "answers": {"choice": "我的自定义答案"},
+            },
+        )
+        assert replied.status_code == 200, replied.text
+        assert replied.json()["status"] == "completed"
+        assert replied.json()["content"] == "answered"
+
+
 def test_delete_agent_removes_agent_and_files(tmp_path: Path) -> None:
     app, headers, home = _setup_runtime(tmp_path)
     with TestClient(app) as client:
