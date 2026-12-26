@@ -77,7 +77,8 @@
 | GET | `/templates` | 内置模板（code/general/office/research）及版本 |
 | POST | `/agents` | 基于模板创建 Agent，或使用自定义配置 |
 | GET | `/agents` | Agent 列表（含类型 main/sub、模板来源/版本） |
-| GET/PATCH/DELETE | `/agents/{id}` | Agent 详情/修改/删除 |
+| GET/PATCH/DELETE | `/agents/{id}` | Agent 详情/修改/删除；PATCH 支持 `name`、`model_pks`、`default_model_pk`、`system_prompt` |
+| GET | `/agents/{id}/config` | Agent 可编辑配置：已选模型、默认模型、系统提示词、模板默认提示词、模板来源/版本 |
 | POST | `/agents/{id}/clone` | fork/复制为自定义 Agent |
 | GET/PUT | `/agents/{id}/tools` | 工具清单、开关（自定义/Skills）与权限策略配置 |
 | GET/PUT | `/agents/{id}/tool-permissions` | 独立工具权限页面数据：风险等级映射、审批模式（strict/smart/loose）、记住选择开关 |
