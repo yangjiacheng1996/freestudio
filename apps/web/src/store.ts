@@ -25,6 +25,7 @@ interface AppState {
   client: RuntimeClient | null;
   status: string;
   error: string | null;
+  alertMessage: string | null;
   templates: TemplateApiModel[];
   agents: AgentApiModel[];
   sessions: SessionApiModel[];
@@ -41,9 +42,12 @@ interface AppState {
   selectAgent(agentId: string): Promise<void>;
   createAgent(name: string, templateId: string): Promise<void>;
   createSession(title?: string): Promise<void>;
+  renameSession(sessionId: string, title: string): Promise<void>;
+  deleteSession(sessionId: string): Promise<void>;
   selectSession(sessionId: string): Promise<void>;
   refreshSession(): Promise<void>;
   sendPrompt(content: string): Promise<void>;
+  clearAlert(): void;
   replyInteraction(interactionId: string, reply: Parameters<RuntimeClient["replyInteraction"]>[1]): Promise<void>;
 }
 
@@ -51,6 +55,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   client: null,
   status: "未连接 runtime",
   error: null,
+  alertMessage: null,
   templates: [],
   agents: [],
   sessions: [],
@@ -163,8 +168,67 @@ export const useAppStore = create<AppState>((set, get) => ({
       set({ sessions, error: null });
       await get().selectSession(session.id);
     } catch (error) {
+      if (
+        error instanceof RuntimeApiError &&
+        (error.code === "conflict.blank_session" || error.code === "conflict.session_title")
+      ) {
+        set({ alertMessage: error.message });
+      } else {
+        set({ error: formatError(error) });
+      }
+    }
+  },
+
+  async renameSession(sessionId, title) {
+    const { client, activeAgentId } = get();
+    if (!client) {
+      return;
+    }
+    try {
+      await client.renameSession(sessionId, title);
+      if (activeAgentId) {
+        const sessions = await client.listSessions(activeAgentId);
+        set({ sessions, error: null, alertMessage: null });
+      }
+    } catch (error) {
+      if (error instanceof RuntimeApiError && error.code === "conflict.session_title") {
+        set({ alertMessage: error.message });
+      } else {
+        set({ error: formatError(error) });
+      }
+    }
+  },
+
+  async deleteSession(sessionId) {
+    const { client, activeAgentId, activeSessionId } = get();
+    if (!client) {
+      return;
+    }
+    try {
+      await client.deleteSession(sessionId);
+      if (activeSessionId === sessionId) {
+        get().streamAbort?.abort();
+        set({
+          activeSessionId: null,
+          messages: [],
+          interactions: [],
+          streamAbort: null,
+        });
+      }
+      if (activeAgentId) {
+        const sessions = await client.listSessions(activeAgentId);
+        set({ sessions, error: null });
+        if (activeSessionId === sessionId && sessions[0]) {
+          await get().selectSession(sessions[0].id);
+        }
+      }
+    } catch (error) {
       set({ error: formatError(error) });
     }
+  },
+
+  clearAlert() {
+    set({ alertMessage: null });
   },
 
   async selectSession(sessionId) {

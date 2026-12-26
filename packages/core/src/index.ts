@@ -24,6 +24,42 @@ export interface ProviderApiModel {
   updated_at: string;
 }
 
+export interface ModelApiModel {
+  id: string;
+  provider_id: string;
+  model_id: string;
+  display_name: string;
+  context_length: number;
+  max_output: number | null;
+  capabilities: Record<string, unknown>;
+  reasoning_efforts: string[];
+  default_reasoning_effort: string | null;
+  settings: Record<string, unknown>;
+  enabled: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateModelInput {
+  provider_id: string;
+  model_id: string;
+  display_name: string;
+  context_length: number;
+  max_output?: number | null;
+  capabilities?: Record<string, unknown>;
+  reasoning_efforts?: string[];
+  default_reasoning_effort?: string | null;
+  settings?: Record<string, unknown>;
+  enabled?: boolean;
+}
+
+export interface ProviderTestResult {
+  ok: boolean;
+  status_code: number | null;
+  latency_ms: number;
+  message: string;
+}
+
 export interface CreateProviderInput {
   name: string;
   base_url: string;
@@ -256,6 +292,52 @@ export class RuntimeClient {
     });
   }
 
+  async updateProvider(
+    providerId: string,
+    input: Partial<CreateProviderInput>,
+  ): Promise<ProviderApiModel> {
+    return this.request<ProviderApiModel>(`/providers/${providerId}`, {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async deleteProvider(providerId: string): Promise<void> {
+    await this.request<void>(`/providers/${providerId}`, { method: "DELETE" });
+  }
+
+  async testProvider(providerId: string): Promise<ProviderTestResult> {
+    return this.request<ProviderTestResult>(`/providers/${providerId}/test`, {
+      method: "POST",
+    });
+  }
+
+  async listModels(providerId?: string): Promise<ModelApiModel[]> {
+    const query = providerId ? `?provider_id=${encodeURIComponent(providerId)}` : "";
+    return this.request<ModelApiModel[]>(`/models${query}`);
+  }
+
+  async createModel(providerId: string, input: CreateModelInput): Promise<ModelApiModel> {
+    return this.request<ModelApiModel>(`/providers/${providerId}/models`, {
+      method: "POST",
+      body: JSON.stringify({ ...input, provider_id: providerId }),
+    });
+  }
+
+  async updateModel(
+    modelPk: string,
+    input: Partial<Omit<CreateModelInput, "provider_id" | "model_id">>,
+  ): Promise<ModelApiModel> {
+    return this.request<ModelApiModel>(`/models/${modelPk}`, {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async deleteModel(modelPk: string): Promise<void> {
+    await this.request<void>(`/models/${modelPk}`, { method: "DELETE" });
+  }
+
   async listTemplates(): Promise<TemplateApiModel[]> {
     return this.request<TemplateApiModel[]>("/templates");
   }
@@ -280,11 +362,25 @@ export class RuntimeClient {
     return this.request<SessionApiModel[]>(`/agents/${agentId}/sessions`);
   }
 
-  async createSession(agentId: string, input: { title?: string }): Promise<SessionApiModel> {
+  async createSession(
+    agentId: string,
+    input: { title?: string | null },
+  ): Promise<SessionApiModel> {
     return this.request<SessionApiModel>(`/agents/${agentId}/sessions`, {
       method: "POST",
       body: JSON.stringify(input),
     });
+  }
+
+  async renameSession(sessionId: string, title: string): Promise<SessionApiModel> {
+    return this.request<SessionApiModel>(`/sessions/${sessionId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ title }),
+    });
+  }
+
+  async deleteSession(sessionId: string): Promise<void> {
+    await this.request<void>(`/sessions/${sessionId}`, { method: "DELETE" });
   }
 
   async listMessages(sessionId: string): Promise<MessageApiModel[]> {
