@@ -13,7 +13,15 @@ from typing import Any
 from .config import StoragePaths
 from .db import Database
 from .errors import ApiError
-from .schemas import AgentCreate, AgentOut, SessionCreate, SessionOut, TemplateOut
+from .schemas import (
+    AgentCreate,
+    AgentDetailOut,
+    AgentOut,
+    AgentUpdate,
+    SessionCreate,
+    SessionOut,
+    TemplateOut,
+)
 
 
 def _now() -> str:
@@ -279,6 +287,143 @@ class AgentService:
     def get_agent(self, agent_id: str) -> AgentOut:
         return self._agent_out(self.get_agent_row(agent_id))
 
+    def _validate_enabled_models(self, model_pks: list[str]) -> None:
+        if not model_pks:
+            return
+        placeholders = ",".join("?" for _ in model_pks)
+        with self.db.connection() as conn:
+            rows = conn.execute(
+                "SELECT m.id, m.enabled AS model_enabled, p.enabled AS provider_enabled "
+                "FROM models m JOIN provider_configs p ON p.id=m.provider_id "
+                f"WHERE m.id IN ({placeholders})",
+                tuple(model_pks),
+            ).fetchall()
+        valid_ids = {
+            str(row["id"]) for row in rows if row["model_enabled"] and row["provider_enabled"]
+        }
+        if any(pk not in valid_ids for pk in model_pks):
+            raise ApiError(
+                code="validation",
+                message="所选模型不存在或未启用",
+                status_code=422,
+            )
+
+    @staticmethod
+    def _config_model_pks(config: dict[str, Any]) -> list[str]:
+        raw = config.get("model_pks")
+        if isinstance(raw, list):
+            return [str(pk) for pk in raw if isinstance(pk, str) and pk]
+        model_pk = config.get("model_pk")
+        return [str(model_pk)] if isinstance(model_pk, str) and model_pk else []
+
+    def get_agent_detail(self, agent_id: str) -> AgentDetailOut:
+        row = self.get_agent_row(agent_id)
+        config = self.read_agent_config(agent_id)
+        template_prompt = ""
+        template_id = row["template_id"]
+        if template_id:
+            with self.db.connection() as conn:
+                template_row = conn.execute(
+                    "SELECT config_json FROM agent_templates WHERE id=?", (template_id,)
+                ).fetchone()
+            if template_row is not None:
+                template_config = json.loads(template_row["config_json"])
+                template_prompt = str(template_config.get("system_prompt", ""))
+        model_pks = self._config_model_pks(config)
+        default_pk = config.get("default_model_pk")
+        if not isinstance(default_pk, str) or default_pk not in model_pks:
+            default_pk = None
+        system_prompt = config.get("system_prompt")
+        base = self._agent_out(row)
+        return AgentDetailOut(
+            **base.model_dump(),
+            model_pks=model_pks,
+            default_model_pk=default_pk,
+            system_prompt=str(system_prompt) if system_prompt is not None else "",
+            template_system_prompt=template_prompt,
+        )
+
+    def update_agent(self, agent_id: str, payload: AgentUpdate) -> AgentDetailOut:
+        row = self.get_agent_row(agent_id)
+        config = self.read_agent_config(agent_id)
+        fields = payload.model_fields_set
+
+        new_name = str(row["name"])
+        if "name" in fields and payload.name is not None:
+            stripped = payload.name.strip()
+            if not stripped:
+                raise ApiError(
+                    code="validation",
+                    message="Agent 名称不能为空",
+                    status_code=422,
+                )
+            key = name_key(stripped)
+            with self.db.connection() as conn:
+                duplicate = conn.execute(
+                    "SELECT id FROM agents WHERE name_key=? AND id<>?",
+                    (key, agent_id),
+                ).fetchone()
+            if duplicate is not None:
+                raise ApiError(
+                    code="conflict",
+                    message="已存在同名 Agent（大小写不敏感）",
+                    status_code=409,
+                )
+            new_name = stripped
+
+        current_models = self._config_model_pks(config)
+        if "model_pks" in fields and payload.model_pks is not None:
+            new_models: list[str] = []
+            for pk in payload.model_pks:
+                if pk and pk not in new_models:
+                    new_models.append(pk)
+            self._validate_enabled_models(new_models)
+        else:
+            new_models = current_models
+
+        existing_default = config.get("default_model_pk")
+        default_pk = existing_default if isinstance(existing_default, str) else None
+        explicit_default = "default_model_pk" in fields
+        if explicit_default:
+            requested = payload.default_model_pk
+            default_pk = requested if requested else None
+        if default_pk and default_pk not in new_models:
+            if explicit_default and payload.default_model_pk:
+                raise ApiError(
+                    code="validation",
+                    message="默认模型必须在已选模型中",
+                    status_code=422,
+                )
+            default_pk = None
+        if explicit_default and payload.default_model_pk:
+            self._validate_enabled_models([payload.default_model_pk])
+
+        system_prompt = config.get("system_prompt")
+        system_prompt = str(system_prompt) if system_prompt is not None else ""
+        if "system_prompt" in fields and payload.system_prompt is not None:
+            system_prompt = payload.system_prompt
+
+        effective_default = default_pk or (new_models[0] if new_models else None)
+        config.update(
+            {
+                "name": new_name,
+                "model_pks": new_models,
+                "default_model_pk": default_pk,
+                "model_pk": effective_default,
+                "system_prompt": system_prompt,
+            }
+        )
+        config_path = self.paths.root / str(row["config_path"]) / "agent.json"
+        config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
+        now = _now()
+        with self.db.connection() as conn:
+            conn.execute(
+                "UPDATE agents SET name=?, name_key=?, updated_at=? WHERE id=?",
+                (new_name, name_key(new_name), now, agent_id),
+            )
+            conn.commit()
+        return self.get_agent_detail(agent_id)
+
     def create_agent(self, payload: AgentCreate) -> AgentOut:
         template = self.get_template_row(payload.template_id)
         selected_model_pks: list[str] = []
@@ -287,24 +432,7 @@ class AgentService:
                 selected_model_pks.append(pk)
         if not selected_model_pks and payload.model_pk:
             selected_model_pks.append(payload.model_pk)
-        if selected_model_pks:
-            placeholders = ",".join("?" for _ in selected_model_pks)
-            with self.db.connection() as conn:
-                rows = conn.execute(
-                    "SELECT m.id, m.enabled AS model_enabled, p.enabled AS provider_enabled "
-                    "FROM models m JOIN provider_configs p ON p.id=m.provider_id "
-                    f"WHERE m.id IN ({placeholders})",
-                    tuple(selected_model_pks),
-                ).fetchall()
-            valid_ids = {
-                str(row["id"]) for row in rows if row["model_enabled"] and row["provider_enabled"]
-            }
-            if any(pk not in valid_ids for pk in selected_model_pks):
-                raise ApiError(
-                    code="validation",
-                    message="所选模型不存在或未启用",
-                    status_code=422,
-                )
+        self._validate_enabled_models(selected_model_pks)
         if payload.default_model_pk and payload.default_model_pk not in selected_model_pks:
             raise ApiError(
                 code="validation",
