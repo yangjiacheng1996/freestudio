@@ -25,13 +25,16 @@ from .providers import ProviderService
 from .runner import AgentRunner
 from .schemas import (
     AgentCreate,
+    AgentDetailOut,
     AgentOut,
+    AgentUpdate,
     HealthOut,
     InteractionOut,
     InteractionReplyIn,
     MessageOut,
     ModelCreate,
     ModelOut,
+    ModelTestOut,
     ModelUpdate,
     PromptIn,
     PromptOut,
@@ -41,10 +44,14 @@ from .schemas import (
     ProviderUpdate,
     ReasoningEffortsOut,
     SessionCreate,
+    SessionInterruptOut,
     SessionOut,
     SessionUpdate,
     StorageOut,
     TemplateOut,
+    ToolCallOut,
+    ToolPermissionsOut,
+    ToolPermissionsUpdate,
 )
 from .security import (
     INSTANCE_HEADER,
@@ -246,8 +253,13 @@ def create_app(
         provider_id: str,
         payload: ProviderUpdate,
         provider_service: ProviderServiceDep,
+        agent_service: AgentServiceDep,
     ) -> ProviderOut:
-        return provider_service.update_provider(provider_id, payload)
+        updated = provider_service.update_provider(provider_id, payload)
+        if payload.enabled is False:
+            for model in provider_service.list_models(provider_id):
+                agent_service.clear_default_model(model.id)
+        return updated
 
     @app.delete(
         "/api/v1/providers/{provider_id}",
@@ -257,8 +269,12 @@ def create_app(
     def delete_provider(
         provider_id: str,
         provider_service: ProviderServiceDep,
+        agent_service: AgentServiceDep,
     ) -> Response:
+        model_ids = [model.id for model in provider_service.list_models(provider_id)]
         provider_service.delete_provider(provider_id)
+        for model_pk in model_ids:
+            agent_service.clear_default_model(model_pk)
         return Response(status_code=status.HTTP_204_NO_CONTENT)
 
     @app.post(
@@ -271,6 +287,17 @@ def create_app(
         provider_service: ProviderServiceDep,
     ) -> ProviderTestOut:
         return provider_service.test_provider(provider_id)
+
+    @app.post(
+        "/api/v1/providers/{provider_id}/models/discover",
+        response_model=list[ModelOut],
+        dependencies=[Depends(_require_auth)],
+    )
+    def discover_models(
+        provider_id: str,
+        provider_service: ProviderServiceDep,
+    ) -> list[ModelOut]:
+        return provider_service.discover_models(provider_id)
 
     @app.get(
         "/api/v1/providers/{provider_id}/models",
@@ -334,8 +361,12 @@ def create_app(
         model_pk: str,
         payload: ModelUpdate,
         provider_service: ProviderServiceDep,
+        agent_service: AgentServiceDep,
     ) -> ModelOut:
-        return provider_service.update_model(model_pk, payload)
+        updated = provider_service.update_model(model_pk, payload)
+        if payload.enabled is False:
+            agent_service.clear_default_model(model_pk)
+        return updated
 
     @app.delete(
         "/api/v1/models/{model_pk}",
@@ -345,9 +376,22 @@ def create_app(
     def delete_model(
         model_pk: str,
         provider_service: ProviderServiceDep,
+        agent_service: AgentServiceDep,
     ) -> Response:
         provider_service.delete_model(model_pk)
+        agent_service.clear_default_model(model_pk)
         return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    @app.post(
+        "/api/v1/models/{model_pk}/test",
+        response_model=ModelTestOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def test_model(
+        model_pk: str,
+        provider_service: ProviderServiceDep,
+    ) -> ModelTestOut:
+        return provider_service.test_model(model_pk)
 
     @app.get(
         "/api/v1/models/{model_pk}/reasoning-efforts",
@@ -392,6 +436,46 @@ def create_app(
     )
     def get_agent(agent_id: str, agent_service: AgentServiceDep) -> AgentOut:
         return agent_service.get_agent(agent_id)
+
+    @app.get(
+        "/api/v1/agents/{agent_id}/config",
+        response_model=AgentDetailOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def get_agent_detail(agent_id: str, agent_service: AgentServiceDep) -> AgentDetailOut:
+        return agent_service.get_agent_detail(agent_id)
+
+    @app.patch(
+        "/api/v1/agents/{agent_id}",
+        response_model=AgentDetailOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def update_agent(
+        agent_id: str,
+        payload: AgentUpdate,
+        agent_service: AgentServiceDep,
+    ) -> AgentDetailOut:
+        return agent_service.update_agent(agent_id, payload)
+
+    @app.get(
+        "/api/v1/agents/{agent_id}/tool-permissions",
+        response_model=ToolPermissionsOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def get_tool_permissions(agent_id: str, agent_service: AgentServiceDep) -> ToolPermissionsOut:
+        return agent_service.get_tool_permissions(agent_id)
+
+    @app.put(
+        "/api/v1/agents/{agent_id}/tool-permissions",
+        response_model=ToolPermissionsOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def update_tool_permissions(
+        agent_id: str,
+        payload: ToolPermissionsUpdate,
+        agent_service: AgentServiceDep,
+    ) -> ToolPermissionsOut:
+        return agent_service.update_tool_permissions(agent_id, payload)
 
     @app.delete(
         "/api/v1/agents/{agent_id}",
@@ -473,6 +557,17 @@ def create_app(
             for row in rows
         ]
 
+    @app.get(
+        "/api/v1/sessions/{session_id}/tool-calls",
+        response_model=list[ToolCallOut],
+        dependencies=[Depends(_require_auth)],
+    )
+    def list_tool_calls(
+        session_id: str,
+        runner: AgentRunnerDep,
+    ) -> list[ToolCallOut]:
+        return runner.list_tool_calls(session_id)
+
     @app.post(
         "/api/v1/sessions/{session_id}/prompt",
         response_model=PromptOut,
@@ -480,6 +575,14 @@ def create_app(
     )
     def prompt(session_id: str, payload: PromptIn, runner: AgentRunnerDep) -> PromptOut:
         return runner.run_prompt(session_id, payload.content)
+
+    @app.post(
+        "/api/v1/sessions/{session_id}/interrupt",
+        response_model=SessionInterruptOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def interrupt_session(session_id: str, runner: AgentRunnerDep) -> SessionInterruptOut:
+        return runner.request_cancel(session_id)
 
     @app.get(
         "/api/v1/sessions/{session_id}/interactions",

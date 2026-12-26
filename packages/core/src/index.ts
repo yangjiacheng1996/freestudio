@@ -60,6 +60,8 @@ export interface ProviderTestResult {
   message: string;
 }
 
+export type ModelTestResult = ProviderTestResult;
+
 export interface CreateProviderInput {
   name: string;
   base_url: string;
@@ -90,6 +92,44 @@ export interface AgentApiModel {
   updated_at: string;
 }
 
+export interface AgentDetailApiModel extends AgentApiModel {
+  model_pks: string[];
+  default_model_pk: string | null;
+  system_prompt: string;
+  template_system_prompt: string;
+}
+
+export interface UpdateAgentInput {
+  name?: string;
+  model_pks?: string[];
+  default_model_pk?: string | null;
+  system_prompt?: string;
+}
+
+export type ToolRiskLevel = "read" | "write" | "high";
+export type ToolApprovalMode = "strict" | "smart" | "loose";
+
+export interface ToolPermissionItem {
+  name: string;
+  risk_level: ToolRiskLevel;
+  configurable: boolean;
+}
+
+export interface ToolPermissionsApiModel {
+  agent_id: string;
+  mode: ToolApprovalMode;
+  default_risk: ToolRiskLevel;
+  remember_choices: boolean;
+  tools: ToolPermissionItem[];
+}
+
+export interface UpdateToolPermissionsInput {
+  mode: ToolApprovalMode;
+  default_risk: ToolRiskLevel;
+  remember_choices: boolean;
+  risk_levels: Record<string, ToolRiskLevel>;
+}
+
 export interface SessionApiModel {
   id: string;
   agent_id: string;
@@ -110,6 +150,19 @@ export interface MessageApiModel {
   status: string;
   created_at: string;
   seq: number;
+}
+
+export interface ToolCallApiModel {
+  id: string;
+  run_id: string;
+  tool_name: string;
+  args: Record<string, unknown>;
+  risk_level: string;
+  approval_mode: string;
+  status: string;
+  result: unknown;
+  started_at: string | null;
+  finished_at: string | null;
 }
 
 export interface QuestionOption {
@@ -162,8 +215,15 @@ export interface PromptResult {
   run_id: string;
   assistant_message_id: string | null;
   content: string;
-  status: "completed" | "interrupted";
+  status: "completed" | "interrupted" | "cancelled";
   interaction: InteractionApiModel | null;
+}
+
+export interface SessionInterruptResult {
+  session_id: string;
+  cancelled: boolean;
+  run_id: string | null;
+  message: string;
 }
 
 export interface RuntimeEvent {
@@ -317,6 +377,12 @@ export class RuntimeClient {
     return this.request<ModelApiModel[]>(`/models${query}`);
   }
 
+  async discoverModels(providerId: string): Promise<ModelApiModel[]> {
+    return this.request<ModelApiModel[]>(`/providers/${providerId}/models/discover`, {
+      method: "POST",
+    });
+  }
+
   async createModel(providerId: string, input: CreateModelInput): Promise<ModelApiModel> {
     return this.request<ModelApiModel>(`/providers/${providerId}/models`, {
       method: "POST",
@@ -338,6 +404,12 @@ export class RuntimeClient {
     await this.request<void>(`/models/${modelPk}`, { method: "DELETE" });
   }
 
+  async testModel(modelPk: string): Promise<ModelTestResult> {
+    return this.request<ModelTestResult>(`/models/${modelPk}/test`, {
+      method: "POST",
+    });
+  }
+
   async listTemplates(): Promise<TemplateApiModel[]> {
     return this.request<TemplateApiModel[]>("/templates");
   }
@@ -350,12 +422,43 @@ export class RuntimeClient {
     name: string;
     template_id?: string;
     model_pk?: string;
+    model_pks?: string[];
+    default_model_pk?: string | null;
     system_prompt?: string;
   }): Promise<AgentApiModel> {
     return this.request<AgentApiModel>("/agents", {
       method: "POST",
       body: JSON.stringify(input),
     });
+  }
+
+  async getAgentDetail(agentId: string): Promise<AgentDetailApiModel> {
+    return this.request<AgentDetailApiModel>(`/agents/${agentId}/config`);
+  }
+
+  async updateAgent(agentId: string, input: UpdateAgentInput): Promise<AgentDetailApiModel> {
+    return this.request<AgentDetailApiModel>(`/agents/${agentId}`, {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async getToolPermissions(agentId: string): Promise<ToolPermissionsApiModel> {
+    return this.request<ToolPermissionsApiModel>(`/agents/${agentId}/tool-permissions`);
+  }
+
+  async updateToolPermissions(
+    agentId: string,
+    input: UpdateToolPermissionsInput,
+  ): Promise<ToolPermissionsApiModel> {
+    return this.request<ToolPermissionsApiModel>(`/agents/${agentId}/tool-permissions`, {
+      method: "PUT",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async deleteAgent(agentId: string): Promise<void> {
+    await this.request<void>(`/agents/${agentId}`, { method: "DELETE" });
   }
 
   async listSessions(agentId: string): Promise<SessionApiModel[]> {
@@ -387,6 +490,10 @@ export class RuntimeClient {
     return this.request<MessageApiModel[]>(`/sessions/${sessionId}/messages`);
   }
 
+  async listToolCalls(sessionId: string): Promise<ToolCallApiModel[]> {
+    return this.request<ToolCallApiModel[]>(`/sessions/${sessionId}/tool-calls`);
+  }
+
   async listInteractions(
     sessionId: string,
     status?: "pending" | "resolved" | "cancelled",
@@ -411,6 +518,12 @@ export class RuntimeClient {
     return this.request<PromptResult>(`/sessions/${sessionId}/prompt`, {
       method: "POST",
       body: JSON.stringify(input),
+    });
+  }
+
+  async interruptSession(sessionId: string): Promise<SessionInterruptResult> {
+    return this.request<SessionInterruptResult>(`/sessions/${sessionId}/interrupt`, {
+      method: "POST",
     });
   }
 

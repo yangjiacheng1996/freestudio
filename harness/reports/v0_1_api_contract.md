@@ -62,9 +62,11 @@
 |---|---|---|
 | GET/POST | `/providers` | 列出/创建 Provider |
 | PATCH/DELETE | `/providers/{id}` | 修改/删除（删除前提示关联模型/Agent） |
-| POST | `/providers/{id}/test` | 连接测试，返回延迟/可用性/错误 |
+| POST | `/providers/{id}/test` | 供应商级 `/models` 连通性测试（保留兼容） |
+| POST | `/providers/{id}/models/discover` | 从 OpenAI-compatible `/models` 自动获取模型列表与可推断信息 |
 | GET/POST | `/providers/{id}/models` | 模型列表/手动添加模型 |
 | PATCH/DELETE | `/models/{id}` | 修改/删除模型配置 |
+| POST | `/models/{id}/test` | 按单个模型发起最小 chat completion 连接测试，返回延迟/状态码/错误并更新供应商最近测试时间 |
 | GET | `/models/{id}/reasoning-efforts` | 尝试获取/返回可选思考强度列表及默认值 |
 
 响应中的密钥字段永不回传，仅返回 `has_credential: true` 等状态。
@@ -75,10 +77,11 @@
 | GET | `/templates` | 内置模板（code/general/office/research）及版本 |
 | POST | `/agents` | 基于模板创建 Agent，或使用自定义配置 |
 | GET | `/agents` | Agent 列表（含类型 main/sub、模板来源/版本） |
-| GET/PATCH/DELETE | `/agents/{id}` | Agent 详情/修改/删除 |
+| GET/PATCH/DELETE | `/agents/{id}` | Agent 详情/修改/删除；PATCH 支持 `name`、`model_pks`、`default_model_pk`、`system_prompt` |
+| GET | `/agents/{id}/config` | Agent 可编辑配置：已选模型、默认模型、系统提示词、模板默认提示词、模板来源/版本 |
 | POST | `/agents/{id}/clone` | fork/复制为自定义 Agent |
 | GET/PUT | `/agents/{id}/tools` | 工具清单、开关（自定义/Skills）与权限策略配置 |
-| GET/PUT | `/agents/{id}/tool-permissions` | 独立工具权限页面数据：风险等级映射、审批模式（strict/smart/loose）、记住选择开关 |
+| GET/PUT | `/agents/{id}/tool-permissions` | 独立工具权限页面数据：工具清单与风险等级映射、默认风险、审批模式（strict/smart/loose）、记住选择开关；按 Agent 持久化到 agent.json |
 | GET/PUT | `/agents/{id}/skills` | 该 Agent 私有技能启用/禁用（不设全局技能） |
 | POST | `/agents/{id}/export` | 导出定义包/完整迁移包（选项：含历史、含默认工作区等） |
 | POST | `/agents/import` | 导入 Agent 压缩包 |
@@ -97,6 +100,7 @@
 | GET/POST | `/agents/{id}/sessions` | 列表/创建会话（会话代表一个待办任务） |
 | GET/DELETE | `/sessions/{id}` | 会话详情/删除 |
 | GET | `/sessions/{id}/messages` | 历史消息（含引用与工具结果渲染数据） |
+| GET | `/sessions/{id}/tool-calls` | 会话工具调用时间轴：工具名、参数、风险等级、审批模式、状态与结果 |
 | POST | `/sessions/{id}/prompt` | 发送用户消息（支持 `delivery: "steer" \| "queue"`） |
 | POST | `/sessions/{id}/interrupt` | 暂停/取消当前执行（保留 checkpoint） |
 | POST | `/sessions/{id}/revert/stage` | 暂存编辑重发回滚（stage） |

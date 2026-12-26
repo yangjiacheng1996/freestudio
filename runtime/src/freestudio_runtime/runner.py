@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
+import threading
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -28,13 +30,23 @@ from freegraph.persistence import SqliteSaver
 
 from .agents import AgentService
 from .browser import make_browser_tools
+from .cancellation import CancellationMiddleware, RunCancelled
 from .config import StoragePaths
 from .db import Database
 from .errors import ApiError
 from .providers import ProviderService
-from .schemas import InteractionOut, InteractionReplyIn, PromptOut
+from .schemas import (
+    InteractionOut,
+    InteractionReplyIn,
+    PromptOut,
+    SessionInterruptOut,
+    ToolCallOut,
+)
+from .shell import WorkspaceShellToolMiddleware
 
 ModelFactory = Callable[[dict[str, Any], Any, Any], BaseChatModel]
+
+logger = logging.getLogger("freestudio.runtime.runner")
 
 
 def _now() -> str:
@@ -56,6 +68,8 @@ class AgentRunner:
         self._checkpoint_conn = sqlite3.connect(str(db.path), check_same_thread=False)
         self.checkpointer = register_message_types(SqliteSaver(self._checkpoint_conn))
         self.model_factory: ModelFactory = self._default_model_factory
+        self._cancel_lock = threading.Lock()
+        self._cancel_events: dict[str, threading.Event] = {}
 
     def close(self) -> None:
         self._checkpoint_conn.close()
@@ -63,6 +77,31 @@ class AgentRunner:
     # -- model resolution ---------------------------------------------------
 
     def _resolve_model_rows(self, config: dict[str, Any]) -> tuple[Any, Any]:
+        selected = config.get("model_pks")
+        if isinstance(selected, list) and selected:
+            ordered: list[str] = []
+            default_pk = config.get("default_model_pk")
+            if isinstance(default_pk, str) and default_pk:
+                ordered.append(default_pk)
+            for pk in selected:
+                if isinstance(pk, str) and pk and pk not in ordered:
+                    ordered.append(pk)
+            for pk in ordered:
+                with self.db.connection() as conn:
+                    model_row = conn.execute(
+                        "SELECT * FROM models WHERE id=? AND enabled=1", (pk,)
+                    ).fetchone()
+                if model_row is None:
+                    continue
+                provider_row = self.providers.get_provider_row(model_row["provider_id"])
+                if not provider_row["enabled"]:
+                    continue
+                return provider_row, model_row
+            raise ApiError(
+                code="config.model_missing",
+                message="Agent 所选模型均不可用，请启用模型或重新选择模型",
+                status_code=400,
+            )
         model_pk = config.get("model_pk")
         with self.db.connection() as conn:
             if model_pk:
@@ -76,14 +115,14 @@ class AgentRunner:
         if model_row is None:
             raise ApiError(
                 code="config.model_missing",
-                message="未找到可用模型，请先在设置中配置 Provider 与模型",
+                message="未找到可用模型，请先在模型管理中配置供应商与模型",
                 status_code=400,
             )
         provider_row = self.providers.get_provider_row(model_row["provider_id"])
         if not provider_row["enabled"]:
             raise ApiError(
                 code="config.provider_disabled",
-                message="模型所属 Provider 已被禁用",
+                message="模型所属供应商已被禁用",
                 status_code=400,
             )
         return provider_row, model_row
@@ -97,6 +136,51 @@ class AgentRunner:
         request_defaults = {
             key: value for key, value in extra_params.items() if key not in protected
         }
+        model_settings = json.loads(model_row["settings_json"]) or {}
+        sampling_keys = (
+            "temperature",
+            "top_p",
+            "top_k",
+            "min_p",
+            "frequency_penalty",
+            "presence_penalty",
+            "repetition_penalty",
+            "seed",
+            "stop",
+            "max_tokens",
+            "max_completion_tokens",
+            "n",
+            "logit_bias",
+        )
+        for key in sampling_keys:
+            value = model_settings.get(key)
+            if value is None:
+                continue
+            if key == "stop":
+                if isinstance(value, str):
+                    value = [value] if value else []
+                elif isinstance(value, list):
+                    value = [str(item) for item in value if str(item)]
+                else:
+                    continue
+                if not value:
+                    continue
+            request_defaults[key] = value
+        max_output = model_row["max_output"]
+        if (
+            max_output
+            and "max_tokens" not in request_defaults
+            and "max_completion_tokens" not in request_defaults
+        ):
+            request_defaults["max_tokens"] = int(max_output)
+        capabilities = json.loads(model_row["capabilities_json"]) or {}
+        default_effort = model_row["default_reasoning_effort"]
+        if (
+            capabilities.get("reasoning")
+            and default_effort
+            and "reasoning_effort" not in request_defaults
+        ):
+            request_defaults["reasoning_effort"] = default_effort
         api_key = self.providers._decrypt_provider_key(provider_row)
         return OpenAIChatModel(
             model=str(model_row["model_id"]),
@@ -127,12 +211,29 @@ class AgentRunner:
         parts.reverse()
         return "\n\n".join(parts)
 
-    def build_agent(self, agent_config: dict[str, Any], workspace: Path) -> tuple[Any, Any, Any]:
+    def build_agent(
+        self,
+        agent_config: dict[str, Any],
+        workspace: Path,
+        cancel_event: threading.Event | None = None,
+    ) -> tuple[Any, Any, Any]:
         provider_row, model_row = self._resolve_model_rows(agent_config)
         model = self.model_factory(agent_config, provider_row, model_row)
 
         permission = agent_config.get("tool_permission", {})
-        risk_levels = dict(permission.get("risk_levels", {}))
+        if not isinstance(permission, dict):
+            permission = {}
+        risk_levels = {
+            str(key): str(value)
+            for key, value in dict(permission.get("risk_levels", {})).items()
+            if value in ("read", "write", "high")
+        }
+        mode = str(permission.get("mode", "strict"))
+        if mode not in ("strict", "smart", "loose"):
+            mode = "strict"
+        default_risk = str(permission.get("default_risk", "high"))
+        if default_risk not in ("read", "write", "high"):
+            default_risk = "high"
         risk_levels.setdefault("ask_user_question", "read")
         for tool_name in ("browser_snapshot", "web_fetch", "web_search"):
             risk_levels.setdefault(tool_name, "read")
@@ -144,18 +245,28 @@ class AgentRunner:
             "browser_screenshot",
         ):
             risk_levels.setdefault(tool_name, "write")
+        for tool_name in (
+            "run_command",
+            "run_background_command",
+            "wait_background_command",
+        ):
+            risk_levels.setdefault(tool_name, "high")
         middleware: list[Any] = [
             TodoListMiddleware(),
             FilesystemFileSearchMiddleware(root_path=str(workspace)),
             FilesystemMiddleware(str(workspace)),
+            WorkspaceShellToolMiddleware(workspace),
             ToolPermissionPolicyMiddleware(
-                mode=permission.get("mode", "strict"),
+                mode=mode,
                 risk_levels=risk_levels,
-                default_risk=permission.get("default_risk", "high"),
+                default_risk=default_risk,
                 remember_choices=bool(permission.get("remember_choices", True)),
+                decision_model=model if mode == "smart" else None,
             ),
             AskUserQuestionMiddleware(),
         ]
+        if cancel_event is not None:
+            middleware.insert(0, CancellationMiddleware(cancel_event))
         system_prompt = str(agent_config.get("system_prompt", ""))
         agents_md = self._load_agents_md(workspace)
         if agents_md:
@@ -316,6 +427,186 @@ class AgentRunner:
             conn.commit()
         return self._interaction_out(row)
 
+    @staticmethod
+    def _tool_call_out(row: Any) -> ToolCallOut:
+        args = json.loads(row["args_json"]) if row["args_json"] else {}
+        if not isinstance(args, dict):
+            args = {"value": args}
+        result = json.loads(row["result_json"]) if row["result_json"] else None
+        return ToolCallOut(
+            id=row["id"],
+            run_id=row["run_id"],
+            tool_name=row["tool_name"],
+            args=args,
+            risk_level=row["risk_level"],
+            approval_mode=row["approval_mode"],
+            status=row["status"],
+            result=result,
+            started_at=row["started_at"],
+            finished_at=row["finished_at"],
+        )
+
+    def list_tool_calls(self, session_id: str) -> list[ToolCallOut]:
+        self.agents.get_session_row(session_id)
+        with self.db.connection() as conn:
+            rows = conn.execute(
+                "SELECT tc.* FROM tool_calls tc JOIN runs r ON r.id=tc.run_id "
+                "WHERE r.session_id=? ORDER BY tc.rowid",
+                (session_id,),
+            ).fetchall()
+        return [self._tool_call_out(row) for row in rows]
+
+    @staticmethod
+    def _tool_risk_level(agent_config: dict[str, Any], tool_name: str) -> str:
+        permission = agent_config.get("tool_permission", {})
+        if not isinstance(permission, dict):
+            return "high"
+        risk_levels = permission.get("risk_levels", {})
+        if isinstance(risk_levels, dict) and tool_name in risk_levels:
+            return str(risk_levels[tool_name])
+        return str(permission.get("default_risk", "high"))
+
+    def _sync_tool_calls(
+        self,
+        session_id: str,
+        run_id: str,
+        graph: Any,
+        agent_config: dict[str, Any],
+        pending_payload: dict[str, Any] | None = None,
+    ) -> None:
+        state = graph.get_state({"configurable": {"thread_id": session_id}})
+        values = getattr(state, "values", {}) or {}
+        messages = values.get("messages", []) if isinstance(values, dict) else []
+        pending_tool_call_id: str | None = None
+        pending_risk: str | None = None
+        if isinstance(pending_payload, dict):
+            metadata = pending_payload.get("metadata")
+            if isinstance(metadata, dict):
+                raw_id = metadata.get("tool_call_id")
+                if isinstance(raw_id, str) and raw_id:
+                    pending_tool_call_id = raw_id
+                raw_risk = metadata.get("risk")
+                if isinstance(raw_risk, str) and raw_risk:
+                    pending_risk = raw_risk
+
+        tool_messages: dict[str, Any] = {}
+        for message in messages:
+            if getattr(message, "type", None) != "tool":
+                continue
+            tool_call_id = getattr(message, "tool_call_id", None)
+            if isinstance(tool_call_id, str) and tool_call_id:
+                tool_messages[tool_call_id] = message
+
+        permission = agent_config.get("tool_permission", {})
+        approval_mode = (
+            str(permission.get("mode", "strict")) if isinstance(permission, dict) else "strict"
+        )
+        events: list[tuple[str, dict[str, Any]]] = []
+        now = _now()
+        with self.db.connection() as conn:
+            for message in messages:
+                if getattr(message, "type", None) != "ai":
+                    continue
+                for call in getattr(message, "tool_calls", None) or []:
+                    if not isinstance(call, dict):
+                        continue
+                    call_id = call.get("id")
+                    name = call.get("name")
+                    if not isinstance(call_id, str) or not call_id or not isinstance(name, str):
+                        continue
+                    raw_args = call.get("args")
+                    args = raw_args if isinstance(raw_args, dict) else {"value": raw_args}
+                    tool_message = tool_messages.get(call_id)
+                    result: dict[str, Any] | None = None
+                    if tool_message is not None:
+                        content = getattr(tool_message, "content", "")
+                        if not isinstance(content, str):
+                            content = json.dumps(content, ensure_ascii=False)
+                        tool_status = str(getattr(tool_message, "status", "success"))
+                        status = "completed" if tool_status != "error" else "failed"
+                        result = {"content": content, "status": tool_status}
+                    elif call_id == pending_tool_call_id:
+                        status = "awaiting_approval"
+                    else:
+                        status = "pending"
+                    risk_level = (
+                        pending_risk
+                        if call_id == pending_tool_call_id and pending_risk
+                        else self._tool_risk_level(agent_config, name)
+                    )
+                    result_json = (
+                        json.dumps(result, ensure_ascii=False) if result is not None else None
+                    )
+                    existing = conn.execute(
+                        "SELECT * FROM tool_calls WHERE id=?", (call_id,)
+                    ).fetchone()
+                    if existing is None:
+                        conn.execute(
+                            "INSERT INTO tool_calls("
+                            "id, run_id, message_id, tool_name, args_json, risk_level, "
+                            "approval_mode, status, result_json, started_at, finished_at) "
+                            "VALUES(?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)",
+                            (
+                                call_id,
+                                run_id,
+                                name,
+                                json.dumps(args, ensure_ascii=False),
+                                risk_level,
+                                approval_mode,
+                                status,
+                                result_json,
+                                now,
+                                now if result is not None else None,
+                            ),
+                        )
+                        payload_base = {
+                            "tool_call_id": call_id,
+                            "tool_name": name,
+                            "status": status,
+                            "risk_level": risk_level,
+                        }
+                        events.append(("tool.call.started", payload_base))
+                        follow_up = {
+                            "awaiting_approval": "tool.call.awaiting_approval",
+                            "completed": "tool.call.completed",
+                            "failed": "tool.call.failed",
+                        }.get(status)
+                        if follow_up:
+                            events.append((follow_up, payload_base))
+                    elif existing["status"] != status or existing["result_json"] != result_json:
+                        finished_at = now if result is not None else existing["finished_at"]
+                        conn.execute(
+                            "UPDATE tool_calls SET status=?, result_json=?, finished_at=?, "
+                            "risk_level=?, approval_mode=? WHERE id=?",
+                            (
+                                status,
+                                result_json,
+                                finished_at,
+                                risk_level,
+                                approval_mode,
+                                call_id,
+                            ),
+                        )
+                        event_type = {
+                            "completed": "tool.call.completed",
+                            "failed": "tool.call.failed",
+                            "awaiting_approval": "tool.call.awaiting_approval",
+                        }.get(status, "tool.call.updated")
+                        events.append(
+                            (
+                                event_type,
+                                {
+                                    "tool_call_id": call_id,
+                                    "tool_name": name,
+                                    "status": status,
+                                    "risk_level": risk_level,
+                                },
+                            )
+                        )
+            conn.commit()
+        for event_type, payload in events:
+            self._append_event(session_id, event_type, payload, run_id)
+
     def _pending_interrupt_payload(self, graph: Any, session_id: str) -> dict[str, Any] | None:
         state = graph.get_state({"configurable": {"thread_id": session_id}})
         interrupts = getattr(state, "interrupts", ()) or ()
@@ -338,20 +629,46 @@ class AgentRunner:
         raw_content = getattr(final_message, "content", "")
         return raw_content if isinstance(raw_content, str) else str(raw_content)
 
+    def _latest_checkpoint_id(self, session_id: str) -> str | None:
+        with self.db.connection() as conn:
+            row = conn.execute(
+                "SELECT checkpoint_id FROM checkpoints WHERE thread_id=? "
+                "ORDER BY rowid DESC LIMIT 1",
+                (session_id,),
+            ).fetchone()
+        return str(row["checkpoint_id"]) if row is not None else None
+
     def _handle_graph_outcome(
-        self, session_id: str, run_id: str, graph: Any, result: Any
+        self,
+        session_id: str,
+        run_id: str,
+        graph: Any,
+        result: Any,
+        agent_config: dict[str, Any],
     ) -> PromptOut:
         payload = self._pending_interrupt_payload(graph, session_id)
+        checkpoint_ref = self._latest_checkpoint_id(session_id)
+        self._sync_tool_calls(session_id, run_id, graph, agent_config, payload)
         if payload is not None:
             interaction = self._save_interaction(session_id, run_id, payload)
             now = _now()
             with self.db.connection() as conn:
-                conn.execute("UPDATE runs SET status='interrupted' WHERE id=?", (run_id,))
+                conn.execute(
+                    "UPDATE runs SET status='interrupted', checkpoint_ref=? WHERE id=?",
+                    (checkpoint_ref, run_id),
+                )
                 conn.execute(
                     "UPDATE sessions SET status='waiting_input', updated_at=? WHERE id=?",
                     (now, session_id),
                 )
                 conn.commit()
+            logger.info(
+                "run.interrupted session=%s run=%s interaction=%s checkpoint=%s",
+                session_id,
+                run_id,
+                interaction.id,
+                checkpoint_ref,
+            )
             self._append_event(
                 session_id,
                 "interaction.requested",
@@ -371,14 +688,20 @@ class AgentRunner:
         finished = _now()
         with self.db.connection() as conn:
             conn.execute(
-                "UPDATE runs SET status='completed', finished_at=? WHERE id=?",
-                (finished, run_id),
+                "UPDATE runs SET status='completed', finished_at=?, checkpoint_ref=? WHERE id=?",
+                (finished, checkpoint_ref, run_id),
             )
             conn.execute(
                 "UPDATE sessions SET status='idle', updated_at=? WHERE id=?",
                 (finished, session_id),
             )
             conn.commit()
+        logger.info(
+            "run.completed session=%s run=%s checkpoint=%s",
+            session_id,
+            run_id,
+            checkpoint_ref,
+        )
         self._append_event(
             session_id,
             "message.completed",
@@ -431,7 +754,13 @@ class AgentRunner:
                 raw_content = getattr(response, "content", "")
                 text = raw_content if isinstance(raw_content, str) else str(raw_content)
             title = self._clip_title(text)
-        except Exception:
+        except Exception as exc:
+            logger.warning(
+                "auto-title generation failed session=%s: %s: %s",
+                session_id,
+                type(exc).__name__,
+                exc,
+            )
             title = ""
         if not title:
             title = self._clip_title(prompt.replace("\n", " ")) or "新会话"
@@ -485,6 +814,7 @@ class AgentRunner:
                 (now, session_id),
             )
             conn.commit()
+        logger.info("run.started session=%s run=%s agent=%s", session_id, run_id, agent_id)
 
         user_message_id = self._append_message(
             session_id, "user", {"type": "text", "text": content}, run_id
@@ -498,17 +828,30 @@ class AgentRunner:
         self._append_event(session_id, "run.started", {"run_id": run_id}, run_id)
         self._ensure_auto_title(session_id, agent_config, content)
 
+        cancel_event = threading.Event()
+        with self._cancel_lock:
+            self._cancel_events[session_id] = cancel_event
+        graph: Any = None
         try:
-            graph, _provider_row, _model_row = self.build_agent(agent_config, workspace)
+            if cancel_event.is_set():
+                raise RunCancelled("Run cancelled by user")
+            graph, _provider_row, _model_row = self.build_agent(
+                agent_config, workspace, cancel_event
+            )
             result = graph.invoke(
                 {"messages": [HumanMessage(content=content)]},
                 config={"configurable": {"thread_id": session_id}},
             )
-        except ApiError:
-            self._fail_run(session_id, run_id)
+            if cancel_event.is_set():
+                raise RunCancelled("Run cancelled by user")
+        except RunCancelled:
+            self._cancel_run(session_id, run_id, graph, agent_config)
+            return PromptOut(run_id=run_id, status="cancelled")
+        except ApiError as exc:
+            self._fail_run(session_id, run_id, exc=exc, code=exc.code)
             raise
         except Exception as exc:
-            self._fail_run(session_id, run_id)
+            self._fail_run(session_id, run_id, exc=exc)
             if isinstance(exc, ValueError) and "checkpointer" in str(exc):
                 raise ApiError(
                     code="agent.runtime_error",
@@ -520,8 +863,12 @@ class AgentRunner:
                 message=f"Agent 执行失败: {type(exc).__name__}: {exc}",
                 status_code=502,
             ) from exc
+        finally:
+            with self._cancel_lock:
+                if self._cancel_events.get(session_id) is cancel_event:
+                    del self._cancel_events[session_id]
 
-        return self._handle_graph_outcome(session_id, run_id, graph, result)
+        return self._handle_graph_outcome(session_id, run_id, graph, result, agent_config)
 
     def resume_interaction(self, interaction_id: str, reply: InteractionReplyIn) -> PromptOut:
         with self.db.connection() as conn:
@@ -571,36 +918,216 @@ class AgentRunner:
             run_id,
         )
 
+        cancel_event = threading.Event()
+        with self._cancel_lock:
+            self._cancel_events[session_id] = cancel_event
+        graph: Any = None
         try:
-            graph, _provider_row, _model_row = self.build_agent(agent_config, workspace)
+            if cancel_event.is_set():
+                raise RunCancelled("Run cancelled by user")
+            graph, _provider_row, _model_row = self.build_agent(
+                agent_config, workspace, cancel_event
+            )
             result = graph.invoke(
                 resume_with_interaction(response),
                 config={"configurable": {"thread_id": session_id}},
             )
-        except ApiError:
-            self._fail_run(session_id, run_id)
+            if cancel_event.is_set():
+                raise RunCancelled("Run cancelled by user")
+        except RunCancelled:
+            self._cancel_run(session_id, run_id, graph, agent_config)
+            return PromptOut(run_id=run_id, status="cancelled")
+        except ApiError as exc:
+            self._fail_run(session_id, run_id, exc=exc, code=exc.code)
             raise
         except Exception as exc:
-            self._fail_run(session_id, run_id)
+            self._fail_run(session_id, run_id, exc=exc)
             raise ApiError(
                 code="agent.run_failed",
                 message=f"Agent 恢复执行失败: {type(exc).__name__}: {exc}",
                 status_code=502,
             ) from exc
+        finally:
+            with self._cancel_lock:
+                if self._cancel_events.get(session_id) is cancel_event:
+                    del self._cancel_events[session_id]
 
-        return self._handle_graph_outcome(session_id, run_id, graph, result)
+        return self._handle_graph_outcome(session_id, run_id, graph, result, agent_config)
 
-    def _fail_run(self, session_id: str, run_id: str) -> None:
+    def request_cancel(self, session_id: str) -> SessionInterruptOut:
+        self.agents.get_session_row(session_id)
+        with self._cancel_lock:
+            cancel_event = self._cancel_events.get(session_id)
+            if cancel_event is not None:
+                cancel_event.set()
+        if cancel_event is not None:
+            with self.db.connection() as conn:
+                row = conn.execute(
+                    "SELECT id FROM runs WHERE session_id=? AND status='running' "
+                    "ORDER BY rowid DESC LIMIT 1",
+                    (session_id,),
+                ).fetchone()
+            return SessionInterruptOut(
+                session_id=session_id,
+                cancelled=True,
+                run_id=str(row["id"]) if row is not None else None,
+                message="已发送取消请求",
+            )
+
+        with self.db.connection() as conn:
+            pending = conn.execute(
+                "SELECT * FROM interactions WHERE session_id=? AND status='pending' "
+                "ORDER BY rowid DESC",
+                (session_id,),
+            ).fetchall()
+        if pending:
+            now = _now()
+            run_id = str(pending[0]["run_id"]) if pending[0]["run_id"] else None
+            responses: list[tuple[str, dict[str, Any]]] = []
+            with self.db.connection() as conn:
+                for row in pending:
+                    response = {
+                        "version": 1,
+                        "id": row["id"],
+                        "cancelled": True,
+                        "answers": {},
+                    }
+                    conn.execute(
+                        "UPDATE interactions SET response_json=?, status='cancelled', "
+                        "resolved_at=? WHERE id=?",
+                        (json.dumps(response, ensure_ascii=False), now, row["id"]),
+                    )
+                    responses.append((str(row["id"]), response))
+                if run_id:
+                    conn.execute(
+                        "UPDATE runs SET status='cancelled', finished_at=?, "
+                        "error_code='run.cancelled', error_message='用户取消运行', "
+                        "checkpoint_ref=? WHERE id=?",
+                        (now, self._latest_checkpoint_id(session_id), run_id),
+                    )
+                    conn.execute(
+                        "UPDATE tool_calls SET status='cancelled', finished_at=? "
+                        "WHERE run_id=? AND status IN ('pending','awaiting_approval','running')",
+                        (now, run_id),
+                    )
+                conn.execute(
+                    "UPDATE sessions SET status='idle', updated_at=? WHERE id=?",
+                    (now, session_id),
+                )
+                conn.commit()
+            for interaction_id, response in responses:
+                self._append_event(
+                    session_id,
+                    "interaction.cancelled",
+                    {"interaction_id": interaction_id, "response": response},
+                    run_id,
+                )
+            if run_id:
+                self._append_event(
+                    session_id,
+                    "run.cancelled",
+                    {"run_id": run_id, "status": "cancelled"},
+                    run_id,
+                )
+            return SessionInterruptOut(
+                session_id=session_id,
+                cancelled=True,
+                run_id=run_id,
+                message="已取消等待中的审批",
+            )
+        return SessionInterruptOut(
+            session_id=session_id,
+            cancelled=False,
+            message="当前会话没有运行中的任务",
+        )
+
+    def _cancel_run(
+        self,
+        session_id: str,
+        run_id: str,
+        graph: Any | None = None,
+        agent_config: dict[str, Any] | None = None,
+    ) -> None:
+        if graph is not None and agent_config is not None:
+            try:
+                self._sync_tool_calls(session_id, run_id, graph, agent_config, None)
+            except Exception as exc:
+                logger.warning(
+                    "tool call sync during cancellation failed session=%s run=%s: %s",
+                    session_id,
+                    run_id,
+                    exc,
+                )
         now = _now()
+        checkpoint_ref = self._latest_checkpoint_id(session_id)
         with self.db.connection() as conn:
             conn.execute(
-                "UPDATE runs SET status='failed', finished_at=?, error_code='agent.run_failed' "
-                "WHERE id=?",
+                "UPDATE runs SET status='cancelled', finished_at=?, "
+                "error_code='run.cancelled', error_message='用户取消运行', "
+                "checkpoint_ref=? WHERE id=?",
+                (now, checkpoint_ref, run_id),
+            )
+            conn.execute(
+                "UPDATE tool_calls SET status='cancelled', finished_at=? "
+                "WHERE run_id=? AND status IN ('pending','awaiting_approval','running')",
                 (now, run_id),
+            )
+            conn.execute(
+                "UPDATE sessions SET status='idle', updated_at=? WHERE id=?",
+                (now, session_id),
+            )
+            conn.commit()
+        logger.info(
+            "run.cancelled session=%s run=%s checkpoint=%s",
+            session_id,
+            run_id,
+            checkpoint_ref,
+        )
+        self._append_event(
+            session_id,
+            "run.cancelled",
+            {"run_id": run_id, "status": "cancelled"},
+            run_id,
+        )
+
+    def _fail_run(
+        self,
+        session_id: str,
+        run_id: str,
+        *,
+        exc: BaseException | None = None,
+        code: str = "agent.run_failed",
+    ) -> None:
+        now = _now()
+        error_message = f"{type(exc).__name__}: {exc}" if exc is not None else None
+        checkpoint_ref = self._latest_checkpoint_id(session_id)
+        with self.db.connection() as conn:
+            conn.execute(
+                "UPDATE runs SET status='failed', finished_at=?, error_code=?, "
+                "error_message=?, checkpoint_ref=? WHERE id=?",
+                (now, code, error_message, checkpoint_ref, run_id),
             )
             conn.execute(
                 "UPDATE sessions SET status='error', updated_at=? WHERE id=?",
                 (now, session_id),
             )
             conn.commit()
-        self._append_event(session_id, "run.failed", {"run_id": run_id, "status": "failed"}, run_id)
+        logger.error(
+            "run.failed session=%s run=%s code=%s error=%s checkpoint=%s",
+            session_id,
+            run_id,
+            code,
+            error_message,
+            checkpoint_ref,
+        )
+        self._append_event(
+            session_id,
+            "run.failed",
+            {
+                "run_id": run_id,
+                "status": "failed",
+                "error_code": code,
+                "error_message": error_message,
+            },
+            run_id,
+        )

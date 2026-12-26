@@ -84,6 +84,10 @@ class ProviderTestOut(ApiModel):
     message: str
 
 
+class ModelTestOut(ProviderTestOut):
+    pass
+
+
 class ModelCreate(ApiModel):
     provider_id: str = Field(min_length=1)
     model_id: str = Field(min_length=1, max_length=256)
@@ -143,6 +147,15 @@ class AgentCreate(ApiModel):
     name: str = Field(min_length=1, max_length=128)
     template_id: str = "code"
     model_pk: str | None = None
+    model_pks: list[str] = Field(default_factory=list)
+    default_model_pk: str | None = None
+    system_prompt: str | None = None
+
+
+class AgentUpdate(ApiModel):
+    name: str | None = Field(default=None, min_length=1, max_length=128)
+    model_pks: list[str] | None = None
+    default_model_pk: str | None = None
     system_prompt: str | None = None
 
 
@@ -156,6 +169,47 @@ class AgentOut(ApiModel):
     enabled: bool
     created_at: str
     updated_at: str
+
+
+class AgentDetailOut(AgentOut):
+    model_pks: list[str]
+    default_model_pk: str | None
+    system_prompt: str
+    template_system_prompt: str
+
+
+class ToolCallOut(ApiModel):
+    id: str
+    run_id: str
+    tool_name: str
+    args: dict[str, Any]
+    risk_level: str
+    approval_mode: str
+    status: str
+    result: Any | None = None
+    started_at: str | None = None
+    finished_at: str | None = None
+
+
+class ToolPermissionItem(ApiModel):
+    name: str
+    risk_level: Literal["read", "write", "high"]
+    configurable: bool = True
+
+
+class ToolPermissionsOut(ApiModel):
+    agent_id: str
+    mode: Literal["strict", "smart", "loose"]
+    default_risk: Literal["read", "write", "high"]
+    remember_choices: bool
+    tools: list[ToolPermissionItem]
+
+
+class ToolPermissionsUpdate(ApiModel):
+    mode: Literal["strict", "smart", "loose"]
+    default_risk: Literal["read", "write", "high"] = "high"
+    remember_choices: bool = True
+    risk_levels: dict[str, Literal["read", "write", "high"]] = Field(default_factory=dict)
 
 
 class SessionCreate(ApiModel):
@@ -206,8 +260,15 @@ class PromptOut(ApiModel):
     run_id: str
     assistant_message_id: str | None = None
     content: str = ""
-    status: Literal["completed", "interrupted"]
+    status: Literal["completed", "interrupted", "cancelled"]
     interaction: InteractionOut | None = None
+
+
+class SessionInterruptOut(ApiModel):
+    session_id: str
+    cancelled: bool
+    run_id: str | None = None
+    message: str = ""
 
 
 class MessageOut(ApiModel):

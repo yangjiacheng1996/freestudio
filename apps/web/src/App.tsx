@@ -1,16 +1,132 @@
-import { useEffect, useState, type FormEvent, type ReactElement } from "react";
+import type { ToolCallApiModel } from "@freestudio/core";
+import {
+  useEffect,
+  useState,
+  type FormEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+  type ReactElement,
+} from "react";
 
 import { AlertModal } from "./AlertModal";
 import { CreateAgentModal } from "./CreateAgentModal";
+import { DeleteAgentModal } from "./DeleteAgentModal";
+import { EditAgentModal } from "./EditAgentModal";
 import { InitializationScreen } from "./InitializationScreen";
 import { InteractionForm } from "./InteractionForm";
 import { Modal } from "./Modal";
+import { ProviderLogo } from "./ProviderLogo";
 import { RenameSessionModal } from "./RenameSessionModal";
 import { SettingsPage } from "./SettingsPage";
+import { ToolPermissionsPage } from "./ToolPermissionsPage";
 import { useAppStore } from "./store";
+
+const SIDEBAR_WIDTH_STORAGE_KEY = "freestudio.sidebarWidth";
+const SIDEBAR_DEFAULT_WIDTH = 288;
+const SIDEBAR_MIN_WIDTH = 220;
+const SIDEBAR_MAX_WIDTH = 520;
+
+function clampSidebarWidth(width: number): number {
+  return Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, Math.round(width)));
+}
+
+function initialSidebarWidth(): number {
+  try {
+    const saved = window.localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY);
+    const parsed = saved ? Number(saved) : Number.NaN;
+    return Number.isFinite(parsed) ? clampSidebarWidth(parsed) : SIDEBAR_DEFAULT_WIDTH;
+  } catch {
+    return SIDEBAR_DEFAULT_WIDTH;
+  }
+}
 
 function displaySessionTitle(title: string): string {
   return title.trim() ? title : "新会话";
+}
+
+const TOOL_STATUS_LABELS: Record<string, string> = {
+  awaiting_approval: "等待审批",
+  pending: "等待执行",
+  running: "执行中",
+  completed: "已完成",
+  failed: "失败",
+  rejected: "已拒绝",
+  cancelled: "已取消",
+};
+
+function toolCategory(toolName: string): string {
+  if (
+    toolName === "run_command" ||
+    toolName === "run_background_command" ||
+    toolName === "wait_background_command"
+  ) {
+    return "shell";
+  }
+  if (
+    toolName.startsWith("browser_") ||
+    toolName === "web_fetch" ||
+    toolName === "web_search"
+  ) {
+    return "browser";
+  }
+  if (
+    ["write_file", "edit_file", "delete_file", "move_file", "apply_patch"].includes(toolName)
+  ) {
+    return "edit";
+  }
+  if (["ls", "read_file", "glob_search", "grep_search"].includes(toolName)) {
+    return "read";
+  }
+  if (toolName === "write_todos") {
+    return "plan";
+  }
+  if (toolName === "task" || toolName.startsWith("subagent")) {
+    return "subagents";
+  }
+  return "tools";
+}
+
+function formatToolResult(result: unknown): string {
+  if (result === null || result === undefined) {
+    return "";
+  }
+  if (typeof result === "string") {
+    return result;
+  }
+  if (typeof result === "object") {
+    const record = result as Record<string, unknown>;
+    if (typeof record.content === "string") {
+      return record.content;
+    }
+  }
+  return JSON.stringify(result, null, 2);
+}
+
+function ToolCallCard({ call }: { call: ToolCallApiModel }): ReactElement {
+  const category = toolCategory(call.tool_name);
+  const statusLabel = TOOL_STATUS_LABELS[call.status] ?? call.status;
+  const resultText = formatToolResult(call.result);
+  return (
+    <details className={`tool-call-card tool-status-${call.status}`}>
+      <summary>
+        <span className={`tool-category tool-category-${category}`}>{category}</span>
+        <strong>{call.tool_name}</strong>
+        <span className={`tool-status tool-status-${call.status}`}>{statusLabel}</span>
+      </summary>
+      <div className="tool-call-body">
+        <div>
+          <span className="tool-call-label">参数</span>
+          <pre>{JSON.stringify(call.args, null, 2)}</pre>
+        </div>
+        {resultText ? (
+          <div>
+            <span className="tool-call-label">结果</span>
+            <pre>{resultText}</pre>
+          </div>
+        ) : null}
+      </div>
+    </details>
+  );
 }
 
 export function App(): ReactElement {
@@ -21,20 +137,29 @@ export function App(): ReactElement {
   const clearAlert = useAppStore((state) => state.clearAlert);
   const templates = useAppStore((state) => state.templates);
   const agents = useAppStore((state) => state.agents);
+  const providers = useAppStore((state) => state.providers);
+  const selectedProviderId = useAppStore((state) => state.selectedProviderId);
+  const loadProviders = useAppStore((state) => state.loadProviders);
+  const selectProvider = useAppStore((state) => state.selectProvider);
   const sessions = useAppStore((state) => state.sessions);
   const activeAgentId = useAppStore((state) => state.activeAgentId);
   const activeSessionId = useAppStore((state) => state.activeSessionId);
   const messages = useAppStore((state) => state.messages);
+  const toolCalls = useAppStore((state) => state.toolCalls);
   const interactions = useAppStore((state) => state.interactions);
   const sending = useAppStore((state) => state.sending);
+  const stopping = useAppStore((state) => state.stopping);
   const connect = useAppStore((state) => state.connect);
+  const refreshAgents = useAppStore((state) => state.refreshAgents);
   const selectAgent = useAppStore((state) => state.selectAgent);
   const createAgent = useAppStore((state) => state.createAgent);
+  const deleteAgent = useAppStore((state) => state.deleteAgent);
   const createSession = useAppStore((state) => state.createSession);
   const renameSession = useAppStore((state) => state.renameSession);
   const deleteSession = useAppStore((state) => state.deleteSession);
   const selectSession = useAppStore((state) => state.selectSession);
   const sendPrompt = useAppStore((state) => state.sendPrompt);
+  const cancelRun = useAppStore((state) => state.cancelRun);
   const replyInteraction = useAppStore((state) => state.replyInteraction);
 
   const [baseUrl, setBaseUrl] = useState("http://127.0.0.1:20001");
@@ -43,22 +168,81 @@ export function App(): ReactElement {
   const [prompt, setPrompt] = useState("");
   const [initPhase, setInitPhase] = useState("正在启动本地运行时并读取实例信息...");
   const [bootstrapAttempt, setBootstrapAttempt] = useState(0);
-  const [activeView, setActiveView] = useState<"agents" | "settings">("agents");
+  const [activeView, setActiveView] = useState<"agents" | "models" | "permissions">("agents");
   const [showCreateAgent, setShowCreateAgent] = useState(false);
+  const [editAgentId, setEditAgentId] = useState<string | null>(null);
+  const [deleteAgentId, setDeleteAgentId] = useState<string | null>(null);
+  const [deletingAgent, setDeletingAgent] = useState(false);
   const [renameSessionId, setRenameSessionId] = useState<string | null>(null);
   const [deleteSessionId, setDeleteSessionId] = useState<string | null>(null);
-  const bridgeAvailable = Boolean(window.freestudio?.getConnection);
+  const [sidebarWidth, setSidebarWidth] = useState<number>(initialSidebarWidth);
+  const autoBootstrap = Boolean(window.freestudio?.getConnection) || import.meta.env.DEV;
 
   useEffect(() => {
-    const bridge = window.freestudio;
-    if (!bridge?.getConnection) {
+    try {
+      window.localStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(sidebarWidth));
+    } catch {
+      // Ignore storage failures (e.g. restricted origins); resizing still works in-session.
+    }
+  }, [sidebarWidth]);
+
+  function startSidebarResize(event: ReactPointerEvent<HTMLDivElement>): void {
+    event.preventDefault();
+    const startX = event.clientX;
+    const startWidth = sidebarWidth;
+    const previousCursor = document.body.style.cursor;
+    const previousUserSelect = document.body.style.userSelect;
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+    const handleMove = (moveEvent: PointerEvent): void => {
+      setSidebarWidth(clampSidebarWidth(startWidth + moveEvent.clientX - startX));
+    };
+    const handleUp = (): void => {
+      document.body.style.cursor = previousCursor;
+      document.body.style.userSelect = previousUserSelect;
+      window.removeEventListener("pointermove", handleMove);
+      window.removeEventListener("pointerup", handleUp);
+      window.removeEventListener("pointercancel", handleUp);
+    };
+    window.addEventListener("pointermove", handleMove);
+    window.addEventListener("pointerup", handleUp);
+    window.addEventListener("pointercancel", handleUp);
+  }
+
+  function handleSidebarResizeKey(event: ReactKeyboardEvent<HTMLDivElement>): void {
+    if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      setSidebarWidth((current) => clampSidebarWidth(current - 16));
+    } else if (event.key === "ArrowRight") {
+      event.preventDefault();
+      setSidebarWidth((current) => clampSidebarWidth(current + 16));
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      setSidebarWidth(SIDEBAR_MIN_WIDTH);
+    } else if (event.key === "End") {
+      event.preventDefault();
+      setSidebarWidth(SIDEBAR_MAX_WIDTH);
+    }
+  }
+
+  useEffect(() => {
+    if (!autoBootstrap) {
       return;
     }
     let cancelled = false;
     setInitPhase("正在启动本地运行时并读取实例信息...");
     void (async () => {
       try {
-        const connection = await bridge.getConnection();
+        let connection: RuntimeConnectionInfo;
+        if (window.freestudio?.getConnection) {
+          connection = await window.freestudio.getConnection();
+        } else {
+          const response = await fetch("/__freestudio/dev-connection", { cache: "no-store" });
+          if (!response.ok) {
+            throw new Error(`无法读取本地运行时连接信息 (HTTP ${response.status})`);
+          }
+          connection = (await response.json()) as RuntimeConnectionInfo;
+        }
         if (cancelled) {
           return;
         }
@@ -75,7 +259,7 @@ export function App(): ReactElement {
     return () => {
       cancelled = true;
     };
-  }, [connect, bootstrapAttempt]);
+  }, [autoBootstrap, connect, bootstrapAttempt]);
 
   function handleManualConnect(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
@@ -94,7 +278,7 @@ export function App(): ReactElement {
     void sendPrompt(content);
   }
 
-  if (!client && bridgeAvailable) {
+  if (!client && autoBootstrap) {
     return (
       <InitializationScreen
         phase={initPhase}
@@ -147,12 +331,38 @@ export function App(): ReactElement {
 
   const activeAgent = agents.find((agent) => agent.id === activeAgentId);
   const activeSession = sessions.find((session) => session.id === activeSessionId);
+  const editAgentTarget = agents.find((agent) => agent.id === editAgentId);
+  const deleteAgentTarget = agents.find((agent) => agent.id === deleteAgentId);
   const renameTarget = sessions.find((session) => session.id === renameSessionId);
   const deleteTarget = sessions.find((session) => session.id === deleteSessionId);
   const sessionsDisabled = !activeAgentId;
+  const timelineItems = [
+    ...messages.map((message, index) => ({
+      kind: "message" as const,
+      at: message.created_at,
+      order: index * 2,
+      message,
+    })),
+    ...toolCalls.map((call, index) => ({
+      kind: "tool" as const,
+      at: call.started_at ?? call.finished_at ?? "",
+      order: index * 2 + 1,
+      call,
+    })),
+  ].sort((left, right) => {
+    const leftTime = Date.parse(left.at) || 0;
+    const rightTime = Date.parse(right.at) || 0;
+    if (leftTime !== rightTime) {
+      return leftTime - rightTime;
+    }
+    return left.order - right.order;
+  });
 
   return (
-    <div className="studio-layout">
+    <div
+      className="studio-layout"
+      style={{ gridTemplateColumns: `${sidebarWidth}px minmax(0, 1fr)` }}
+    >
       <aside className="sidebar">
         <div className="brand">
           <h1>freestudio</h1>
@@ -169,10 +379,20 @@ export function App(): ReactElement {
           </button>
           <button
             type="button"
-            className={activeView === "settings" ? "nav-button active" : "nav-button"}
-            onClick={() => setActiveView("settings")}
+            className={activeView === "models" ? "nav-button active" : "nav-button"}
+            onClick={() => {
+              setActiveView("models");
+              void loadProviders();
+            }}
           >
-            设置
+            模型管理
+          </button>
+          <button
+            type="button"
+            className={activeView === "permissions" ? "nav-button active" : "nav-button"}
+            onClick={() => setActiveView("permissions")}
+          >
+            工具权限
           </button>
           {window.freestudio?.openBrowser ? (
             <button
@@ -185,21 +405,70 @@ export function App(): ReactElement {
           ) : null}
         </nav>
 
-        {activeView === "agents" ? (
+        {activeView === "models" ? (
+          <section className="sidebar-section">
+            <h2>供应商</h2>
+            <div className="provider-sidebar-list">
+              {providers.map((provider) => (
+                <button
+                  key={provider.id}
+                  type="button"
+                  className={
+                    provider.id === selectedProviderId ? "list-item active" : "list-item"
+                  }
+                  onClick={() => void selectProvider(provider.id)}
+                >
+                  <ProviderLogo
+                    name={provider.name}
+                    baseUrl={provider.base_url}
+                    size={18}
+                  />
+                  <span>{provider.name}</span>
+                  <small>{provider.is_local ? "本地" : "远程"}</small>
+                </button>
+              ))}
+              {providers.length === 0 ? <p className="hint">暂无供应商</p> : null}
+            </div>
+            <button type="button" onClick={() => void selectProvider(null)}>
+              添加供应商
+            </button>
+          </section>
+        ) : null}
+
+        {activeView === "agents" || activeView === "permissions" ? (
           <>
             <section className="sidebar-section">
               <h2>智能体管理</h2>
               <div className="agent-list">
                 {agents.map((agent) => (
-                  <button
-                    key={agent.id}
-                    type="button"
-                    className={agent.id === activeAgentId ? "list-item active" : "list-item"}
-                    onClick={() => void selectAgent(agent.id)}
-                  >
-                    <span>{agent.name}</span>
-                    <small>{agent.template_id}</small>
-                  </button>
+                  <div key={agent.id} className="agent-row">
+                    <button
+                      type="button"
+                      className={agent.id === activeAgentId ? "list-item active" : "list-item"}
+                      onClick={() => void selectAgent(agent.id)}
+                    >
+                      <span>{agent.name}</span>
+                      <small>{agent.template_id}</small>
+                    </button>
+                    <div className="agent-actions">
+                      <button
+                        type="button"
+                        className="icon-button"
+                        title="编辑 Agent"
+                        onClick={() => setEditAgentId(agent.id)}
+                      >
+                        编辑
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-button danger"
+                        title="删除 Agent"
+                        onClick={() => setDeleteAgentId(agent.id)}
+                      >
+                        删除
+                      </button>
+                    </div>
+                  </div>
                 ))}
                 {agents.length === 0 ? <p className="hint">暂无 Agent，请先创建。</p> : null}
               </div>
@@ -208,6 +477,7 @@ export function App(): ReactElement {
               </button>
             </section>
 
+            {activeView === "agents" ? (
             <section className={sessionsDisabled ? "sidebar-section disabled" : "sidebar-section"}>
               <h2>会话管理</h2>
               <div className="session-list">
@@ -255,13 +525,40 @@ export function App(): ReactElement {
               </button>
               {sessionsDisabled ? <p className="hint">请先选择或创建 Agent</p> : null}
             </section>
+            ) : null}
           </>
         ) : null}
+
+        <div
+          className="sidebar-resizer"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="调整左侧栏宽度"
+          aria-valuemin={SIDEBAR_MIN_WIDTH}
+          aria-valuemax={SIDEBAR_MAX_WIDTH}
+          aria-valuenow={sidebarWidth}
+          tabIndex={0}
+          title="拖动调整左侧栏宽度"
+          onPointerDown={startSidebarResize}
+          onKeyDown={handleSidebarResizeKey}
+          onDoubleClick={() => setSidebarWidth(SIDEBAR_DEFAULT_WIDTH)}
+        />
       </aside>
 
-      {activeView === "settings" ? (
+      {activeView === "models" ? (
         <main className="settings-main">
           <SettingsPage client={client} />
+        </main>
+      ) : activeView === "permissions" ? (
+        <main className="settings-main">
+          {activeAgent ? (
+            <ToolPermissionsPage client={client} agent={activeAgent} />
+          ) : (
+            <div className="settings-page">
+              <h2>工具权限</h2>
+              <p className="hint">请先在左侧选择或创建一个 Agent。</p>
+            </div>
+          )}
         </main>
       ) : (
         <main className="chat-panel">
@@ -274,16 +571,19 @@ export function App(): ReactElement {
           </header>
 
           <section className="message-list">
-            {messages.length === 0 ? <p className="hint">发送一条消息开始对话。</p> : null}
-            {messages.map((message) => {
-              const text = message.content.text ?? JSON.stringify(message.content);
-              return (
-                <article key={message.id} className={`message ${message.role}`}>
-                  <div className="message-role">{message.role}</div>
-                  <div className="message-content">{text}</div>
+            {timelineItems.length === 0 ? <p className="hint">发送一条消息开始对话。</p> : null}
+            {timelineItems.map((item) =>
+              item.kind === "message" ? (
+                <article key={`message-${item.message.id}`} className={`message ${item.message.role}`}>
+                  <div className="message-role">{item.message.role}</div>
+                  <div className="message-content">
+                    {item.message.content.text ?? JSON.stringify(item.message.content)}
+                  </div>
                 </article>
-              );
-            })}
+              ) : (
+                <ToolCallCard key={`tool-${item.call.id}`} call={item.call} />
+              ),
+            )}
           </section>
 
           {interactions.map((interaction) => (
@@ -304,20 +604,61 @@ export function App(): ReactElement {
               onChange={(event) => setPrompt(event.target.value)}
               disabled={!activeSessionId || sending}
             />
-            <button type="submit" disabled={!activeSessionId || sending}>
-              {sending ? "执行中..." : "发送"}
-            </button>
+            <div className="composer-actions">
+              {sending ? (
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={stopping}
+                  onClick={() => void cancelRun()}
+                >
+                  {stopping ? "停止中..." : "停止"}
+                </button>
+              ) : null}
+              <button type="submit" disabled={!activeSessionId || sending}>
+                {sending ? "执行中..." : "发送"}
+              </button>
+            </div>
           </form>
         </main>
       )}
 
       {showCreateAgent ? (
         <CreateAgentModal
+          client={client}
           templates={templates}
           onCancel={() => setShowCreateAgent(false)}
-          onSubmit={(name, templateId) => {
+          onSubmit={(name, templateId, modelPks, defaultModelPk) => {
             setShowCreateAgent(false);
-            void createAgent(name, templateId);
+            void createAgent(name, templateId, modelPks, defaultModelPk);
+          }}
+        />
+      ) : null}
+
+      {editAgentTarget ? (
+        <EditAgentModal
+          client={client}
+          agent={editAgentTarget}
+          onCancel={() => setEditAgentId(null)}
+          onSaved={async () => {
+            await refreshAgents();
+            setEditAgentId(null);
+          }}
+        />
+      ) : null}
+
+      {deleteAgentTarget ? (
+        <DeleteAgentModal
+          agentName={deleteAgentTarget.name}
+          busy={deletingAgent}
+          onCancel={() => setDeleteAgentId(null)}
+          onConfirm={() => {
+            const agentId = deleteAgentTarget.id;
+            setDeletingAgent(true);
+            void deleteAgent(agentId).finally(() => {
+              setDeletingAgent(false);
+              setDeleteAgentId(null);
+            });
           }}
         />
       ) : null}

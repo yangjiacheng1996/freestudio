@@ -1,22 +1,68 @@
-import type { TemplateApiModel } from "@freestudio/core";
-import { useState, type FormEvent, type ReactElement } from "react";
+import type {
+  ModelApiModel,
+  ProviderApiModel,
+  RuntimeClient,
+  TemplateApiModel,
+} from "@freestudio/core";
+import { useEffect, useState, type FormEvent, type ReactElement } from "react";
 
+import { AgentModelPicker } from "./AgentModelPicker";
 import { Modal } from "./Modal";
 
 interface CreateAgentModalProps {
+  client: RuntimeClient;
   templates: TemplateApiModel[];
   onCancel: () => void;
-  onSubmit: (name: string, templateId: string) => void;
+  onSubmit: (
+    name: string,
+    templateId: string,
+    modelPks: string[],
+    defaultModelPk: string | null,
+  ) => void;
 }
 
 export function CreateAgentModal({
+  client,
   templates,
   onCancel,
   onSubmit,
 }: CreateAgentModalProps): ReactElement {
   const [name, setName] = useState("");
   const [templateId, setTemplateId] = useState(templates[0]?.id ?? "code");
+  const [selectedModelPks, setSelectedModelPks] = useState<string[]>([]);
+  const [defaultModelPk, setDefaultModelPk] = useState("");
+  const [providers, setProviders] = useState<ProviderApiModel[]>([]);
+  const [models, setModels] = useState<ModelApiModel[]>([]);
+  const [modelsLoading, setModelsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    setModelsLoading(true);
+    void (async () => {
+      try {
+        const [providerList, modelList] = await Promise.all([
+          client.listProviders(),
+          client.listModels(),
+        ]);
+        if (!cancelled) {
+          setProviders(providerList.filter((provider) => provider.enabled));
+          setModels(modelList.filter((model) => model.enabled));
+        }
+      } catch (caught) {
+        if (!cancelled) {
+          setError(caught instanceof Error ? caught.message : String(caught));
+        }
+      } finally {
+        if (!cancelled) {
+          setModelsLoading(false);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [client]);
 
   function handleSubmit(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
@@ -25,7 +71,7 @@ export function CreateAgentModal({
       setError("请输入 Agent 名称");
       return;
     }
-    onSubmit(trimmed, templateId);
+    onSubmit(trimmed, templateId, selectedModelPks, defaultModelPk || null);
   }
 
   return (
@@ -50,6 +96,19 @@ export function CreateAgentModal({
             ))}
           </select>
         </label>
+
+        <AgentModelPicker
+          providers={providers}
+          models={models}
+          selectedModelPks={selectedModelPks}
+          defaultModelPk={defaultModelPk}
+          loading={modelsLoading}
+          onChange={(next) => {
+            setSelectedModelPks(next.selectedModelPks);
+            setDefaultModelPk(next.defaultModelPk);
+          }}
+        />
+
         {error ? <p className="error">{error}</p> : null}
         <div className="modal-actions">
           <button type="submit">创建</button>
