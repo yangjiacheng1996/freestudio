@@ -1,4 +1,4 @@
-import type { ToolCallApiModel } from "@freestudio/core";
+import type { RuntimeClient, ToolCallApiModel } from "@freestudio/core";
 import {
   useEffect,
   useRef,
@@ -115,7 +115,10 @@ function legacyCopyText(text: string): boolean {
   }
 }
 
-async function writeClipboardText(text: string): Promise<boolean> {
+async function writeClipboardText(
+  text: string,
+  client: RuntimeClient | null,
+): Promise<boolean> {
   if (window.freestudio?.writeClipboard) {
     try {
       if (await window.freestudio.writeClipboard(text)) {
@@ -128,6 +131,15 @@ async function writeClipboardText(text: string): Promise<boolean> {
   // Run the synchronous path first so it still has the click's user activation.
   if (legacyCopyText(text)) {
     return true;
+  }
+  if (client) {
+    try {
+      if (await client.writeClipboard(text)) {
+        return true;
+      }
+    } catch {
+      // Runtime clipboard bridge is only available on loopback connections.
+    }
   }
   if (navigator.clipboard?.writeText) {
     try {
@@ -220,61 +232,123 @@ function CopyRawButton({
   text,
   tooltip,
   align,
+  client,
 }: {
   text: string;
   tooltip: string;
   align: "left" | "right";
+  client: RuntimeClient | null;
 }): ReactElement {
   const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
+  const [manualOpen, setManualOpen] = useState(false);
+  const manualTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const currentTooltip =
     copyState === "copied" ? "已复制" : copyState === "failed" ? "复制失败" : tooltip;
 
+  useEffect(() => {
+    if (!manualOpen) {
+      return;
+    }
+    const textarea = manualTextareaRef.current;
+    if (textarea) {
+      textarea.focus();
+      textarea.select();
+    }
+  }, [manualOpen]);
+
   async function copyText(): Promise<void> {
-    const copied = await writeClipboardText(text);
+    const copied = await writeClipboardText(text, client);
     setCopyState(copied ? "copied" : "failed");
+    if (!copied) {
+      setManualOpen(true);
+    }
     window.setTimeout(() => setCopyState("idle"), copied ? 1500 : 1800);
   }
 
+  function selectManualText(): void {
+    const textarea = manualTextareaRef.current;
+    if (textarea) {
+      textarea.focus();
+      textarea.select();
+    }
+  }
+
   return (
-    <div className={`message-actions message-actions-${align}`}>
-      <button
-        type="button"
-        className={`message-action-button${copyState === "failed" ? " failed" : ""}`}
-        aria-label={currentTooltip}
-        data-tooltip={currentTooltip}
-        onClick={() => void copyText()}
-      >
-        {copyState === "copied" ? (
-          <svg
-            width="14"
-            height="14"
-            viewBox="0 0 16 16"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.5"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-          >
-            <path d="M3 8.5l3 3 7-7" />
-          </svg>
-        ) : (
-          <svg
-            width="14"
-            height="14"
-            viewBox="0 0 16 16"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.4"
-            strokeLinejoin="round"
-            aria-hidden="true"
-          >
-            <rect x="5.5" y="5.5" width="8" height="8" rx="1.2" />
-            <path d="M10.5 3.5V3a1 1 0 0 0-1-1H3a1 1 0 0 0-1 1v6.5a1 1 0 0 0 1 1h.5" />
-          </svg>
-        )}
-      </button>
-    </div>
+    <>
+      <div className={`message-actions message-actions-${align}`}>
+        <button
+          type="button"
+          className={`message-action-button${copyState === "failed" ? " failed" : ""}`}
+          aria-label={currentTooltip}
+          data-tooltip={currentTooltip}
+          onClick={() => void copyText()}
+        >
+          {copyState === "copied" ? (
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M3 8.5l3 3 7-7" />
+            </svg>
+          ) : (
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.4"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <rect x="5.5" y="5.5" width="8" height="8" rx="1.2" />
+              <path d="M10.5 3.5V3a1 1 0 0 0-1-1H3a1 1 0 0 0-1 1v6.5a1 1 0 0 0 1 1h.5" />
+            </svg>
+          )}
+        </button>
+      </div>
+      {manualOpen ? (
+        <Modal
+          title={tooltip}
+          onClose={() => {
+            setManualOpen(false);
+          }}
+        >
+          <div className="manual-copy">
+            <p className="hint">
+              当前浏览器禁止网页自动写入剪贴板，内容已全选，请按 Ctrl+C（macOS 为 Cmd+C）复制。
+            </p>
+            <textarea
+              ref={manualTextareaRef}
+              className="manual-copy-textarea"
+              readOnly
+              rows={12}
+              value={text}
+              aria-label={tooltip}
+            />
+            <div className="modal-actions">
+              <button type="button" onClick={() => selectManualText()}>
+                全选
+              </button>
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => setManualOpen(false)}
+              >
+                关闭
+              </button>
+            </div>
+          </div>
+        </Modal>
+      ) : null}
+    </>
   );
 }
 
@@ -1054,6 +1128,7 @@ export function App(): ReactElement {
                       text={item.message.content.text ?? ""}
                       tooltip="复制回答"
                       align="left"
+                      client={client}
                     />
                   ) : null}
                   {item.message.role === "user" && (item.message.content.text ?? "").trim() ? (
@@ -1061,6 +1136,7 @@ export function App(): ReactElement {
                       text={item.message.content.text ?? ""}
                       tooltip="复制提示词"
                       align="right"
+                      client={client}
                     />
                   ) : null}
                 </div>
