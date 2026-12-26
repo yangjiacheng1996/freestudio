@@ -316,6 +316,12 @@ textarea {
   padding-top: 0.75rem;
 }
 
+.composer-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
 .init-screen {
   min-height: 100vh;
   display: grid;
@@ -587,6 +593,11 @@ button.secondary.danger {
 .tool-status-failed,
 .tool-status-rejected {
   color: var(--danger);
+}
+
+.tool-status-cancelled {
+  color: var(--muted);
+  text-decoration: line-through;
 }
 
 .tool-status-awaiting_approval {
