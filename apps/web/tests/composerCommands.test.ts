@@ -20,11 +20,12 @@ describe("composer slash commands", () => {
     expect(filterSlashCommands("").map((command) => command.name)).toEqual([
       "new",
       "stop",
-      "help",
       "compact",
+      "help",
       "model",
     ]);
-    expect(filterSlashCommands("compact")[0]?.disabled).toBe(true);
+    expect(filterSlashCommands("compact")[0]?.disabled).toBeUndefined();
+    expect(filterSlashCommands("model")[0]?.disabled).toBe(true);
     expect(filterSlashCommands("zzz")).toEqual([]);
   });
 

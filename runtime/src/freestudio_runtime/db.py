@@ -8,7 +8,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 class SchemaVersionError(RuntimeError):
@@ -197,6 +197,30 @@ CREATE INDEX IF NOT EXISTS idx_interactions_session ON interactions(session_id);
 """
 
 
+MIGRATION_V2 = """
+ALTER TABLE runs ADD COLUMN usage_json TEXT;
+ALTER TABLE runs ADD COLUMN reverted_at TEXT;
+ALTER TABLE runs ADD COLUMN revert_id TEXT;
+ALTER TABLE messages ADD COLUMN usage_json TEXT;
+ALTER TABLE messages ADD COLUMN reverted_at TEXT;
+ALTER TABLE messages ADD COLUMN revert_id TEXT;
+CREATE TABLE IF NOT EXISTS session_reverts (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  target_message_id TEXT NOT NULL,
+  target_seq INTEGER NOT NULL,
+  target_run_id TEXT,
+  prompt_text TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'staged'
+    CHECK (status IN ('staged', 'committed', 'cleared')),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_session_reverts_session
+  ON session_reverts(session_id, status);
+"""
+
+
 class Database:
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -239,6 +263,16 @@ class Database:
                 )
             if current == 0:
                 conn.executescript(MIGRATION_V1)
+                current = 1
+            if current == 1:
+                conn.executescript(MIGRATION_V2)
+                current = 2
+            if current != SCHEMA_VERSION:
+                raise SchemaVersionError(
+                    f"无法从数据库 schemaVersion={current} 迁移到 {SCHEMA_VERSION}"
+                )
+            row = conn.execute("SELECT value FROM schema_meta WHERE key='schemaVersion'").fetchone()
+            if row is None or int(row["value"]) != SCHEMA_VERSION:
                 conn.execute(
                     "INSERT OR REPLACE INTO schema_meta(key, value, updated_at) "
                     "VALUES('schemaVersion', ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))",

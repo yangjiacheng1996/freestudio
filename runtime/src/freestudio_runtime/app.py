@@ -31,6 +31,8 @@ from .schemas import (
     AgentUpdate,
     ClipboardWriteIn,
     ClipboardWriteOut,
+    ContextCompactOut,
+    ContextUsageOut,
     DirectoryListingOut,
     HealthOut,
     InteractionOut,
@@ -50,6 +52,8 @@ from .schemas import (
     SessionCreate,
     SessionInterruptOut,
     SessionOut,
+    SessionRevertOut,
+    SessionRevertStageIn,
     SessionUpdate,
     StorageOut,
     TemplateOut,
@@ -611,7 +615,8 @@ def create_app(
         agent_service.get_session_row(session_id)
         with db.connection() as conn:
             rows = conn.execute(
-                "SELECT * FROM messages WHERE session_id=? ORDER BY seq", (session_id,)
+                "SELECT * FROM messages WHERE session_id=? AND reverted_at IS NULL ORDER BY seq",
+                (session_id,),
             ).fetchall()
         return [
             MessageOut(
@@ -653,6 +658,58 @@ def create_app(
     )
     def interrupt_session(session_id: str, runner: AgentRunnerDep) -> SessionInterruptOut:
         return runner.request_cancel(session_id)
+
+    @app.get(
+        "/api/v1/sessions/{session_id}/context",
+        response_model=ContextUsageOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def get_session_context(session_id: str, runner: AgentRunnerDep) -> ContextUsageOut:
+        return runner.get_context_usage(session_id)
+
+    @app.post(
+        "/api/v1/sessions/{session_id}/compact",
+        response_model=ContextCompactOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def compact_session(session_id: str, runner: AgentRunnerDep) -> ContextCompactOut:
+        return runner.compact_session(session_id)
+
+    @app.get(
+        "/api/v1/sessions/{session_id}/revert",
+        response_model=SessionRevertOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def get_session_revert(session_id: str, runner: AgentRunnerDep) -> SessionRevertOut:
+        return runner.get_session_revert(session_id)
+
+    @app.post(
+        "/api/v1/sessions/{session_id}/revert/stage",
+        response_model=SessionRevertOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def stage_session_revert(
+        session_id: str,
+        payload: SessionRevertStageIn,
+        runner: AgentRunnerDep,
+    ) -> SessionRevertOut:
+        return runner.stage_revert(session_id, payload.message_id)
+
+    @app.post(
+        "/api/v1/sessions/{session_id}/revert/clear",
+        response_model=SessionRevertOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def clear_session_revert(session_id: str, runner: AgentRunnerDep) -> SessionRevertOut:
+        return runner.clear_staged_revert(session_id)
+
+    @app.post(
+        "/api/v1/sessions/{session_id}/revert/commit",
+        response_model=SessionRevertOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def commit_session_revert(session_id: str, runner: AgentRunnerDep) -> SessionRevertOut:
+        return runner.commit_staged_revert(session_id)
 
     @app.get(
         "/api/v1/sessions/{session_id}/interactions",
@@ -729,7 +786,7 @@ def create_app(
                 elif time.monotonic() - last_keepalive >= 10:
                     last_keepalive = time.monotonic()
                     yield ": ping\n\n"
-                await asyncio.sleep(0.3)
+                await asyncio.sleep(0.1)
 
         return StreamingResponse(
             stream(),
