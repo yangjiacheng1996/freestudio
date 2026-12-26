@@ -10,6 +10,7 @@ interface FreestudioBridge {
   getConnection(): Promise<RuntimeConnectionInfo>;
   openBrowser(): Promise<boolean>;
   selectDirectory?(): Promise<string | null>;
+  writeClipboard?(text: string): Promise<boolean>;
 }
 
 interface Window {
