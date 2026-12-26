@@ -478,6 +478,46 @@ button.secondary.danger {
   white-space: nowrap;
 }
 
+.agent-actions,
+.session-actions {
+  display: flex;
+  gap: 0.2rem;
+}
+
+.agent-source-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.35rem;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.agent-source-info strong {
+  color: var(--text);
+}
+
+.agent-source-info small {
+  width: 100%;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.prompt-field-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.modal-form textarea {
+  width: 100%;
+  resize: vertical;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.84rem;
+  line-height: 1.5;
+}
+
 .delete-agent-form .delete-warning {
   margin: 0;
   line-height: 1.55;
