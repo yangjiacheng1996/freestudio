@@ -92,6 +92,20 @@ export interface AgentApiModel {
   updated_at: string;
 }
 
+export interface AgentDetailApiModel extends AgentApiModel {
+  model_pks: string[];
+  default_model_pk: string | null;
+  system_prompt: string;
+  template_system_prompt: string;
+}
+
+export interface UpdateAgentInput {
+  name?: string;
+  model_pks?: string[];
+  default_model_pk?: string | null;
+  system_prompt?: string;
+}
+
 export interface SessionApiModel {
   id: string;
   agent_id: string;
@@ -370,6 +384,17 @@ export class RuntimeClient {
   }): Promise<AgentApiModel> {
     return this.request<AgentApiModel>("/agents", {
       method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async getAgentDetail(agentId: string): Promise<AgentDetailApiModel> {
+    return this.request<AgentDetailApiModel>(`/agents/${agentId}/config`);
+  }
+
+  async updateAgent(agentId: string, input: UpdateAgentInput): Promise<AgentDetailApiModel> {
+    return this.request<AgentDetailApiModel>(`/agents/${agentId}`, {
+      method: "PATCH",
       body: JSON.stringify(input),
     });
   }
