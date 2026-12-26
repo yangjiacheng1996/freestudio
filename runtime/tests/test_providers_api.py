@@ -326,3 +326,115 @@ def test_provider_validation_errors(runtime_env) -> None:  # type: ignore[no-unt
     )
     assert blocked_agent.status_code == 422
     assert blocked_agent.json()["error"]["message"] == "所选模型不存在或未启用"
+
+
+def test_discover_models_infers_context_windows_and_updates_legacy_defaults(
+    runtime_env, monkeypatch
+) -> None:  # type: ignore[no-untyped-def]
+    import freestudio_runtime.providers as providers_module
+
+    class FakeResponse:
+        status_code = 200
+
+        def json(self) -> dict[str, object]:
+            return {
+                "data": [
+                    {"id": "DeepSeek-Flash"},
+                    {"id": "MiniMax-M4"},
+                    {"id": "MiniMax-M3"},
+                    {"id": "MiniMax-M3.1-Flash"},
+                    {"id": "MiniMax-M2.7"},
+                    {"id": "MiniMax-M2.5"},
+                    {"id": "MiniMax-M2.1"},
+                ]
+            }
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+            pass
+
+        def __enter__(self):  # type: ignore[no-untyped-def]
+            return self
+
+        def __exit__(self, *args):  # type: ignore[no-untyped-def]
+            return False
+
+        def get(self, url: str, headers: dict[str, str]):  # type: ignore[no-untyped-def]
+            assert url.endswith("/models")
+            return FakeResponse()
+
+    monkeypatch.setattr(providers_module.httpx, "Client", FakeClient)
+    client, headers, _identity, _home = runtime_env
+    provider = client.post(
+        "/api/v1/providers",
+        headers=headers,
+        json={"name": "MiniMax", "base_url": "https://api.minimaxi.com/v1"},
+    ).json()
+    models = client.post(
+        f"/api/v1/providers/{provider['id']}/models/discover", headers=headers
+    ).json()
+    contexts = {item["model_id"]: item["context_length"] for item in models}
+    assert contexts["DeepSeek-Flash"] == 1_000_000
+    assert contexts["MiniMax-M4"] == 1_000_000
+    assert contexts["MiniMax-M3"] == 1_000_000
+    assert contexts["MiniMax-M3.1-Flash"] == 1_000_000
+    assert contexts["MiniMax-M2.7"] == 204_800
+    assert contexts["MiniMax-M2.5"] == 196_608
+    assert contexts["MiniMax-M2.1"] == 204_800
+
+    legacy = client.post(
+        f"/api/v1/providers/{provider['id']}/models",
+        headers=headers,
+        json={
+            "provider_id": provider["id"],
+            "model_id": "legacy-model",
+            "display_name": "Legacy",
+            "context_length": 32768,
+        },
+    ).json()
+    assert legacy["context_length"] == 32768
+    manual = client.post(
+        f"/api/v1/providers/{provider['id']}/models",
+        headers=headers,
+        json={
+            "provider_id": provider["id"],
+            "model_id": "manual-model",
+            "display_name": "Manual",
+            "context_length": 64000,
+        },
+    ).json()
+
+    # Re-discover existing models: only legacy 32K defaults are upgraded, manual values kept.
+    class FakeResponse2:
+        status_code = 200
+
+        def json(self) -> dict[str, object]:
+            return {
+                "data": [
+                    {"id": "DeepSeek-Flash"},
+                    {"id": "MiniMax-M4"},
+                    {"id": "MiniMax-M3"},
+                    {"id": "MiniMax-M3.1-Flash"},
+                    {"id": "MiniMax-M2.7"},
+                    {"id": "MiniMax-M2.5"},
+                    {"id": "MiniMax-M2.1"},
+                    {"id": "legacy-model"},
+                    {"id": "manual-model"},
+                ]
+            }
+
+    monkeypatch.setattr(
+        providers_module.httpx,
+        "Client",
+        type(
+            "FakeClient2",
+            (FakeClient,),
+            {"get": lambda self, url, headers: FakeResponse2()},
+        ),
+    )
+    updated = client.post(
+        f"/api/v1/providers/{provider['id']}/models/discover", headers=headers
+    ).json()
+    by_id = {item["id"]: item for item in updated}
+    assert by_id[legacy["id"]]["context_length"] == 1_000_000
+    assert by_id[manual["id"]]["context_length"] == 64000

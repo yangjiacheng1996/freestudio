@@ -1,4 +1,9 @@
-import type { MessageApiModel, RuntimeClient, ToolCallApiModel } from "@freestudio/core";
+import type {
+  ContextUsageApiModel,
+  MessageApiModel,
+  RuntimeClient,
+  ToolCallApiModel,
+} from "@freestudio/core";
 import {
   useEffect,
   useRef,
@@ -164,6 +169,70 @@ function formatTokenCount(value: number): string {
     return `${(value / 1000).toFixed(1)}k`;
   }
   return String(value);
+}
+
+function ContextRingButton({
+  usage,
+  disabled,
+  onCompact,
+}: {
+  usage: ContextUsageApiModel;
+  disabled: boolean;
+  onCompact: () => void;
+}): ReactElement {
+  const radius = 7;
+  const circumference = 2 * Math.PI * radius;
+  const percent = Math.min(100, Math.max(0, usage.percent));
+  const dashOffset = circumference * (1 - percent / 100);
+  const label = formatTokenCount(usage.used_tokens);
+  const title = [
+    `上下文用量：${usage.used_tokens} / ${usage.context_length} tokens (${usage.percent}%)`,
+    `数据来源：${usage.estimated ? "近似估算" : "Provider usage"}`,
+    `压缩阈值：${usage.compact_tokens} tokens`,
+    disabled ? "" : "点击手动压缩上下文",
+  ]
+    .filter(Boolean)
+    .join("\n");
+  return (
+    <button
+      type="button"
+      className={`context-ring-button context-ring-${usage.level}`}
+      disabled={disabled}
+      title={title}
+      aria-label={`上下文用量 ${label}，${usage.percent}%`}
+      onClick={onCompact}
+    >
+      <svg
+        className="context-ring"
+        width="18"
+        height="18"
+        viewBox="0 0 18 18"
+        aria-hidden="true"
+      >
+        <circle
+          className="context-ring-track"
+          cx="9"
+          cy="9"
+          r={radius}
+          fill="none"
+          strokeWidth="2"
+        />
+        <circle
+          className="context-ring-progress"
+          cx="9"
+          cy="9"
+          r={radius}
+          fill="none"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeDasharray={circumference}
+          strokeDashoffset={dashOffset}
+          transform="rotate(-90 9 9)"
+        />
+      </svg>
+      <span className="context-ring-label">{label}</span>
+    </button>
+  );
 }
 
 function clampSidebarWidth(width: number): number {
@@ -1256,6 +1325,19 @@ export function App(): ReactElement {
                 </div>
               ) : null}
               {error ? <span className="error">{error}</span> : null}
+              {contextUsage ? (
+                <ContextRingButton
+                  usage={contextUsage}
+                  disabled={
+                    !activeSessionId ||
+                    sending ||
+                    interactions.length > 0 ||
+                    activeSession?.status === "running" ||
+                    activeSession?.status === "waiting_input"
+                  }
+                  onCompact={() => void compactContext()}
+                />
+              ) : null}
             </div>
           </header>
 
@@ -1620,32 +1702,6 @@ export function App(): ReactElement {
                     </div>
                   ) : null}
                 </div>
-                {contextUsage ? (
-                  <button
-                    type="button"
-                    className={`context-meter context-meter-${contextUsage.level}`}
-                    disabled={
-                      !activeSessionId ||
-                      sending ||
-                      interactions.length > 0 ||
-                      activeSession?.status === "running" ||
-                      activeSession?.status === "waiting_input"
-                    }
-                    title={`上下文用量：${contextUsage.used_tokens} / ${contextUsage.context_length} tokens (${contextUsage.percent}%)\n数据来源：${contextUsage.estimated ? "近似估算" : "Provider usage"}\n压缩阈值：${contextUsage.compact_tokens} tokens\n点击手动压缩上下文`}
-                    onClick={() => void compactContext()}
-                  >
-                    <span className="context-meter-bar" aria-hidden="true">
-                      <span
-                        style={{ width: `${Math.min(100, contextUsage.percent)}%` }}
-                      />
-                    </span>
-                    <span>
-                      上下文 {contextUsage.estimated ? "~" : ""}
-                      {formatTokenCount(contextUsage.used_tokens)} /{" "}
-                      {formatTokenCount(contextUsage.context_length)} · {contextUsage.percent}%
-                    </span>
-                  </button>
-                ) : null}
                 <div className="composer-toolbar-spacer" />
                 {sending ? (
                   <button
