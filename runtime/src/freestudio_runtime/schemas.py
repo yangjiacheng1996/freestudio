@@ -260,8 +260,15 @@ class PromptOut(ApiModel):
     run_id: str
     assistant_message_id: str | None = None
     content: str = ""
-    status: Literal["completed", "interrupted"]
+    status: Literal["completed", "interrupted", "cancelled"]
     interaction: InteractionOut | None = None
+
+
+class SessionInterruptOut(ApiModel):
+    session_id: str
+    cancelled: bool
+    run_id: str | None = None
+    message: str = ""
 
 
 class MessageOut(ApiModel):
