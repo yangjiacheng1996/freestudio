@@ -7,11 +7,13 @@ import {
   type InteractionApiModel,
   type MessageApiModel,
   type ModelApiModel,
+  type PromptImageInput,
   type ProviderApiModel,
   type RuntimeConnection,
   type SessionApiModel,
   type TemplateApiModel,
   type ToolCallApiModel,
+  type WorkspaceApiModel,
 } from "@freestudio/core";
 
 function formatError(error: unknown): string {
@@ -37,6 +39,7 @@ interface AppState {
   sessions: SessionApiModel[];
   activeAgentId: string | null;
   activeSessionId: string | null;
+  workspace: WorkspaceApiModel | null;
   messages: MessageApiModel[];
   toolCalls: ToolCallApiModel[];
   interactions: InteractionApiModel[];
@@ -56,14 +59,16 @@ interface AppState {
     templateId: string,
     modelPks: string[],
     defaultModelPk?: string | null,
+    workspacePath?: string | null,
   ): Promise<void>;
+  refreshWorkspace(): Promise<void>;
   deleteAgent(agentId: string): Promise<void>;
   createSession(title?: string): Promise<void>;
   renameSession(sessionId: string, title: string): Promise<void>;
   deleteSession(sessionId: string): Promise<void>;
   selectSession(sessionId: string): Promise<void>;
   refreshSession(): Promise<void>;
-  sendPrompt(content: string): Promise<void>;
+  sendPrompt(content: string, images?: PromptImageInput[]): Promise<boolean>;
   cancelRun(): Promise<void>;
   clearAlert(): void;
   replyInteraction(interactionId: string, reply: Parameters<RuntimeClient["replyInteraction"]>[1]): Promise<void>;
@@ -82,6 +87,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   sessions: [],
   activeAgentId: null,
   activeSessionId: null,
+  workspace: null,
   messages: [],
   toolCalls: [],
   interactions: [],
@@ -182,6 +188,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       set({
         activeAgentId: null,
         activeSessionId: null,
+        workspace: null,
         sessions: [],
         messages: [],
         toolCalls: [],
@@ -193,6 +200,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({
       activeAgentId: agentId,
       activeSessionId: null,
+      workspace: null,
       sessions: [],
       messages: [],
       toolCalls: [],
@@ -204,8 +212,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       return;
     }
     try {
-      const sessions = await client.listSessions(agentId);
-      set({ sessions, error: null });
+      const [sessions, workspace] = await Promise.all([
+        client.listSessions(agentId),
+        client.getAgentWorkspace(agentId),
+      ]);
+      set({ sessions, workspace, error: null });
       if (sessions[0]) {
         await get().selectSession(sessions[0].id);
       }
@@ -214,7 +225,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  async createAgent(name, templateId, modelPks, defaultModelPk) {
+  async createAgent(name, templateId, modelPks, defaultModelPk, workspacePath) {
     const { client } = get();
     if (!client) {
       return;
@@ -225,10 +236,26 @@ export const useAppStore = create<AppState>((set, get) => ({
         template_id: templateId,
         model_pks: modelPks,
         default_model_pk: defaultModelPk || null,
+        workspace_path: workspacePath || null,
       });
       await get().refreshAgents();
       await get().selectAgent(agent.id);
       set({ error: null });
+    } catch (error) {
+      set({ error: formatError(error) });
+    }
+  },
+
+  async refreshWorkspace() {
+    const { client, activeAgentId } = get();
+    if (!client || !activeAgentId) {
+      return;
+    }
+    try {
+      const workspace = await client.getAgentWorkspace(activeAgentId);
+      if (get().activeAgentId === activeAgentId) {
+        set({ workspace });
+      }
     } catch (error) {
       set({ error: formatError(error) });
     }
@@ -246,6 +273,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         set({
           activeAgentId: null,
           activeSessionId: null,
+          workspace: null,
           sessions: [],
           messages: [],
           toolCalls: [],
@@ -422,25 +450,27 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  async sendPrompt(content) {
+  async sendPrompt(content, images) {
     const { client, activeSessionId } = get();
     if (!client || !activeSessionId) {
-      return;
+      return false;
     }
     set({ sending: true, error: null });
     try {
-      await client.sendPrompt(activeSessionId, { content });
+      await client.sendPrompt(activeSessionId, { content, images });
       await get().refreshSession();
+      return true;
     } catch (error) {
       set({ error: formatError(error) });
+      return false;
     } finally {
       set({ sending: false });
     }
   },
 
   async cancelRun() {
-    const { client, activeSessionId, sending } = get();
-    if (!client || !activeSessionId || !sending) {
+    const { client, activeSessionId } = get();
+    if (!client || !activeSessionId) {
       return;
     }
     set({ stopping: true, error: null });

@@ -6,7 +6,15 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 
-import { app, BrowserWindow, ipcMain, shell } from "electron";
+import {
+  app,
+  BrowserWindow,
+  clipboard,
+  dialog,
+  ipcMain,
+  shell,
+  type OpenDialogOptions,
+} from "electron";
 
 const RUNTIME_HOST = "127.0.0.1";
 const DEFAULT_RUNTIME_PORT = 20001;
@@ -477,6 +485,27 @@ void app.whenReady().then(async () => {
     window.show();
     window.focus();
     return true;
+  });
+  ipcMain.handle("freestudio:write-clipboard", (_event, text: unknown) => {
+    if (typeof text !== "string") {
+      return false;
+    }
+    clipboard.writeText(text);
+    return true;
+  });
+  ipcMain.handle("freestudio:select-directory", async () => {
+    const parent = BrowserWindow.getFocusedWindow();
+    const options: OpenDialogOptions = {
+      title: "选择工作区目录",
+      properties: ["openDirectory", "createDirectory"],
+    };
+    const result = parent
+      ? await dialog.showOpenDialog(parent, options)
+      : await dialog.showOpenDialog(options);
+    if (result.canceled || result.filePaths.length === 0) {
+      return null;
+    }
+    return result.filePaths[0] ?? null;
   });
   createWindow();
 
