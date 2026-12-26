@@ -170,11 +170,13 @@ export class RuntimeClient {
   private readonly token: string;
   private readonly fetchImpl: typeof fetch;
 
-  constructor(connection: RuntimeConnection, fetchImpl: typeof fetch = fetch) {
+  constructor(connection: RuntimeConnection, fetchImpl?: typeof fetch) {
     this.baseUrl = normalizeBaseUrl(connection.baseUrl);
     this.instanceId = connection.instanceId;
     this.token = connection.token;
-    this.fetchImpl = fetchImpl;
+    // Browser fetch requires Window/globalThis as its receiver; storing the
+    // bare function and calling it as a method throws "Illegal invocation".
+    this.fetchImpl = fetchImpl ?? globalThis.fetch.bind(globalThis);
   }
 
   private headers(extra?: Record<string, string>): Record<string, string> {

@@ -34,6 +34,33 @@ describe("core RuntimeClient", () => {
     expect(health.instanceId).toBe("instance-1");
   });
 
+  it("invokes the ambient fetch with globalThis as its receiver", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = function (this: unknown) {
+      if (this !== globalThis) {
+        throw new TypeError("Illegal invocation");
+      }
+      return Promise.resolve(
+        jsonResponse(
+          { status: "ok", version: "0.1.0", protocolVersion: 1, instanceId: "instance-1" },
+          200,
+          { "x-freestudio-instance": "instance-1" },
+        ),
+      );
+    } as typeof fetch;
+    try {
+      const client = new RuntimeClient({
+        baseUrl: "http://127.0.0.1:48731",
+        instanceId: "instance-1",
+        token: "token-1",
+      });
+      const health = await client.health();
+      expect(health.instanceId).toBe("instance-1");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it("rejects a response from another instance", async () => {
     const fetchMock = vi.fn(async () =>
       jsonResponse(
