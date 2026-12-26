@@ -33,9 +33,10 @@ interface AppState {
   messages: MessageApiModel[];
   interactions: InteractionApiModel[];
   sending: boolean;
+  connecting: boolean;
   streamAbort: AbortController | null;
 
-  connect(connection: RuntimeConnection): Promise<void>;
+  connect(connection: RuntimeConnection): Promise<boolean>;
   refreshAgents(): Promise<void>;
   selectAgent(agentId: string): Promise<void>;
   createAgent(name: string, templateId: string): Promise<void>;
@@ -58,10 +59,11 @@ export const useAppStore = create<AppState>((set, get) => ({
   messages: [],
   interactions: [],
   sending: false,
+  connecting: false,
   streamAbort: null,
 
   async connect(connection) {
-    set({ status: "正在连接...", error: null });
+    set({ connecting: true, status: "正在验证实例身份...", error: null });
     try {
       const client = new RuntimeClient(connection);
       const health = await client.health();
@@ -71,8 +73,12 @@ export const useAppStore = create<AppState>((set, get) => ({
         error: null,
       });
       await get().refreshAgents();
+      return true;
     } catch (error) {
       set({ status: "连接失败", error: formatError(error) });
+      return false;
+    } finally {
+      set({ connecting: false });
     }
   },
 
