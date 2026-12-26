@@ -84,6 +84,10 @@ class ProviderTestOut(ApiModel):
     message: str
 
 
+class ModelTestOut(ProviderTestOut):
+    pass
+
+
 class ModelCreate(ApiModel):
     provider_id: str = Field(min_length=1)
     model_id: str = Field(min_length=1, max_length=256)
@@ -143,6 +147,8 @@ class AgentCreate(ApiModel):
     name: str = Field(min_length=1, max_length=128)
     template_id: str = "code"
     model_pk: str | None = None
+    model_pks: list[str] = Field(default_factory=list)
+    default_model_pk: str | None = None
     system_prompt: str | None = None
 
 
