@@ -89,7 +89,7 @@ export function CreateAgentModal({
   }
 
   return (
-    <Modal title="创建 Agent" onClose={onCancel}>
+    <Modal title="创建 Agent" onClose={onCancel} wide>
       <form className="modal-form" onSubmit={handleSubmit}>
         <label>
           Agent 名称

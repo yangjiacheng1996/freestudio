@@ -5,12 +5,18 @@ interface ModalProps {
   title: string;
   children: ReactNode;
   onClose?: () => void;
+  wide?: boolean;
 }
 
-export function Modal({ title, children, onClose }: ModalProps): ReactElement {
+export function Modal({ title, children, onClose, wide = false }: ModalProps): ReactElement {
   return createPortal(
     <div className="modal-backdrop" role="presentation">
-      <div className="modal-card" role="dialog" aria-modal="true" aria-label={title}>
+      <div
+        className={wide ? "modal-card modal-card-wide" : "modal-card"}
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+      >
         <div className="modal-header">
           <h2>{title}</h2>
           {onClose ? (
