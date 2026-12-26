@@ -1865,6 +1865,21 @@ button.secondary.danger {
   transform: translateY(0);
 }
 
+.manual-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.manual-copy-textarea {
+  width: 100%;
+  min-height: 12rem;
+  resize: vertical;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.82rem;
+  line-height: 1.5;
+}
+
 .markdown-body {
   font-size: 0.92rem;
   line-height: 1.65;
