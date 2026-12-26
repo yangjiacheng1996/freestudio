@@ -13,7 +13,18 @@ from typing import Any
 from .config import StoragePaths
 from .db import Database
 from .errors import ApiError
-from .schemas import AgentCreate, AgentOut, SessionCreate, SessionOut, TemplateOut
+from .schemas import (
+    AgentCreate,
+    AgentDetailOut,
+    AgentOut,
+    AgentUpdate,
+    SessionCreate,
+    SessionOut,
+    TemplateOut,
+    ToolPermissionItem,
+    ToolPermissionsOut,
+    ToolPermissionsUpdate,
+)
 
 
 def _now() -> str:
@@ -150,6 +161,46 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
 ]
 
 
+_COMMON_TEMPLATE_TOOLS = (
+    "run_command",
+    "run_background_command",
+    "wait_background_command",
+    "browser_open",
+    "browser_snapshot",
+    "browser_click",
+    "browser_type",
+    "browser_scroll",
+    "browser_screenshot",
+    "web_fetch",
+    "web_search",
+)
+
+_COMMON_TEMPLATE_RISK_LEVELS = {
+    "run_command": "high",
+    "run_background_command": "high",
+    "wait_background_command": "high",
+    "browser_snapshot": "read",
+    "web_fetch": "read",
+    "web_search": "read",
+    "browser_open": "write",
+    "browser_click": "write",
+    "browser_type": "write",
+    "browser_scroll": "write",
+    "browser_screenshot": "write",
+}
+
+for _template in BUILTIN_TEMPLATES:
+    _config = _template["config"]
+    _tools = _config.setdefault("tools", [])
+    for _tool_name in _COMMON_TEMPLATE_TOOLS:
+        if _tool_name not in _tools:
+            _tools.append(_tool_name)
+    _permission = _config.setdefault("tool_permission", {})
+    _risk_levels = _permission.setdefault("risk_levels", {})
+    for _tool_name, _risk in _COMMON_TEMPLATE_RISK_LEVELS.items():
+        _risk_levels[_tool_name] = _risk
+
+
 class AgentService:
     def __init__(self, db: Database, paths: StoragePaths) -> None:
         self.db = db
@@ -217,6 +268,18 @@ class AgentService:
     def agent_dir(self, agent_id: str) -> Path:
         return self.paths.root / "agents" / agent_id
 
+    def _enabled_model_ids(self, model_pks: list[str]) -> set[str]:
+        if not model_pks:
+            return set()
+        placeholders = ",".join("?" for _ in model_pks)
+        with self.db.connection() as conn:
+            rows = conn.execute(
+                "SELECT m.id FROM models m JOIN provider_configs p ON p.id=m.provider_id "
+                f"WHERE m.enabled=1 AND p.enabled=1 AND m.id IN ({placeholders})",
+                tuple(model_pks),
+            ).fetchall()
+        return {str(row["id"]) for row in rows}
+
     def read_agent_config(self, agent_id: str) -> dict[str, Any]:
         row = self.get_agent_row(agent_id)
         path = self.paths.root / str(row["config_path"]) / "agent.json"
@@ -228,7 +291,22 @@ class AgentService:
                 message=f"无法读取 Agent 配置: {exc}",
                 status_code=500,
             ) from exc
-        return data if isinstance(data, dict) else {}
+        config = data if isinstance(data, dict) else {}
+        model_pks = config.get("model_pks")
+        default_pk = config.get("default_model_pk")
+        if isinstance(model_pks, list) and model_pks and default_pk:
+            string_pks = [str(pk) for pk in model_pks if isinstance(pk, str)]
+            enabled_ids = self._enabled_model_ids(string_pks)
+            if default_pk not in enabled_ids or default_pk not in string_pks:
+                config["default_model_pk"] = None
+                first_available = next(
+                    (pk for pk in string_pks if pk in enabled_ids),
+                    string_pks[0] if string_pks else None,
+                )
+                if first_available is not None:
+                    config["model_pk"] = first_available
+                path.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
+        return config
 
     @staticmethod
     def _agent_out(row: Any) -> AgentOut:
@@ -252,8 +330,273 @@ class AgentService:
     def get_agent(self, agent_id: str) -> AgentOut:
         return self._agent_out(self.get_agent_row(agent_id))
 
+    def _validate_enabled_models(self, model_pks: list[str]) -> None:
+        if not model_pks:
+            return
+        placeholders = ",".join("?" for _ in model_pks)
+        with self.db.connection() as conn:
+            rows = conn.execute(
+                "SELECT m.id, m.enabled AS model_enabled, p.enabled AS provider_enabled "
+                "FROM models m JOIN provider_configs p ON p.id=m.provider_id "
+                f"WHERE m.id IN ({placeholders})",
+                tuple(model_pks),
+            ).fetchall()
+        valid_ids = {
+            str(row["id"]) for row in rows if row["model_enabled"] and row["provider_enabled"]
+        }
+        if any(pk not in valid_ids for pk in model_pks):
+            raise ApiError(
+                code="validation",
+                message="所选模型不存在或未启用",
+                status_code=422,
+            )
+
+    @staticmethod
+    def _config_model_pks(config: dict[str, Any]) -> list[str]:
+        raw = config.get("model_pks")
+        if isinstance(raw, list):
+            return [str(pk) for pk in raw if isinstance(pk, str) and pk]
+        model_pk = config.get("model_pk")
+        return [str(model_pk)] if isinstance(model_pk, str) and model_pk else []
+
+    def get_agent_detail(self, agent_id: str) -> AgentDetailOut:
+        row = self.get_agent_row(agent_id)
+        config = self.read_agent_config(agent_id)
+        template_prompt = ""
+        template_id = row["template_id"]
+        if template_id:
+            with self.db.connection() as conn:
+                template_row = conn.execute(
+                    "SELECT config_json FROM agent_templates WHERE id=?", (template_id,)
+                ).fetchone()
+            if template_row is not None:
+                template_config = json.loads(template_row["config_json"])
+                template_prompt = str(template_config.get("system_prompt", ""))
+        model_pks = self._config_model_pks(config)
+        default_pk = config.get("default_model_pk")
+        if not isinstance(default_pk, str) or default_pk not in model_pks:
+            default_pk = None
+        system_prompt = config.get("system_prompt")
+        base = self._agent_out(row)
+        return AgentDetailOut(
+            **base.model_dump(),
+            model_pks=model_pks,
+            default_model_pk=default_pk,
+            system_prompt=str(system_prompt) if system_prompt is not None else "",
+            template_system_prompt=template_prompt,
+        )
+
+    @staticmethod
+    def _template_config(conn: Any, template_id: str | None) -> dict[str, Any]:
+        if not template_id:
+            return {}
+        row = conn.execute(
+            "SELECT config_json FROM agent_templates WHERE id=?", (template_id,)
+        ).fetchone()
+        if row is None:
+            return {}
+        data = json.loads(row["config_json"])
+        return data if isinstance(data, dict) else {}
+
+    def _knowledge_tool_permissions(
+        self, row: Any, config: dict[str, Any]
+    ) -> tuple[str, str, bool, dict[str, str], list[str]]:
+        with self.db.connection() as conn:
+            template_config = self._template_config(conn, row["template_id"])
+        template_permission = template_config.get("tool_permission")
+        if not isinstance(template_permission, dict):
+            template_permission = {}
+        permission = config.get("tool_permission")
+        if not isinstance(permission, dict):
+            permission = {}
+        mode = str(permission.get("mode") or template_permission.get("mode") or "strict")
+        if mode not in ("strict", "smart", "loose"):
+            mode = "strict"
+        default_risk = str(
+            permission.get("default_risk") or template_permission.get("default_risk") or "high"
+        )
+        if default_risk not in ("read", "write", "high"):
+            default_risk = "high"
+        remember_choices = bool(
+            permission.get(
+                "remember_choices",
+                template_permission.get("remember_choices", True),
+            )
+        )
+        risk_levels: dict[str, str] = {}
+        for source in (template_permission, permission):
+            raw_levels = source.get("risk_levels")
+            if isinstance(raw_levels, dict):
+                for name, level in raw_levels.items():
+                    if isinstance(name, str) and level in ("read", "write", "high"):
+                        risk_levels[name] = str(level)
+        names: list[str] = []
+        for source in (
+            template_config.get("tools"),
+            config.get("tools"),
+            list(risk_levels.keys()),
+        ):
+            if isinstance(source, list):
+                for name in source:
+                    if isinstance(name, str) and name not in names:
+                        names.append(name)
+        return mode, default_risk, remember_choices, risk_levels, names
+
+    def get_tool_permissions(self, agent_id: str) -> ToolPermissionsOut:
+        row = self.get_agent_row(agent_id)
+        config = self.read_agent_config(agent_id)
+        mode, default_risk, remember_choices, risk_levels, names = self._knowledge_tool_permissions(
+            row, config
+        )
+        tools = [
+            ToolPermissionItem(
+                name=name,
+                risk_level=risk_levels.get(name, default_risk),  # type: ignore[arg-type]
+                configurable=True,
+            )
+            for name in names
+        ]
+        return ToolPermissionsOut(
+            agent_id=agent_id,
+            mode=mode,  # type: ignore[arg-type]
+            default_risk=default_risk,  # type: ignore[arg-type]
+            remember_choices=remember_choices,
+            tools=tools,
+        )
+
+    def update_tool_permissions(
+        self, agent_id: str, payload: ToolPermissionsUpdate
+    ) -> ToolPermissionsOut:
+        row = self.get_agent_row(agent_id)
+        config = self.read_agent_config(agent_id)
+        _mode, _default_risk, _remember, _risk_levels, names = self._knowledge_tool_permissions(
+            row, config
+        )
+        unknown = [name for name in payload.risk_levels if name not in names]
+        if unknown:
+            raise ApiError(
+                code="validation",
+                message=f"未知工具: {', '.join(sorted(unknown))}",
+                status_code=422,
+            )
+        permission = config.get("tool_permission")
+        if not isinstance(permission, dict):
+            permission = {}
+        existing_levels = permission.get("risk_levels")
+        levels = dict(existing_levels) if isinstance(existing_levels, dict) else {}
+        levels.update(payload.risk_levels)
+        permission.update(
+            {
+                "mode": payload.mode,
+                "default_risk": payload.default_risk,
+                "remember_choices": payload.remember_choices,
+                "risk_levels": levels,
+            }
+        )
+        config["tool_permission"] = permission
+        path = self.paths.root / str(row["config_path"]) / "agent.json"
+        path.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
+        return self.get_tool_permissions(agent_id)
+
+    def update_agent(self, agent_id: str, payload: AgentUpdate) -> AgentDetailOut:
+        row = self.get_agent_row(agent_id)
+        config = self.read_agent_config(agent_id)
+        fields = payload.model_fields_set
+
+        new_name = str(row["name"])
+        if "name" in fields and payload.name is not None:
+            stripped = payload.name.strip()
+            if not stripped:
+                raise ApiError(
+                    code="validation",
+                    message="Agent 名称不能为空",
+                    status_code=422,
+                )
+            key = name_key(stripped)
+            with self.db.connection() as conn:
+                duplicate = conn.execute(
+                    "SELECT id FROM agents WHERE name_key=? AND id<>?",
+                    (key, agent_id),
+                ).fetchone()
+            if duplicate is not None:
+                raise ApiError(
+                    code="conflict",
+                    message="已存在同名 Agent（大小写不敏感）",
+                    status_code=409,
+                )
+            new_name = stripped
+
+        current_models = self._config_model_pks(config)
+        if "model_pks" in fields and payload.model_pks is not None:
+            new_models: list[str] = []
+            for pk in payload.model_pks:
+                if pk and pk not in new_models:
+                    new_models.append(pk)
+            self._validate_enabled_models(new_models)
+        else:
+            new_models = current_models
+
+        existing_default = config.get("default_model_pk")
+        default_pk = existing_default if isinstance(existing_default, str) else None
+        explicit_default = "default_model_pk" in fields
+        if explicit_default:
+            requested = payload.default_model_pk
+            default_pk = requested if requested else None
+        if default_pk and default_pk not in new_models:
+            if explicit_default and payload.default_model_pk:
+                raise ApiError(
+                    code="validation",
+                    message="默认模型必须在已选模型中",
+                    status_code=422,
+                )
+            default_pk = None
+        if explicit_default and payload.default_model_pk:
+            self._validate_enabled_models([payload.default_model_pk])
+
+        system_prompt = config.get("system_prompt")
+        system_prompt = str(system_prompt) if system_prompt is not None else ""
+        if "system_prompt" in fields and payload.system_prompt is not None:
+            system_prompt = payload.system_prompt
+
+        effective_default = default_pk or (new_models[0] if new_models else None)
+        config.update(
+            {
+                "name": new_name,
+                "model_pks": new_models,
+                "default_model_pk": default_pk,
+                "model_pk": effective_default,
+                "system_prompt": system_prompt,
+            }
+        )
+        config_path = self.paths.root / str(row["config_path"]) / "agent.json"
+        config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
+        now = _now()
+        with self.db.connection() as conn:
+            conn.execute(
+                "UPDATE agents SET name=?, name_key=?, updated_at=? WHERE id=?",
+                (new_name, name_key(new_name), now, agent_id),
+            )
+            conn.commit()
+        return self.get_agent_detail(agent_id)
+
     def create_agent(self, payload: AgentCreate) -> AgentOut:
         template = self.get_template_row(payload.template_id)
+        selected_model_pks: list[str] = []
+        for pk in payload.model_pks:
+            if pk and pk not in selected_model_pks:
+                selected_model_pks.append(pk)
+        if not selected_model_pks and payload.model_pk:
+            selected_model_pks.append(payload.model_pk)
+        self._validate_enabled_models(selected_model_pks)
+        if payload.default_model_pk and payload.default_model_pk not in selected_model_pks:
+            raise ApiError(
+                code="validation",
+                message="默认模型必须在已选模型中",
+                status_code=422,
+            )
+        effective_default = payload.default_model_pk or (
+            selected_model_pks[0] if selected_model_pks else payload.model_pk
+        )
         template_config = json.loads(template["config_json"])
         agent_id = f"agt_{uuid.uuid4().hex[:16]}"
         key = name_key(payload.name)
@@ -280,7 +623,9 @@ class AgentService:
                 "template_id": template["id"],
                 "template_version": template["version"],
                 "system_prompt": payload.system_prompt or template_config.get("system_prompt", ""),
-                "model_pk": payload.model_pk,
+                "model_pk": effective_default,
+                "model_pks": selected_model_pks,
+                "default_model_pk": payload.default_model_pk or None,
             }
         )
         config_path = f"agents/{agent_id}"
@@ -318,6 +663,27 @@ class AgentService:
             shutil.rmtree(agent_dir, ignore_errors=True)
             raise
         return self.get_agent(agent_id)
+
+    def clear_default_model(self, model_pk: str) -> None:
+        """Clear explicit default model when that model is disabled or deleted."""
+        with self.db.connection() as conn:
+            rows = conn.execute("SELECT config_path FROM agents").fetchall()
+        for row in rows:
+            path = self.paths.root / str(row["config_path"]) / "agent.json"
+            try:
+                config = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if not isinstance(config, dict) or config.get("default_model_pk") != model_pk:
+                continue
+            config["default_model_pk"] = None
+            model_pks = config.get("model_pks")
+            if isinstance(model_pks, list) and model_pks:
+                config["model_pk"] = next(
+                    (pk for pk in model_pks if pk != model_pk),
+                    model_pks[0],
+                )
+            path.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
 
     def delete_agent(self, agent_id: str) -> None:
         row = self.get_agent_row(agent_id)

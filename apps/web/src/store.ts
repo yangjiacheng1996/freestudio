@@ -6,9 +6,12 @@ import {
   type AgentApiModel,
   type InteractionApiModel,
   type MessageApiModel,
+  type ModelApiModel,
+  type ProviderApiModel,
   type RuntimeConnection,
   type SessionApiModel,
   type TemplateApiModel,
+  type ToolCallApiModel,
 } from "@freestudio/core";
 
 function formatError(error: unknown): string {
@@ -28,25 +31,40 @@ interface AppState {
   alertMessage: string | null;
   templates: TemplateApiModel[];
   agents: AgentApiModel[];
+  providers: ProviderApiModel[];
+  models: ModelApiModel[];
+  selectedProviderId: string | null;
   sessions: SessionApiModel[];
   activeAgentId: string | null;
   activeSessionId: string | null;
   messages: MessageApiModel[];
+  toolCalls: ToolCallApiModel[];
   interactions: InteractionApiModel[];
   sending: boolean;
+  stopping: boolean;
   connecting: boolean;
   streamAbort: AbortController | null;
 
   connect(connection: RuntimeConnection): Promise<boolean>;
   refreshAgents(): Promise<void>;
+  loadProviders(selectId?: string | null): Promise<void>;
+  selectProvider(providerId: string | null): Promise<void>;
+  refreshModels(): Promise<void>;
   selectAgent(agentId: string): Promise<void>;
-  createAgent(name: string, templateId: string): Promise<void>;
+  createAgent(
+    name: string,
+    templateId: string,
+    modelPks: string[],
+    defaultModelPk?: string | null,
+  ): Promise<void>;
+  deleteAgent(agentId: string): Promise<void>;
   createSession(title?: string): Promise<void>;
   renameSession(sessionId: string, title: string): Promise<void>;
   deleteSession(sessionId: string): Promise<void>;
   selectSession(sessionId: string): Promise<void>;
   refreshSession(): Promise<void>;
   sendPrompt(content: string): Promise<void>;
+  cancelRun(): Promise<void>;
   clearAlert(): void;
   replyInteraction(interactionId: string, reply: Parameters<RuntimeClient["replyInteraction"]>[1]): Promise<void>;
 }
@@ -58,12 +76,17 @@ export const useAppStore = create<AppState>((set, get) => ({
   alertMessage: null,
   templates: [],
   agents: [],
+  providers: [],
+  models: [],
+  selectedProviderId: null,
   sessions: [],
   activeAgentId: null,
   activeSessionId: null,
   messages: [],
+  toolCalls: [],
   interactions: [],
   sending: false,
+  stopping: false,
   connecting: false,
   streamAbort: null,
 
@@ -106,6 +129,53 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
+  async loadProviders(selectId) {
+    const { client } = get();
+    if (!client) {
+      return;
+    }
+    try {
+      const providers = await client.listProviders();
+      const current = get().selectedProviderId;
+      let selected = selectId !== undefined ? selectId : current;
+      if (selected && !providers.some((provider) => provider.id === selected)) {
+        selected = providers[0]?.id ?? null;
+      }
+      if (selected === null && selectId === undefined && providers.length > 0) {
+        selected = providers[0]?.id ?? null;
+      }
+      set({ providers, selectedProviderId: selected, error: null });
+      set({ models: selected ? await client.listModels(selected) : [] });
+    } catch (error) {
+      set({ error: formatError(error) });
+    }
+  },
+
+  async selectProvider(providerId) {
+    set({ selectedProviderId: providerId, models: [] });
+    const { client } = get();
+    if (!client || !providerId) {
+      return;
+    }
+    try {
+      set({ models: await client.listModels(providerId), error: null });
+    } catch (error) {
+      set({ error: formatError(error) });
+    }
+  },
+
+  async refreshModels() {
+    const { client, selectedProviderId } = get();
+    if (!client || !selectedProviderId) {
+      return;
+    }
+    try {
+      set({ models: await client.listModels(selectedProviderId), error: null });
+    } catch (error) {
+      set({ error: formatError(error) });
+    }
+  },
+
   async selectAgent(agentId) {
     get().streamAbort?.abort();
     if (!agentId) {
@@ -114,6 +184,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         activeSessionId: null,
         sessions: [],
         messages: [],
+        toolCalls: [],
         interactions: [],
         streamAbort: null,
       });
@@ -124,6 +195,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       activeSessionId: null,
       sessions: [],
       messages: [],
+      toolCalls: [],
       interactions: [],
       streamAbort: null,
     });
@@ -142,15 +214,46 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  async createAgent(name, templateId) {
+  async createAgent(name, templateId, modelPks, defaultModelPk) {
     const { client } = get();
     if (!client) {
       return;
     }
     try {
-      const agent = await client.createAgent({ name, template_id: templateId });
+      const agent = await client.createAgent({
+        name,
+        template_id: templateId,
+        model_pks: modelPks,
+        default_model_pk: defaultModelPk || null,
+      });
       await get().refreshAgents();
       await get().selectAgent(agent.id);
+      set({ error: null });
+    } catch (error) {
+      set({ error: formatError(error) });
+    }
+  },
+
+  async deleteAgent(agentId) {
+    const { client, activeAgentId } = get();
+    if (!client) {
+      return;
+    }
+    try {
+      await client.deleteAgent(agentId);
+      if (activeAgentId === agentId) {
+        get().streamAbort?.abort();
+        set({
+          activeAgentId: null,
+          activeSessionId: null,
+          sessions: [],
+          messages: [],
+          toolCalls: [],
+          interactions: [],
+          streamAbort: null,
+        });
+      }
+      await get().refreshAgents();
       set({ error: null });
     } catch (error) {
       set({ error: formatError(error) });
@@ -211,6 +314,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         set({
           activeSessionId: null,
           messages: [],
+          toolCalls: [],
           interactions: [],
           streamAbort: null,
         });
@@ -237,15 +341,28 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({
       activeSessionId: sessionId,
       messages: [],
+      toolCalls: [],
       interactions: [],
       streamAbort: controller,
     });
     await get().refreshSession();
-    const { client, activeAgentId } = get();
+    const { client } = get();
     if (!client) {
       return;
     }
     void (async () => {
+      let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+      const scheduleRefresh = (): void => {
+        if (refreshTimer !== null) {
+          return;
+        }
+        refreshTimer = setTimeout(() => {
+          refreshTimer = null;
+          if (!controller.signal.aborted) {
+            void get().refreshSession();
+          }
+        }, 80);
+      };
       try {
         for await (const event of client.streamEvents(sessionId, {
           signal: controller.signal,
@@ -254,23 +371,31 @@ export const useAppStore = create<AppState>((set, get) => ({
             break;
           }
           if (
+            event.type === "session.updated" ||
             event.type === "message.user" ||
             event.type === "message.completed" ||
             event.type === "interaction.requested" ||
             event.type === "interaction.resolved" ||
+            event.type === "interaction.cancelled" ||
+            event.type === "tool.call.started" ||
+            event.type === "tool.call.updated" ||
+            event.type === "tool.call.awaiting_approval" ||
+            event.type === "tool.call.completed" ||
+            event.type === "tool.call.failed" ||
             event.type === "run.completed" ||
+            event.type === "run.cancelled" ||
             event.type === "run.failed"
           ) {
-            await get().refreshSession();
-            if (activeAgentId) {
-              const sessions = await client.listSessions(activeAgentId);
-              set({ sessions });
-            }
+            scheduleRefresh();
           }
         }
       } catch (error) {
         if (!controller.signal.aborted) {
           set({ error: formatError(error) });
+        }
+      } finally {
+        if (refreshTimer !== null) {
+          clearTimeout(refreshTimer);
         }
       }
     })();
@@ -282,15 +407,16 @@ export const useAppStore = create<AppState>((set, get) => ({
       return;
     }
     try {
-      const [messages, interactions, sessions] = await Promise.all([
+      const [messages, toolCalls, interactions, sessions] = await Promise.all([
         client.listMessages(activeSessionId),
+        client.listToolCalls(activeSessionId),
         client.listInteractions(activeSessionId, "pending"),
         activeAgentId ? client.listSessions(activeAgentId) : Promise.resolve(get().sessions),
       ]);
       if (get().activeSessionId !== activeSessionId) {
         return;
       }
-      set({ messages, interactions, sessions, error: null });
+      set({ messages, toolCalls, interactions, sessions, error: null });
     } catch (error) {
       set({ error: formatError(error) });
     }
@@ -309,6 +435,25 @@ export const useAppStore = create<AppState>((set, get) => ({
       set({ error: formatError(error) });
     } finally {
       set({ sending: false });
+    }
+  },
+
+  async cancelRun() {
+    const { client, activeSessionId, sending } = get();
+    if (!client || !activeSessionId || !sending) {
+      return;
+    }
+    set({ stopping: true, error: null });
+    try {
+      const result = await client.interruptSession(activeSessionId);
+      if (!result.cancelled) {
+        set({ alertMessage: result.message || "当前会话没有运行中的任务" });
+      }
+      await get().refreshSession();
+    } catch (error) {
+      set({ error: formatError(error) });
+    } finally {
+      set({ stopping: false });
     }
   },
 
