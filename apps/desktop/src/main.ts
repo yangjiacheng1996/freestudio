@@ -58,16 +58,26 @@ function readInstanceConfig(): { instanceId: string; token: string } | null {
   return { instanceId, token };
 }
 
-function findPython(): string {
+function findPython(): { command: string; cwd: string } {
+  if (app.isPackaged) {
+    const bundledRoot = path.join(process.resourcesPath, "runtime", "python_embeded");
+    const bundledPython =
+      process.platform === "win32"
+        ? path.join(bundledRoot, "python.exe")
+        : path.join(bundledRoot, "bin", "python3");
+    if (fs.existsSync(bundledPython)) {
+      return { command: bundledPython, cwd: bundledRoot };
+    }
+  }
   const root = projectRoot();
   const venvPython =
     process.platform === "win32"
       ? path.join(root, "runtime", ".venv", "Scripts", "python.exe")
       : path.join(root, "runtime", ".venv", "bin", "python");
   if (fs.existsSync(venvPython)) {
-    return venvPython;
+    return { command: venvPython, cwd: root };
   }
-  return process.platform === "win32" ? "python" : "python3";
+  return { command: process.platform === "win32" ? "python" : "python3", cwd: root };
 }
 
 async function healthCheck(connection: RuntimeConnection): Promise<void> {
@@ -109,9 +119,8 @@ function startRuntimeProcess(): void {
     return;
   }
   const python = findPython();
-  const root = projectRoot();
   const child = spawn(
-    python,
+    python.command,
     [
       "-m",
       "freestudio_runtime",
@@ -122,7 +131,7 @@ function startRuntimeProcess(): void {
       String(RUNTIME_PORT),
     ],
     {
-      cwd: root,
+      cwd: python.cwd,
       env: { ...process.env, PYTHONUNBUFFERED: "1" },
       stdio: ["ignore", "pipe", "pipe"],
     },
@@ -204,7 +213,7 @@ function createWindow(): void {
     return { action: "deny" };
   });
 
-  void window.loadFile(path.join(__dirname, "../../web/dist/index.html"));
+  void window.loadFile(path.join(__dirname, "web", "index.html"));
 }
 
 void app.whenReady().then(() => {
