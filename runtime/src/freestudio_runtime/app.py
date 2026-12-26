@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from . import LOCKED_FREECHAIN_VERSION, __version__
 from .agents import AgentService
+from .clipboard import LocalClipboard
 from .config import StoragePaths, ensure_storage, pointer_path, update_runtime_endpoint
 from .credentials import CredentialCipher
 from .db import Database
@@ -28,6 +29,8 @@ from .schemas import (
     AgentDetailOut,
     AgentOut,
     AgentUpdate,
+    ClipboardWriteIn,
+    ClipboardWriteOut,
     DirectoryListingOut,
     HealthOut,
     InteractionOut,
@@ -117,11 +120,13 @@ def create_app(
     agents.seed_builtin_templates()
     runner = AgentRunner(db, paths, agents, providers)
     auth_guard = AuthGuard(instance_id=identity.instance_id, token=identity.token)
+    clipboard_service = LocalClipboard()
     pointer = pointer_path(home_dir)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         yield
+        clipboard_service.close()
         runner.close()
         db.close()
 
@@ -132,6 +137,7 @@ def create_app(
     app.state.providers = providers
     app.state.agents = agents
     app.state.runner = runner
+    app.state.clipboard = clipboard_service
     app.state.auth_guard = auth_guard
 
     @app.exception_handler(ApiError)
@@ -487,6 +493,28 @@ def create_app(
     )
     def reset_agent_workspace(agent_id: str, agent_service: AgentServiceDep) -> WorkspaceOut:
         return agent_service.reset_workspace(agent_id)
+
+    @app.post(
+        "/api/v1/clipboard",
+        response_model=ClipboardWriteOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def write_local_clipboard(payload: ClipboardWriteIn, request: Request) -> ClipboardWriteOut:
+        client_host = request.client.host if request.client else ""
+        if client_host not in {"127.0.0.1", "::1", "localhost"}:
+            raise ApiError(
+                code="forbidden",
+                message="仅允许本机回环连接写入系统剪贴板",
+                status_code=403,
+            )
+        clipboard: LocalClipboard = request.app.state.clipboard
+        if not clipboard.write_text(payload.text):
+            raise ApiError(
+                code="clipboard.unavailable",
+                message="当前环境无法写入系统剪贴板",
+                status_code=503,
+            )
+        return ClipboardWriteOut()
 
     @app.get(
         "/api/v1/fs/directories",
