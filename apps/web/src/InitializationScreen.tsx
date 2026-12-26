@@ -1,11 +1,6 @@
-import { useEffect, useState, type ReactElement } from "react";
+import type { ReactElement } from "react";
 
-const TIPS = [
-  "正在准备本地智能体运行时，首次启动可能需要几秒钟",
-  "所有数据保存在你的本地存储目录中",
-  "运行时会自动检测空闲端口并写入实例配置",
-  "连接使用实例 UUID 与本地令牌进行安全校验",
-];
+const INIT_TIP = "正在准备本地智能体运行时，首次启动可能需要几秒钟";
 
 interface InitializationScreenProps {
   phase: string;
@@ -18,15 +13,6 @@ export function InitializationScreen({
   error,
   onRetry,
 }: InitializationScreenProps): ReactElement {
-  const [tipIndex, setTipIndex] = useState(0);
-
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      setTipIndex((current) => (current + 1) % TIPS.length);
-    }, 2600);
-    return () => window.clearInterval(timer);
-  }, []);
-
   return (
     <div className="init-screen">
       <div className="init-card">
@@ -49,7 +35,7 @@ export function InitializationScreen({
             <div className="init-progress" aria-hidden="true">
               <div className="init-progress-bar" />
             </div>
-            <p className="init-tip">{TIPS[tipIndex]}</p>
+            <p className="init-tip">{INIT_TIP}</p>
           </>
         )}
       </div>

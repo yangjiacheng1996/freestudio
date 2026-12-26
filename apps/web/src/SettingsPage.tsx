@@ -1,6 +1,17 @@
 import type { ModelApiModel, ProviderApiModel, RuntimeClient } from "@freestudio/core";
 import { useEffect, useState, type FormEvent, type ReactElement } from "react";
 
+import { ProviderLogo } from "./ProviderLogo";
+import { TestResultModal, type TestResultData } from "./TestResultModal";
+import {
+  PROVIDER_CATEGORIES,
+  PROVIDER_PRESETS,
+  findPresetByBaseUrl,
+  type ProviderCategory,
+  type ProviderPreset,
+} from "./providerPresets";
+import { useAppStore } from "./store";
+
 interface SettingsPageProps {
   client: RuntimeClient;
 }
@@ -13,6 +24,16 @@ interface ProviderFormState {
   enabled: boolean;
 }
 
+type SamplingFieldKey =
+  | "temperature"
+  | "top_p"
+  | "top_k"
+  | "min_p"
+  | "frequency_penalty"
+  | "presence_penalty"
+  | "repetition_penalty"
+  | "seed";
+
 interface ModelFormState {
   model_id: string;
   display_name: string;
@@ -21,19 +42,64 @@ interface ModelFormState {
   reasoning_efforts: string;
   default_reasoning_effort: string;
   temperature: string;
+  top_p: string;
   top_k: string;
+  min_p: string;
+  frequency_penalty: string;
+  presence_penalty: string;
+  repetition_penalty: string;
+  seed: string;
+  stop: string;
   tool_calling: boolean;
   streaming: boolean;
   vision: boolean;
   reasoning: boolean;
-  enabled: boolean;
 }
+
+const SAMPLING_FIELDS: Array<{
+  key: SamplingFieldKey;
+  label: string;
+  step?: string;
+  min?: number;
+  max?: number;
+  placeholder?: string;
+}> = [
+  { key: "temperature", label: "temperature", step: "0.1", min: 0, max: 2, placeholder: "0 ~ 2" },
+  { key: "top_p", label: "top_p", step: "0.05", min: 0, max: 1, placeholder: "0 ~ 1" },
+  { key: "top_k", label: "top_k", step: "1", min: 0, placeholder: "非负整数" },
+  { key: "min_p", label: "min_p", step: "0.01", min: 0, max: 1, placeholder: "0 ~ 1" },
+  {
+    key: "frequency_penalty",
+    label: "frequency_penalty",
+    step: "0.1",
+    min: -2,
+    max: 2,
+    placeholder: "-2 ~ 2",
+  },
+  {
+    key: "presence_penalty",
+    label: "presence_penalty",
+    step: "0.1",
+    min: -2,
+    max: 2,
+    placeholder: "-2 ~ 2",
+  },
+  {
+    key: "repetition_penalty",
+    label: "repetition_penalty",
+    step: "0.05",
+    min: 0,
+    max: 2,
+    placeholder: "默认 1",
+  },
+  { key: "seed", label: "seed", step: "1", min: 0, placeholder: "整数" },
+];
 
 const EMPTY_PROVIDER: ProviderFormState = {
   name: "",
-  base_url: "http://127.0.0.1:11434/v1",
+  base_url: "",
   api_key: "",
-  is_local: true,
+  is_local: false,
   enabled: true,
 };
 
@@ -45,103 +111,565 @@ const EMPTY_MODEL: ModelFormState = {
   reasoning_efforts: "low, medium, high",
   default_reasoning_effort: "medium",
   temperature: "",
+  top_p: "",
   top_k: "",
+  min_p: "",
+  frequency_penalty: "",
+  presence_penalty: "",
+  repetition_penalty: "",
+  seed: "",
+  stop: "",
   tool_calling: true,
   streaming: true,
   vision: false,
   reasoning: true,
-  enabled: true,
 };
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-export function SettingsPage({ client }: SettingsPageProps): ReactElement {
-  const [providers, setProviders] = useState<ProviderApiModel[]>([]);
-  const [selectedProviderId, setSelectedProviderId] = useState<string | null>(null);
-  const [models, setModels] = useState<ModelApiModel[]>([]);
-  const [providerForm, setProviderForm] = useState<ProviderFormState>(EMPTY_PROVIDER);
-  const [editingProviderId, setEditingProviderId] = useState<string | null>(null);
-  const [modelForm, setModelForm] = useState<ModelFormState>(EMPTY_MODEL);
-  const [editingModelId, setEditingModelId] = useState<string | null>(null);
-  const [testResults, setTestResults] = useState<Record<string, string>>({});
-  const [message, setMessage] = useState<string | null>(null);
+function formatTimestamp(value: string | null): string {
+  if (!value) {
+    return "";
+  }
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+}
 
-  async function refreshProviders(selectId?: string): Promise<void> {
-    const list = await client.listProviders();
-    setProviders(list);
-    const nextId = selectId ?? selectedProviderId ?? list[0]?.id ?? null;
-    setSelectedProviderId(nextId);
-    if (nextId) {
-      setModels(await client.listModels(nextId));
+function lastTestLabel(status: string | null, at: string | null): string {
+  if (!status) {
+    return "尚未测试";
+  }
+  const label = status === "ok" ? "上次模型测试成功" : "上次模型测试失败";
+  const when = formatTimestamp(at);
+  return when ? `${label}（${when}）` : label;
+}
+
+function numberSetting(settings: Record<string, unknown>, key: string): string {
+  const value = settings[key];
+  return typeof value === "number" ? String(value) : "";
+}
+
+function stopSetting(settings: Record<string, unknown>): string {
+  const value = settings["stop"];
+  if (Array.isArray(value)) {
+    return value.map((item) => String(item)).join(", ");
+  }
+  return typeof value === "string" ? value : "";
+}
+
+function modelFormFromApi(model: ModelApiModel): ModelFormState {
+  const settings = model.settings;
+  return {
+    model_id: model.model_id,
+    display_name: model.display_name,
+    context_length: String(model.context_length),
+    max_output: model.max_output === null ? "" : String(model.max_output),
+    reasoning_efforts: model.reasoning_efforts.join(", "),
+    default_reasoning_effort: model.default_reasoning_effort ?? "",
+    temperature: numberSetting(settings, "temperature"),
+    top_p: numberSetting(settings, "top_p"),
+    top_k: numberSetting(settings, "top_k"),
+    min_p: numberSetting(settings, "min_p"),
+    frequency_penalty: numberSetting(settings, "frequency_penalty"),
+    presence_penalty: numberSetting(settings, "presence_penalty"),
+    repetition_penalty: numberSetting(settings, "repetition_penalty"),
+    seed: numberSetting(settings, "seed"),
+    stop: stopSetting(settings),
+    tool_calling: Boolean(model.capabilities["tool_calling"]),
+    streaming: Boolean(model.capabilities["streaming"]),
+    vision: Boolean(model.capabilities["vision"]),
+    reasoning: Boolean(model.capabilities["reasoning"]),
+  };
+}
+
+function parseOptionalNumber(raw: string): number | undefined {
+  const text = raw.trim();
+  if (!text) {
+    return undefined;
+  }
+  const value = Number(text);
+  return Number.isFinite(value) ? value : undefined;
+}
+
+function buildModelPayload(form: ModelFormState, existingSettings: Record<string, unknown> = {}) {
+  const settings: Record<string, unknown> = { ...existingSettings };
+  for (const field of SAMPLING_FIELDS) {
+    const value = parseOptionalNumber(form[field.key]);
+    if (value === undefined) {
+      delete settings[field.key];
     } else {
-      setModels([]);
+      settings[field.key] = value;
+    }
+  }
+  const stopItems = form.stop
+    .split(/[\n,]/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+  if (stopItems.length > 0) {
+    settings["stop"] = stopItems;
+  } else {
+    delete settings["stop"];
+  }
+  return {
+    display_name: form.display_name.trim() || form.model_id.trim(),
+    context_length: Number(form.context_length),
+    max_output: form.max_output.trim() ? Number(form.max_output) : null,
+    capabilities: {
+      tool_calling: form.tool_calling,
+      streaming: form.streaming,
+      vision: form.vision,
+      reasoning: form.reasoning,
+    },
+    reasoning_efforts: form.reasoning_efforts
+      .split(",")
+      .map((item) => item.trim())
+      .filter(Boolean),
+    default_reasoning_effort: form.default_reasoning_effort || null,
+    settings,
+  };
+}
+
+function ModelFields({
+  form,
+  onChange,
+  disableModelId = false,
+}: {
+  form: ModelFormState;
+  onChange: (next: ModelFormState) => void;
+  disableModelId?: boolean;
+}): ReactElement {
+  return (
+    <>
+      <div className="form-row">
+        <label>
+          模型 ID
+          <input
+            required
+            disabled={disableModelId}
+            value={form.model_id}
+            onChange={(event) => onChange({ ...form, model_id: event.target.value })}
+          />
+        </label>
+        <label>
+          显示名称
+          <input
+            value={form.display_name}
+            onChange={(event) => onChange({ ...form, display_name: event.target.value })}
+          />
+        </label>
+      </div>
+      <div className="form-row">
+        <label>
+          上下文长度
+          <input
+            required
+            type="number"
+            min={1}
+            value={form.context_length}
+            onChange={(event) => onChange({ ...form, context_length: event.target.value })}
+          />
+        </label>
+        <label>
+          最大输出
+          <input
+            type="number"
+            min={1}
+            value={form.max_output}
+            onChange={(event) => onChange({ ...form, max_output: event.target.value })}
+          />
+        </label>
+      </div>
+      <div className="inline-options">
+        {(
+          [
+            ["tool_calling", "工具调用"],
+            ["streaming", "流式"],
+            ["vision", "视觉"],
+            ["reasoning", "推理"],
+          ] as const
+        ).map(([key, label]) => (
+          <label className="checkbox-option" key={key}>
+            <input
+              type="checkbox"
+              checked={form[key]}
+              onChange={(event) => onChange({ ...form, [key]: event.target.checked })}
+            />
+            <span>{label}</span>
+          </label>
+        ))}
+      </div>
+      <div className="form-row">
+        <label>
+          思考强度列表（逗号分隔）
+          <input
+            value={form.reasoning_efforts}
+            onChange={(event) => onChange({ ...form, reasoning_efforts: event.target.value })}
+          />
+        </label>
+        <label>
+          默认思考强度
+          <input
+            value={form.default_reasoning_effort}
+            onChange={(event) =>
+              onChange({ ...form, default_reasoning_effort: event.target.value })
+            }
+          />
+        </label>
+      </div>
+      <details className="advanced-settings">
+        <summary>高级配置（采样参数）</summary>
+        <p className="hint">
+          留空表示使用模型或供应商默认值；最大输出长度请在上方“最大输出”中配置。
+        </p>
+        <div className="advanced-grid">
+          {SAMPLING_FIELDS.map((field) => (
+            <label key={field.key}>
+              {field.label}
+              <input
+                type="number"
+                step={field.step}
+                min={field.min}
+                max={field.max}
+                placeholder={field.placeholder}
+                value={form[field.key]}
+                onChange={(event) =>
+                  onChange({ ...form, [field.key]: event.target.value })
+                }
+              />
+            </label>
+          ))}
+          <label className="advanced-full">
+            stop 停止词（逗号或换行分隔）
+            <textarea
+              rows={2}
+              placeholder="例如：END, STOP"
+              value={form.stop}
+              onChange={(event) => onChange({ ...form, stop: event.target.value })}
+            />
+          </label>
+        </div>
+      </details>
+    </>
+  );
+}
+
+function ModelAccordion({
+  client,
+  model,
+  selected,
+  onSelectChange,
+  onToggleEnabled,
+  onChanged,
+  onTestResult,
+}: {
+  client: RuntimeClient;
+  model: ModelApiModel;
+  selected: boolean;
+  onSelectChange: (selected: boolean) => void;
+  onToggleEnabled: (enabled: boolean) => Promise<void>;
+  onChanged: () => Promise<void>;
+  onTestResult: (result: TestResultData) => void;
+}): ReactElement {
+  const [form, setForm] = useState<ModelFormState>(() => modelFormFromApi(model));
+  const [message, setMessage] = useState<string | null>(null);
+  const [testing, setTesting] = useState(false);
+  const [toggling, setToggling] = useState(false);
+
+  useEffect(() => {
+    setForm(modelFormFromApi(model));
+    // Only reset the form when this model's persisted state changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [model.id, model.updated_at]);
+
+  async function handleToggleEnabled(enabled: boolean): Promise<void> {
+    setToggling(true);
+    try {
+      await onToggleEnabled(enabled);
+    } finally {
+      setToggling(false);
     }
   }
 
-  useEffect(() => {
-    void refreshProviders().catch((error) => setMessage(errorText(error)));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client]);
-
-  async function handleProviderSubmit(event: FormEvent<HTMLFormElement>): Promise<void> {
+  async function handleSave(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
-    setMessage(null);
     try {
-      const payload = {
-        name: providerForm.name.trim(),
-        base_url: providerForm.base_url.trim(),
-        is_local: providerForm.is_local,
-        enabled: providerForm.enabled,
-        ...(providerForm.api_key.trim() ? { api_key: providerForm.api_key.trim() } : {}),
-      };
-      let provider: ProviderApiModel;
-      if (editingProviderId) {
-        provider = await client.updateProvider(editingProviderId, payload);
-      } else {
-        provider = await client.createProvider(payload);
-      }
-      setProviderForm(EMPTY_PROVIDER);
-      setEditingProviderId(null);
-      await refreshProviders(provider.id);
-      setMessage("Provider 已保存");
+      await client.updateModel(model.id, buildModelPayload(form, model.settings));
+      setMessage("已保存");
+      await onChanged();
     } catch (error) {
       setMessage(errorText(error));
     }
   }
 
-  async function handleProviderTest(providerId: string): Promise<void> {
-    try {
-      const result = await client.testProvider(providerId);
-      setTestResults((current) => ({
-        ...current,
-        [providerId]: `${result.ok ? "成功" : "失败"}（${result.latency_ms}ms）：${result.message}`,
-      }));
-      await refreshProviders(selectedProviderId ?? providerId);
-    } catch (error) {
-      setTestResults((current) => ({ ...current, [providerId]: errorText(error) }));
-    }
-  }
-
-  async function handleProviderDelete(providerId: string): Promise<void> {
-    if (!window.confirm("确认删除该 Provider 及其模型配置？")) {
+  async function handleDelete(): Promise<void> {
+    if (!window.confirm(`确认删除模型 ${model.display_name}？`)) {
       return;
     }
     try {
-      await client.deleteProvider(providerId);
-      if (editingProviderId === providerId) {
-        setEditingProviderId(null);
-        setProviderForm(EMPTY_PROVIDER);
-      }
-      await refreshProviders();
+      await client.deleteModel(model.id);
+      await onChanged();
     } catch (error) {
       setMessage(errorText(error));
     }
+  }
+
+  async function handleTest(): Promise<void> {
+    setTesting(true);
+    setMessage(null);
+    try {
+      const result = await client.testModel(model.id);
+      onTestResult({
+        modelName: model.display_name,
+        ok: result.ok,
+        latencyMs: result.latency_ms,
+        statusCode: result.status_code,
+        message: result.message,
+      });
+      await onChanged();
+    } catch (error) {
+      onTestResult({
+        modelName: model.display_name,
+        ok: false,
+        latencyMs: 0,
+        statusCode: null,
+        message: errorText(error),
+      });
+    } finally {
+      setTesting(false);
+    }
+  }
+
+  const vision = Boolean(model.capabilities["vision"]);
+
+  return (
+    <details className={selected ? "model-accordion selected" : "model-accordion"}>
+      <summary>
+        <input
+          type="checkbox"
+          className="model-select-checkbox"
+          checked={selected}
+          aria-label={`选择模型 ${model.display_name}`}
+          onClick={(event) => event.stopPropagation()}
+          onChange={(event) => onSelectChange(event.target.checked)}
+        />
+        <strong>{model.display_name}</strong>
+        <span className="model-id">{model.model_id}</span>
+        <small>
+          context {model.context_length}
+          {vision ? " · 视觉" : ""}
+        </small>
+        <label className="model-toggle" onClick={(event) => event.stopPropagation()}>
+          <input
+            type="checkbox"
+            role="switch"
+            className="switch-input"
+            checked={model.enabled}
+            disabled={toggling}
+            aria-label={`切换模型 ${model.display_name} 启用状态`}
+            onChange={(event) => void handleToggleEnabled(event.target.checked)}
+          />
+          <span>{model.enabled ? "启用" : "禁用"}</span>
+        </label>
+      </summary>
+      <form className="settings-form" onSubmit={(event) => void handleSave(event)}>
+        <ModelFields form={form} onChange={setForm} disableModelId />
+        {message ? <p className="settings-message">{message}</p> : null}
+        <div className="modal-actions">
+          <button
+            type="button"
+            className="secondary"
+            disabled={testing}
+            onClick={() => void handleTest()}
+          >
+            {testing ? "测试中..." : "测试连接"}
+          </button>
+          <button type="submit">保存模型</button>
+          <button type="button" className="secondary danger" onClick={() => void handleDelete()}>
+            删除模型
+          </button>
+        </div>
+      </form>
+    </details>
+  );
+}
+
+function NewModelAccordion({
+  client,
+  providerId,
+  onChanged,
+}: {
+  client: RuntimeClient;
+  providerId: string;
+  onChanged: () => Promise<void>;
+}): ReactElement {
+  const [form, setForm] = useState<ModelFormState>(EMPTY_MODEL);
+  const [message, setMessage] = useState<string | null>(null);
+
+  async function handleCreate(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    try {
+      await client.createModel(providerId, {
+        ...buildModelPayload(form),
+        provider_id: providerId,
+        model_id: form.model_id.trim(),
+      });
+      setForm(EMPTY_MODEL);
+      setMessage("模型已添加");
+      await onChanged();
+    } catch (error) {
+      setMessage(errorText(error));
+    }
+  }
+
+  return (
+    <details className="model-accordion new-model">
+      <summary>手动添加模型</summary>
+      <form className="settings-form" onSubmit={(event) => void handleCreate(event)}>
+        <ModelFields form={form} onChange={setForm} />
+        {message ? <p className="settings-message">{message}</p> : null}
+        <div className="modal-actions">
+          <button type="submit">添加模型</button>
+        </div>
+      </form>
+    </details>
+  );
+}
+
+function PresetPicker({
+  selectedPresetId,
+  onSelectPreset,
+  onSelectCustom,
+  onExitCustom,
+}: {
+  selectedPresetId: string | null;
+  onSelectPreset: (preset: ProviderPreset) => void;
+  onSelectCustom: () => void;
+  onExitCustom: () => void;
+}): ReactElement {
+  const initialCategory: ProviderCategory =
+    PROVIDER_PRESETS.find((preset) => preset.id === selectedPresetId)?.category ?? "domestic";
+  const [category, setCategory] = useState<ProviderCategory>(initialCategory);
+  const presets = PROVIDER_PRESETS.filter((preset) => preset.category === category);
+
+  return (
+    <div className="preset-picker">
+      <div className="preset-tabs">
+        {PROVIDER_CATEGORIES.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            className={
+              selectedPresetId !== "custom" && category === item.id
+                ? "preset-tab active"
+                : "preset-tab"
+            }
+            onClick={() => {
+              setCategory(item.id);
+              if (selectedPresetId === "custom") {
+                onExitCustom();
+              }
+            }}
+          >
+            {item.label}
+          </button>
+        ))}
+        <button
+          type="button"
+          className={selectedPresetId === "custom" ? "preset-tab active" : "preset-tab"}
+          onClick={onSelectCustom}
+        >
+          自定义
+        </button>
+      </div>
+      {selectedPresetId === "custom" ? (
+        <p className="hint">填写自定义供应商名称和 OpenAI-compatible Base URL。</p>
+      ) : (
+        <div className="preset-grid">
+          {presets.map((preset) => (
+            <button
+              key={preset.id}
+              type="button"
+              className={selectedPresetId === preset.id ? "preset-card active" : "preset-card"}
+              onClick={() => onSelectPreset(preset)}
+            >
+              <ProviderLogo preset={preset} size={28} />
+              <span>{preset.name}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function SettingsPage({ client }: SettingsPageProps): ReactElement {
+  const providers = useAppStore((state) => state.providers);
+  const models = useAppStore((state) => state.models);
+  const selectedProviderId = useAppStore((state) => state.selectedProviderId);
+  const loadProviders = useAppStore((state) => state.loadProviders);
+  const selectProvider = useAppStore((state) => state.selectProvider);
+
+  const selectedProvider = providers.find((provider) => provider.id === selectedProviderId) ?? null;
+  const [providerForm, setProviderForm] = useState<ProviderFormState>(EMPTY_PROVIDER);
+  const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
+  const [editingProviderId, setEditingProviderId] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const [testResult, setTestResult] = useState<TestResultData | null>(null);
+  const [selectedModelIds, setSelectedModelIds] = useState<string[]>([]);
+  const [batchBusy, setBatchBusy] = useState(false);
+
+  useEffect(() => {
+    void loadProviders();
+  }, [client, loadProviders]);
+
+  useEffect(() => {
+    setMessage(null);
+  }, [selectedProviderId]);
+
+  useEffect(() => {
+    setSelectedModelIds([]);
+  }, [selectedProviderId]);
+
+  useEffect(() => {
+    const validIds = new Set(models.map((model) => model.id));
+    setSelectedModelIds((current) => {
+      const next = current.filter((id) => validIds.has(id));
+      return next.length === current.length ? current : next;
+    });
+  }, [models]);
+
+  function resetProviderForm(): void {
+    setEditingProviderId(null);
+    setSelectedPresetId(null);
+    setProviderForm(EMPTY_PROVIDER);
+  }
+
+  function applyPreset(preset: ProviderPreset): void {
+    setSelectedPresetId(preset.id);
+    setProviderForm({
+      name: preset.name,
+      base_url: preset.baseUrl,
+      api_key: "",
+      is_local: preset.isLocal,
+      enabled: true,
+    });
+  }
+
+  function applyCustomPreset(): void {
+    setSelectedPresetId("custom");
+    setProviderForm(EMPTY_PROVIDER);
+  }
+
+  function exitCustomPreset(): void {
+    setSelectedPresetId(null);
+    setProviderForm(EMPTY_PROVIDER);
   }
 
   function startEditProvider(provider: ProviderApiModel): void {
     setEditingProviderId(provider.id);
+    setSelectedPresetId(findPresetByBaseUrl(provider.base_url)?.id ?? "custom");
     setProviderForm({
       name: provider.name,
       base_url: provider.base_url,
@@ -151,168 +679,290 @@ export function SettingsPage({ client }: SettingsPageProps): ReactElement {
     });
   }
 
-  async function handleModelSubmit(event: FormEvent<HTMLFormElement>): Promise<void> {
-    event.preventDefault();
-    if (!selectedProviderId) {
+  async function saveProvider(discoverAfter: boolean): Promise<void> {
+    setMessage(null);
+    if (!providerForm.name.trim() || !providerForm.base_url.trim()) {
+      setMessage("请填写供应商名称与 Base URL，或从上方预设中选择一个供应商");
       return;
     }
-    setMessage(null);
     try {
-      const settings: Record<string, unknown> = {};
-      if (modelForm.temperature.trim()) {
-        settings["temperature"] = Number(modelForm.temperature);
-      }
-      if (modelForm.top_k.trim()) {
-        settings["top_k"] = Number(modelForm.top_k);
-      }
-      const capabilities = {
-        tool_calling: modelForm.tool_calling,
-        streaming: modelForm.streaming,
-        vision: modelForm.vision,
-        reasoning: modelForm.reasoning,
+      const payload = {
+        name: providerForm.name.trim(),
+        base_url: providerForm.base_url.trim(),
+        is_local: providerForm.is_local,
+        enabled: providerForm.enabled,
+        ...(providerForm.api_key.trim() ? { api_key: providerForm.api_key.trim() } : {}),
       };
-      const reasoningEfforts = modelForm.reasoning_efforts
-        .split(",")
-        .map((item) => item.trim())
-        .filter(Boolean);
-      const common = {
-        display_name: modelForm.display_name.trim() || modelForm.model_id.trim(),
-        context_length: Number(modelForm.context_length),
-        max_output: modelForm.max_output.trim() ? Number(modelForm.max_output) : null,
-        capabilities,
-        reasoning_efforts: reasoningEfforts,
-        default_reasoning_effort: modelForm.default_reasoning_effort || null,
-        settings,
-        enabled: modelForm.enabled,
-      };
-      if (editingModelId) {
-        await client.updateModel(editingModelId, common);
+      const provider = editingProviderId
+        ? await client.updateProvider(editingProviderId, payload)
+        : await client.createProvider(payload);
+      resetProviderForm();
+      await loadProviders(provider.id);
+      if (discoverAfter) {
+        try {
+          const discovered = await client.discoverModels(provider.id);
+          await loadProviders(provider.id);
+          setMessage(`已自动获取 ${discovered.length} 个模型`);
+        } catch (error) {
+          setMessage(`供应商已保存，但获取模型失败：${errorText(error)}`);
+        }
       } else {
-        await client.createModel(selectedProviderId, {
-          ...common,
-          provider_id: selectedProviderId,
-          model_id: modelForm.model_id.trim(),
-        });
+        setMessage("供应商已保存");
       }
-      setModelForm(EMPTY_MODEL);
-      setEditingModelId(null);
-      setModels(await client.listModels(selectedProviderId));
-      setMessage("模型已保存");
     } catch (error) {
       setMessage(errorText(error));
     }
   }
 
-  function startEditModel(model: ModelApiModel): void {
-    const settings = model.settings;
-    setEditingModelId(model.id);
-    setModelForm({
-      model_id: model.model_id,
-      display_name: model.display_name,
-      context_length: String(model.context_length),
-      max_output: model.max_output === null ? "" : String(model.max_output),
-      reasoning_efforts: model.reasoning_efforts.join(", "),
-      default_reasoning_effort: model.default_reasoning_effort ?? "",
-      temperature:
-        typeof settings["temperature"] === "number" ? String(settings["temperature"]) : "",
-      top_k: typeof settings["top_k"] === "number" ? String(settings["top_k"]) : "",
-      tool_calling: Boolean(model.capabilities["tool_calling"]),
-      streaming: Boolean(model.capabilities["streaming"]),
-      vision: Boolean(model.capabilities["vision"]),
-      reasoning: Boolean(model.capabilities["reasoning"]),
-      enabled: model.enabled,
+  async function handleProviderSubmit(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    await saveProvider(false);
+  }
+
+  async function handleDiscoverProvider(providerId: string): Promise<void> {
+    setMessage(null);
+    try {
+      const discovered = await client.discoverModels(providerId);
+      await loadProviders(providerId);
+      setMessage(`已自动获取 ${discovered.length} 个模型`);
+    } catch (error) {
+      setMessage(`获取模型失败：${errorText(error)}`);
+    }
+  }
+
+  async function handleProviderDelete(providerId: string): Promise<void> {
+    if (!window.confirm("确认删除该供应商及其模型配置？")) {
+      return;
+    }
+    try {
+      await client.deleteProvider(providerId);
+      if (editingProviderId === providerId) {
+        resetProviderForm();
+      }
+      await loadProviders();
+    } catch (error) {
+      setMessage(errorText(error));
+    }
+  }
+
+  async function handleModelsChanged(): Promise<void> {
+    await loadProviders(selectedProviderId);
+  }
+
+  async function handleToggleModel(modelId: string, enabled: boolean): Promise<void> {
+    try {
+      await client.updateModel(modelId, { enabled });
+      await loadProviders(selectedProviderId);
+      setMessage(enabled ? "已启用模型" : "已禁用模型");
+    } catch (error) {
+      setMessage(errorText(error));
+    }
+  }
+
+  function toggleModelSelection(modelId: string, selected: boolean): void {
+    setSelectedModelIds((current) => {
+      if (selected) {
+        return current.includes(modelId) ? current : [...current, modelId];
+      }
+      return current.filter((id) => id !== modelId);
     });
   }
 
-  async function handleModelDelete(modelPk: string): Promise<void> {
-    if (!window.confirm("确认删除该模型配置？")) {
+  function toggleSelectAll(selected: boolean): void {
+    setSelectedModelIds(selected ? models.map((model) => model.id) : []);
+  }
+
+  async function handleBatchSetEnabled(enabled: boolean): Promise<void> {
+    const ids = [...selectedModelIds];
+    if (ids.length === 0) {
       return;
     }
+    setBatchBusy(true);
+    setMessage(null);
     try {
-      await client.deleteModel(modelPk);
-      if (selectedProviderId) {
-        setModels(await client.listModels(selectedProviderId));
-      }
+      await Promise.all(ids.map((id) => client.updateModel(id, { enabled })));
+      await loadProviders(selectedProviderId);
+      setMessage(enabled ? `已启用 ${ids.length} 个模型` : `已禁用 ${ids.length} 个模型`);
     } catch (error) {
       setMessage(errorText(error));
+    } finally {
+      setBatchBusy(false);
     }
   }
 
-  async function selectProvider(providerId: string): Promise<void> {
-    setSelectedProviderId(providerId);
-    setEditingModelId(null);
-    setModelForm(EMPTY_MODEL);
+  async function handleBatchDelete(): Promise<void> {
+    const ids = [...selectedModelIds];
+    if (ids.length === 0) {
+      return;
+    }
+    if (!window.confirm(`确认删除选中的 ${ids.length} 个模型？该操作不可恢复。`)) {
+      return;
+    }
+    setBatchBusy(true);
+    setMessage(null);
     try {
-      setModels(await client.listModels(providerId));
+      await Promise.all(ids.map((id) => client.deleteModel(id)));
+      setSelectedModelIds([]);
+      await loadProviders(selectedProviderId);
+      setMessage(`已删除 ${ids.length} 个模型`);
     } catch (error) {
       setMessage(errorText(error));
+    } finally {
+      setBatchBusy(false);
     }
   }
+
+  const selectedModelSet = new Set(selectedModelIds);
+  const allModelsSelected = models.length > 0 && models.every((model) => selectedModelSet.has(model.id));
+  const hasSelectedModels = selectedModelIds.length > 0;
+  const showProviderForm = !selectedProvider || editingProviderId === selectedProvider.id;
 
   return (
     <div className="settings-page">
-      <h2>Provider 与模型</h2>
+      <h2>模型管理</h2>
       {message ? <p className="settings-message">{message}</p> : null}
-      <div className="settings-columns">
-        <section className="settings-panel">
-          <h3>Provider</h3>
-          <div className="provider-list">
-            {providers.map((provider) => (
-              <div
-                key={provider.id}
-                className={
-                  provider.id === selectedProviderId ? "settings-card active" : "settings-card"
-                }
-              >
-                <button
-                  type="button"
-                  className="provider-select"
-                  onClick={() => void selectProvider(provider.id)}
-                >
-                  <strong>{provider.name}</strong>
-                  <small>
-                    {provider.base_url} · {provider.is_local ? "本地" : "远程"}
-                  </small>
-                </button>
-                <div className="settings-card-actions">
-                  <button
-                    type="button"
-                    className="secondary"
-                    onClick={() => void handleProviderTest(provider.id)}
-                  >
-                    测试连接
-                  </button>
-                  <button
-                    type="button"
-                    className="secondary"
-                    onClick={() => startEditProvider(provider)}
-                  >
-                    编辑
-                  </button>
-                  <button
-                    type="button"
-                    className="secondary danger"
-                    onClick={() => void handleProviderDelete(provider.id)}
-                  >
-                    删除
-                  </button>
-                </div>
+
+      {selectedProvider && !editingProviderId ? (
+        <section className="settings-panel provider-detail">
+          <div className="provider-header">
+            <div className="provider-title">
+              <ProviderLogo
+                name={selectedProvider.name}
+                baseUrl={selectedProvider.base_url}
+                size={36}
+              />
+              <div>
+                <h3>{selectedProvider.name}</h3>
                 <small>
-                  密钥：{provider.has_credential ? "已安全保存" : "未配置"} · 最近测试：
-                  {provider.last_test_status ?? "未测试"}
+                  {selectedProvider.base_url} · {selectedProvider.is_local ? "本地" : "远程"} ·
+                  密钥：{selectedProvider.has_credential ? "已安全保存" : "未配置"}
                 </small>
-                {testResults[provider.id] ? <small>{testResults[provider.id]}</small> : null}
+                <small>
+                  {lastTestLabel(selectedProvider.last_test_status, selectedProvider.last_test_at)}
+                </small>
               </div>
-            ))}
-            {providers.length === 0 ? <p className="hint">尚未配置 Provider。</p> : null}
+            </div>
+            <div className="settings-card-actions">
+              <button
+                type="button"
+                onClick={() => void handleDiscoverProvider(selectedProvider.id)}
+              >
+                自动获取模型列表和模型信息
+              </button>
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => startEditProvider(selectedProvider)}
+              >
+                编辑供应商
+              </button>
+              <button
+                type="button"
+                className="secondary danger"
+                onClick={() => void handleProviderDelete(selectedProvider.id)}
+              >
+                删除供应商
+              </button>
+            </div>
           </div>
 
+          <div className="model-toolbar">
+            <label className="checkbox-option">
+              <input
+                type="checkbox"
+                checked={allModelsSelected}
+                disabled={models.length === 0}
+                onChange={(event) => toggleSelectAll(event.target.checked)}
+              />
+              <span>全选（{models.length}）</span>
+            </label>
+            <span className="hint">已选择 {selectedModelIds.length} 个模型</span>
+            <div className="settings-card-actions">
+              <button
+                type="button"
+                className="secondary"
+                disabled={!hasSelectedModels || batchBusy}
+                onClick={() => void handleBatchSetEnabled(true)}
+              >
+                批量启用
+              </button>
+              <button
+                type="button"
+                className="secondary"
+                disabled={!hasSelectedModels || batchBusy}
+                onClick={() => void handleBatchSetEnabled(false)}
+              >
+                批量禁用
+              </button>
+              <button
+                type="button"
+                className="secondary danger"
+                disabled={!hasSelectedModels || batchBusy}
+                onClick={() => void handleBatchDelete()}
+              >
+                批量删除
+              </button>
+            </div>
+          </div>
+
+          <div className="model-list">
+            {models.map((model) => (
+              <ModelAccordion
+                key={model.id}
+                client={client}
+                model={model}
+                selected={selectedModelSet.has(model.id)}
+                onSelectChange={(selected) => toggleModelSelection(model.id, selected)}
+                onToggleEnabled={(enabled) => handleToggleModel(model.id, enabled)}
+                onChanged={handleModelsChanged}
+                onTestResult={setTestResult}
+              />
+            ))}
+            <NewModelAccordion
+              client={client}
+              providerId={selectedProvider.id}
+              onChanged={handleModelsChanged}
+            />
+          </div>
+        </section>
+      ) : null}
+
+      {showProviderForm ? (
+        <section className="settings-panel">
+          <h3>
+            {providers.length === 0
+              ? "先添加供应商"
+              : editingProviderId
+                ? "编辑供应商"
+                : "添加供应商"}
+          </h3>
+          <p className="hint">
+            选择常用供应商自动填入 Base URL，或选择“自定义”手动填写 OpenAI-compatible 地址。
+          </p>
+          {!editingProviderId ? (
+            <PresetPicker
+              selectedPresetId={selectedPresetId}
+              onSelectPreset={applyPreset}
+              onSelectCustom={applyCustomPreset}
+              onExitCustom={exitCustomPreset}
+            />
+          ) : null}
           <form className="settings-form" onSubmit={(event) => void handleProviderSubmit(event)}>
-            <h4>{editingProviderId ? "编辑 Provider" : "新增 Provider"}</h4>
+            <div className="provider-form-title">
+              {selectedPresetId && selectedPresetId !== "custom" ? (
+                <ProviderLogo
+                  name={providerForm.name}
+                  baseUrl={providerForm.base_url}
+                  size={24}
+                />
+              ) : null}
+              <span>{providerForm.name || "自定义供应商"}</span>
+            </div>
             <label>
               名称
               <input
                 required
+                placeholder="例如：DeepSeek"
                 value={providerForm.name}
                 onChange={(event) =>
                   setProviderForm((current) => ({ ...current, name: event.target.value }))
@@ -323,6 +973,7 @@ export function SettingsPage({ client }: SettingsPageProps): ReactElement {
               Base URL
               <input
                 required
+                placeholder="https://api.example.com/v1"
                 value={providerForm.base_url}
                 onChange={(event) =>
                   setProviderForm((current) => ({ ...current, base_url: event.target.value }))
@@ -370,213 +1021,38 @@ export function SettingsPage({ client }: SettingsPageProps): ReactElement {
               </label>
             </div>
             <div className="modal-actions">
-              <button type="submit">{editingProviderId ? "保存 Provider" : "添加 Provider"}</button>
-              {editingProviderId ? (
+              <button type="submit">{editingProviderId ? "保存供应商" : "添加供应商"}</button>
+              {!editingProviderId ? (
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => void saveProvider(true)}
+                >
+                  自动获取模型列表和模型信息
+                </button>
+              ) : null}
+              {editingProviderId || providers.length > 0 ? (
                 <button
                   type="button"
                   className="secondary"
                   onClick={() => {
-                    setEditingProviderId(null);
-                    setProviderForm(EMPTY_PROVIDER);
+                    resetProviderForm();
+                    if (!selectedProvider) {
+                      void selectProvider(providers[0]?.id ?? null);
+                    }
                   }}
                 >
-                  取消编辑
+                  取消
                 </button>
               ) : null}
             </div>
           </form>
         </section>
+      ) : null}
 
-        <section className="settings-panel">
-          <h3>模型{selectedProviderId ? "" : "（请先选择 Provider）"}</h3>
-          <div className="model-list">
-            {models.map((model) => (
-              <div key={model.id} className="settings-card">
-                <div>
-                  <strong>{model.display_name}</strong>
-                  <small>
-                    {model.model_id} · context {model.context_length}
-                  </small>
-                </div>
-                <div className="settings-card-actions">
-                  <button
-                    type="button"
-                    className="secondary"
-                    onClick={() => startEditModel(model)}
-                  >
-                    编辑
-                  </button>
-                  <button
-                    type="button"
-                    className="secondary danger"
-                    onClick={() => void handleModelDelete(model.id)}
-                  >
-                    删除
-                  </button>
-                </div>
-              </div>
-            ))}
-            {models.length === 0 ? <p className="hint">该 Provider 下暂无模型。</p> : null}
-          </div>
-
-          <form className="settings-form" onSubmit={(event) => void handleModelSubmit(event)}>
-            <h4>{editingModelId ? "编辑模型" : "新增模型"}</h4>
-            <label>
-              模型 ID
-              <input
-                required
-                disabled={Boolean(editingModelId)}
-                value={modelForm.model_id}
-                onChange={(event) =>
-                  setModelForm((current) => ({ ...current, model_id: event.target.value }))
-                }
-              />
-            </label>
-            <label>
-              显示名称
-              <input
-                value={modelForm.display_name}
-                onChange={(event) =>
-                  setModelForm((current) => ({ ...current, display_name: event.target.value }))
-                }
-              />
-            </label>
-            <div className="form-row">
-              <label>
-                上下文长度
-                <input
-                  required
-                  type="number"
-                  min={1}
-                  value={modelForm.context_length}
-                  onChange={(event) =>
-                    setModelForm((current) => ({
-                      ...current,
-                      context_length: event.target.value,
-                    }))
-                  }
-                />
-              </label>
-              <label>
-                最大输出
-                <input
-                  type="number"
-                  min={1}
-                  value={modelForm.max_output}
-                  onChange={(event) =>
-                    setModelForm((current) => ({ ...current, max_output: event.target.value }))
-                  }
-                />
-              </label>
-            </div>
-            <div className="inline-options">
-              {(
-                [
-                  ["tool_calling", "工具调用"],
-                  ["streaming", "流式"],
-                  ["vision", "视觉"],
-                  ["reasoning", "推理"],
-                ] as const
-              ).map(([key, label]) => (
-                <label className="checkbox-option" key={key}>
-                  <input
-                    type="checkbox"
-                    checked={modelForm[key]}
-                    onChange={(event) =>
-                      setModelForm((current) => ({ ...current, [key]: event.target.checked }))
-                    }
-                  />
-                  <span>{label}</span>
-                </label>
-              ))}
-              <label className="checkbox-option">
-                <input
-                  type="checkbox"
-                  checked={modelForm.enabled}
-                  onChange={(event) =>
-                    setModelForm((current) => ({ ...current, enabled: event.target.checked }))
-                  }
-                />
-                <span>启用</span>
-              </label>
-            </div>
-            <div className="form-row">
-              <label>
-                思考强度列表
-                <input
-                  value={modelForm.reasoning_efforts}
-                  onChange={(event) =>
-                    setModelForm((current) => ({
-                      ...current,
-                      reasoning_efforts: event.target.value,
-                    }))
-                  }
-                />
-              </label>
-              <label>
-                默认思考强度
-                <input
-                  value={modelForm.default_reasoning_effort}
-                  onChange={(event) =>
-                    setModelForm((current) => ({
-                      ...current,
-                      default_reasoning_effort: event.target.value,
-                    }))
-                  }
-                />
-              </label>
-            </div>
-            <details className="advanced-settings">
-              <summary>高级配置（采样参数）</summary>
-              <div className="form-row">
-                <label>
-                  temperature
-                  <input
-                    type="number"
-                    step="0.1"
-                    min={0}
-                    value={modelForm.temperature}
-                    onChange={(event) =>
-                      setModelForm((current) => ({
-                        ...current,
-                        temperature: event.target.value,
-                      }))
-                    }
-                  />
-                </label>
-                <label>
-                  top_k
-                  <input
-                    type="number"
-                    min={0}
-                    value={modelForm.top_k}
-                    onChange={(event) =>
-                      setModelForm((current) => ({ ...current, top_k: event.target.value }))
-                    }
-                  />
-                </label>
-              </div>
-            </details>
-            <div className="modal-actions">
-              <button type="submit" disabled={!selectedProviderId}>
-                {editingModelId ? "保存模型" : "添加模型"}
-              </button>
-              {editingModelId ? (
-                <button
-                  type="button"
-                  className="secondary"
-                  onClick={() => {
-                    setEditingModelId(null);
-                    setModelForm(EMPTY_MODEL);
-                  }}
-                >
-                  取消编辑
-                </button>
-              ) : null}
-            </div>
-          </form>
-        </section>
-      </div>
+      {testResult ? (
+        <TestResultModal result={testResult} onClose={() => setTestResult(null)} />
+      ) : null}
     </div>
   );
 }
