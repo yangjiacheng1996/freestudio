@@ -523,6 +523,14 @@ export class RuntimeClient {
     return this.request<DirectoryListingApiModel>(`/fs/directories${query}`);
   }
 
+  async writeClipboard(text: string): Promise<boolean> {
+    const result = await this.request<{ ok: boolean }>("/clipboard", {
+      method: "POST",
+      body: JSON.stringify({ text }),
+    });
+    return Boolean(result.ok);
+  }
+
   async listSessions(agentId: string): Promise<SessionApiModel[]> {
     return this.request<SessionApiModel[]>(`/agents/${agentId}/sessions`);
   }
