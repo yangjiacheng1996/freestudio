@@ -53,7 +53,12 @@ function devConnectionPlugin(): Plugin {
     name: "freestudio-dev-connection",
     apply: "serve",
     configureServer(server) {
-      server.middlewares.use("/__freestudio/dev-connection", (request, response) => {
+      server.middlewares.use((request, response, next) => {
+        const pathname = (request.url ?? "").split("?")[0];
+        if (pathname !== "/__freestudio/dev-connection") {
+          next();
+          return;
+        }
         if (request.method !== "GET") {
           response.statusCode = 405;
           response.end();

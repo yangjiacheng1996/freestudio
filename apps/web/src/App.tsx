@@ -238,10 +238,30 @@ export function App(): ReactElement {
           connection = await window.freestudio.getConnection();
         } else {
           const response = await fetch("/__freestudio/dev-connection", { cache: "no-store" });
+          const rawText = await response.text();
+          let payload: unknown;
+          try {
+            payload = JSON.parse(rawText);
+          } catch {
+            throw new Error(
+              response.ok
+                ? "本地开发连接接口返回了非 JSON 响应，请重启 Web 开发服务器后刷新页面"
+                : `无法读取本地运行时连接信息 (HTTP ${response.status})`,
+            );
+          }
           if (!response.ok) {
             throw new Error(`无法读取本地运行时连接信息 (HTTP ${response.status})`);
           }
-          connection = (await response.json()) as RuntimeConnectionInfo;
+          if (
+            !payload ||
+            typeof payload !== "object" ||
+            typeof (payload as RuntimeConnectionInfo).baseUrl !== "string" ||
+            typeof (payload as RuntimeConnectionInfo).instanceId !== "string" ||
+            typeof (payload as RuntimeConnectionInfo).token !== "string"
+          ) {
+            throw new Error("本地开发连接响应格式无效");
+          }
+          connection = payload as RuntimeConnectionInfo;
         }
         if (cancelled) {
           return;
