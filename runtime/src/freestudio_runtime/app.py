@@ -31,6 +31,7 @@ from .schemas import (
     AgentUpdate,
     ClipboardWriteIn,
     ClipboardWriteOut,
+    ContextCompactIn,
     ContextCompactOut,
     ContextUsageOut,
     DirectoryListingOut,
@@ -672,8 +673,12 @@ def create_app(
         response_model=ContextCompactOut,
         dependencies=[Depends(_require_auth)],
     )
-    def compact_session(session_id: str, runner: AgentRunnerDep) -> ContextCompactOut:
-        return runner.compact_session(session_id)
+    def compact_session(
+        session_id: str,
+        payload: ContextCompactIn,
+        runner: AgentRunnerDep,
+    ) -> ContextCompactOut:
+        return runner.compact_session(session_id, confirm=payload.confirm)
 
     @app.get(
         "/api/v1/sessions/{session_id}/revert",

@@ -820,6 +820,8 @@ class ContextCompactionMiddleware(SummarizationMiddleware):
         preserved = messages[cutoff:]
         new_messages = [*self._build_new_messages(summary), *preserved]
         after_estimate = count_tokens_approximately(new_messages) + self.tracker.overhead_tokens
+        if after_estimate >= raw_tokens:
+            return None
         new_breakdown = estimate_breakdown(
             new_messages,
             tool_tokens=self.tracker.tool_tokens_est,
