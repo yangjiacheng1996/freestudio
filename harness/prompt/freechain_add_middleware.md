@@ -1,6 +1,6 @@
 # freechain 中间件与交互能力补充开发提示词
 
-> 历史说明：本提示词的交付项（文件系统扩展、通用用户交互协议、`ToolPermissionPolicyMiddleware`、`AskUserQuestionMiddleware`）已随 freechain `0.1.3` 发布。后续 freestudio 暂停开发，工具权限策略将按新宪法条款 103 重构为 `action + resource + effect` 规则引擎；新的独立提示词见同目录 `freechain_permission_policy_v2.md`。本文件保留作为第一批交付的历史记录。
+> 历史说明：本提示词的交付项（文件系统扩展、通用用户交互协议、`ToolPermissionPolicyMiddleware`、`AskUserQuestionMiddleware`）已随 freechain `0.1.3` 发布。后续 freestudio 暂停开发，工具权限策略将按新宪法条款 103 重构为 `action + resource + effect` 规则引擎，`ToolPermissionPolicyMiddleware` 将在 `0.1.4` 中移除；新的独立提示词见同目录 `freechain_permission_policy_v2.md`。本文件保留作为第一批交付的历史记录。
 
 你是 freechain 项目的 PM（项目经理智能体）。请先阅读 freechain 仓库中的 `AGENTS.md` 与相关文档，严格遵守其中的开发规范、依赖红线、测试规范与决策流程，然后完成下面三项能力建设。
 
