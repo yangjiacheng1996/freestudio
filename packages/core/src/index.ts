@@ -162,8 +162,17 @@ export interface SessionApiModel {
   title: string;
   status: string;
   parent_session_id: string | null;
+  subagent_type?: string | null;
+  parent_tool_call_id?: string | null;
+  model_pk?: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface SubagentSessionApiModel extends SessionApiModel {
+  summary: string;
+  last_run_status: string | null;
+  last_run_error: string | null;
 }
 
 export interface MessageImageApiModel {
@@ -576,6 +585,14 @@ export class RuntimeClient {
 
   async listSessions(agentId: string): Promise<SessionApiModel[]> {
     return this.request<SessionApiModel[]>(`/agents/${agentId}/sessions`);
+  }
+
+  async getSession(sessionId: string): Promise<SessionApiModel> {
+    return this.request<SessionApiModel>(`/sessions/${sessionId}`);
+  }
+
+  async listChildSessions(sessionId: string): Promise<SubagentSessionApiModel[]> {
+    return this.request<SubagentSessionApiModel[]>(`/sessions/${sessionId}/children`);
   }
 
   async createSession(

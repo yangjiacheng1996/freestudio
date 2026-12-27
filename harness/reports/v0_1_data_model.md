@@ -104,8 +104,11 @@
 | agent_id | TEXT FK | 所属 Agent |
 | workspace_id | TEXT FK NULL | 当前工作区（默认/外部） |
 | title | TEXT | 会话标题 |
-| status | TEXT | `idle` / `running` / `interrupted` / `error` |
-| parent_session_id | TEXT NULL | Sub Agent 派生关系 |
+| status | TEXT | `idle` / `running` / `waiting_input` / `error` |
+| parent_session_id | TEXT NULL | Sub Agent 派生关系（顶层会话为 NULL） |
+| subagent_type | TEXT NULL | 子会话的 Sub Agent 类型（`general` / `explore` / 自定义） |
+| parent_tool_call_id | TEXT NULL | 派生该子会话的父会话 `subagent` 工具调用 ID |
+| model_pk | TEXT NULL | 子会话继承/覆盖的模型 pk（顶层会话可为空） |
 | last_seq | INTEGER | 事件序号游标 |
 | created_at / updated_at | TEXT | 时间 |
 
@@ -174,6 +177,24 @@
 | response_json | TEXT NULL | 回答载荷 |
 | status | TEXT | pending/resolved/cancelled |
 | created_at / resolved_at | TEXT | 时间 |
+
+### 2.12a `subagent_reports`（schemaVersion 3）
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| id | TEXT PK | 回报 ID |
+| parent_session_id | TEXT FK | 父会话（`ON DELETE CASCADE`） |
+| child_session_id | TEXT | 子会话 ID |
+| parent_run_id | TEXT NULL | 触发子任务/续接的父 run ID |
+| tool_call_id | TEXT NULL | 父会话 `subagent` 工具调用 ID |
+| agent | TEXT | 子 Agent 类型 |
+| description | TEXT | 子任务标签 |
+| body | TEXT | 子会话最终文本/错误/取消说明 |
+| state | TEXT | `completed` / `failed` / `cancelled` |
+| status | TEXT | `pending` / `delivered` / `discarded` |
+| message_id | TEXT NULL | 投递到父会话的 `subagent_result` 消息 ID |
+| created_at / delivered_at | TEXT | 创建/投递时间 |
+
+父会话仅在空闲且无待处理交互/暂存回滚时投递 pending 回报并自动续跑；子会话独立运行与审批，`sessions` 中 `parent_session_id` 形成派生树，删除父会话时级联删除子会话。数据库 `schemaVersion` 由 2 升至 3。
 
 ### 2.13 `schedules`（后续模块，v0.1 不启用）
 - 仅允许 `agent_id` 外键关联 `agents.type = 'main'`。

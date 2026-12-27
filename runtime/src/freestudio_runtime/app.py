@@ -57,6 +57,7 @@ from .schemas import (
     SessionRevertStageIn,
     SessionUpdate,
     StorageOut,
+    SubagentSessionOut,
     TemplateOut,
     ToolCallOut,
     ToolPermissionsOut,
@@ -587,6 +588,16 @@ def create_app(
     )
     def get_session(session_id: str, agent_service: AgentServiceDep) -> SessionOut:
         return agent_service.get_session(session_id)
+
+    @app.get(
+        "/api/v1/sessions/{session_id}/children",
+        response_model=list[SubagentSessionOut],
+        dependencies=[Depends(_require_auth)],
+    )
+    def list_child_sessions(
+        session_id: str, agent_service: AgentServiceDep
+    ) -> list[SubagentSessionOut]:
+        return agent_service.list_child_sessions(session_id)
 
     @app.patch(
         "/api/v1/sessions/{session_id}",
