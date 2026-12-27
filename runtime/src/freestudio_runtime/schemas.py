@@ -385,6 +385,7 @@ class ContextUsageOut(ApiModel):
     compact_tokens: int
     level: Literal["ok", "warning", "critical"]
     compactions: int = 0
+    breakdown: dict[str, int] = Field(default_factory=dict)
     updated_at: str | None = None
 
 
