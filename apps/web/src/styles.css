@@ -2369,6 +2369,131 @@ button.secondary.danger {
   color: var(--text);
 }
 
+.context-ring-wrapper {
+  position: relative;
+  display: inline-flex;
+}
+
+.context-breakdown-popover {
+  position: absolute;
+  top: calc(100% + 0.45rem);
+  right: 0;
+  z-index: 60;
+  width: 19rem;
+  max-width: min(19rem, calc(100vw - 2rem));
+  padding: 0.75rem 0.8rem;
+  border: 1px solid var(--border);
+  border-radius: 0.65rem;
+  background: var(--panel);
+  box-shadow: 0 16px 40px rgba(16, 24, 40, 0.22);
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.context-breakdown-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.82rem;
+}
+
+.context-breakdown-header span {
+  color: var(--muted);
+  font-size: 0.76rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.context-breakdown-meta {
+  color: var(--muted);
+  font-size: 0.72rem;
+  line-height: 1.4;
+}
+
+.context-breakdown-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.context-breakdown-row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.context-breakdown-row-head {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.78rem;
+}
+
+.context-breakdown-dot {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  flex: 0 0 auto;
+}
+
+.context-breakdown-tokens {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 0.74rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.context-breakdown-track {
+  height: 0.32rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--border) 50%, transparent);
+  overflow: hidden;
+}
+
+.context-breakdown-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+}
+
+.context-breakdown-system {
+  background: #2563eb;
+}
+
+.context-breakdown-tools {
+  background: #7c3aed;
+}
+
+.context-breakdown-user {
+  background: #0d9488;
+}
+
+.context-breakdown-assistant {
+  background: #ea580c;
+}
+
+.context-breakdown-tool-outputs {
+  background: #64748b;
+}
+
+.context-breakdown-summary {
+  background: #db2777;
+}
+
+.context-breakdown-other {
+  background: #94a3b8;
+}
+
+.context-breakdown-hint {
+  margin: 0;
+  padding-top: 0.35rem;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 0.7rem;
+  line-height: 1.4;
+}
+
 .context-ring-button {
   display: inline-flex;
   align-items: center;
@@ -2390,6 +2515,12 @@ button.secondary.danger {
 
 .context-ring-button:disabled {
   opacity: 1;
+}
+
+.context-ring-button[aria-expanded="true"] {
+  color: var(--text);
+  background: color-mix(in srgb, var(--border) 22%, transparent);
+  border-color: var(--border);
 }
 
 .context-ring {
