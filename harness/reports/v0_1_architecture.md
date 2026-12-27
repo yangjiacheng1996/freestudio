@@ -112,6 +112,14 @@ v0.1.0 目标是跑通三条验收场景：
 - 事件协议面向 UI，不泄露 runtime 内部对象；未知事件类型由前端兜底不崩溃。
 - 选择 SSE 的原因：单向流足够覆盖文本/推理/工具/交互事件，基于标准 HTTP、易断线重连、跨平台实现简单；后续如需要双向实时通道可在不破坏事件契约的前提下增加 WebSocket。
 
+### 3.3.1 Sub Agent 运行时
+- 参照 OpenCode 2.6.x 的 `subagent` 后台 child session 语义，在 freestudio runtime 内实现（详见 `opencode_subagent_research.md`）：
+  - 每个子会话是独立 `sessions` 行（`parent_session_id`、`subagent_type`、`parent_tool_call_id`、`model_pk`），拥有独立 checkpoint/事件流/工具审批；
+  - `subagent` 工具立即返回 `sessionID`，子会话在后台线程执行；子会话完成/失败/取消后写入 `subagent_reports`，父会话空闲时注入 `<background-result kind="subagent">` 并自动续跑；
+  - 内建 `general`、`explore` 只读子 Agent，支持 `agent.json` 的 `subagents` 自定义、`subagent_depth`（默认 2）与 `subagent_max_concurrent`（默认 4）；
+  - 取消父会话会取消子会话树并抑制回报；删除父会话级联删除子会话；
+  - 工具调用/审批继续复用 freechain 中间件；默认使用 `DefaultGoalReviewer()` 防止模型在等待后台回报期间循环续写。
+
 ### 3.4 Interaction 桥接
 - freechain 通用交互协议（`version/kind/id/questions/...`）通过事件流发送 `interaction.requested`；
 - 前端渲染统一选择题框/表单，提交 `POST /api/v1/interactions/{id}/reply`；

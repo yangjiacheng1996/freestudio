@@ -23,6 +23,7 @@ from .schemas import (
     DirectoryListingOut,
     SessionCreate,
     SessionOut,
+    SubagentSessionOut,
     TemplateOut,
     ToolPermissionItem,
     ToolPermissionsOut,
@@ -177,6 +178,7 @@ _COMMON_TEMPLATE_TOOLS = (
     "browser_screenshot",
     "web_fetch",
     "web_search",
+    "subagent",
 )
 
 _COMMON_TEMPLATE_RISK_LEVELS = {
@@ -191,6 +193,7 @@ _COMMON_TEMPLATE_RISK_LEVELS = {
     "browser_type": "write",
     "browser_scroll": "write",
     "browser_screenshot": "write",
+    "subagent": "read",
 }
 
 for _template in BUILTIN_TEMPLATES:
@@ -982,18 +985,102 @@ class AgentService:
             title=row["title"],
             status=row["status"],
             parent_session_id=row["parent_session_id"],
+            subagent_type=row["subagent_type"],
+            parent_tool_call_id=row["parent_tool_call_id"],
+            model_pk=row["model_pk"],
             created_at=row["created_at"],
             updated_at=row["updated_at"],
         )
 
     def list_sessions(self, agent_id: str) -> list[SessionOut]:
+        """List user-facing (top-level) sessions; subagent children are nested."""
         self.get_agent_row(agent_id)
         with self.db.connection() as conn:
             rows = conn.execute(
-                "SELECT * FROM sessions WHERE agent_id=? ORDER BY created_at DESC",
+                "SELECT * FROM sessions WHERE agent_id=? AND parent_session_id IS NULL "
+                "ORDER BY created_at DESC",
                 (agent_id,),
             ).fetchall()
         return [self._session_out(row) for row in rows]
+
+    def list_child_sessions(self, session_id: str) -> list[SubagentSessionOut]:
+        self.get_session_row(session_id)
+        with self.db.connection() as conn:
+            rows = conn.execute(
+                "SELECT * FROM sessions WHERE parent_session_id=? ORDER BY created_at, id",
+                (session_id,),
+            ).fetchall()
+            result: list[SubagentSessionOut] = []
+            for row in rows:
+                run_row = conn.execute(
+                    "SELECT status, error_message FROM runs WHERE session_id=? "
+                    "ORDER BY rowid DESC LIMIT 1",
+                    (row["id"],),
+                ).fetchone()
+                message_row = conn.execute(
+                    "SELECT content_json FROM messages WHERE session_id=? AND role='assistant' "
+                    "AND reverted_at IS NULL ORDER BY seq DESC LIMIT 1",
+                    (row["id"],),
+                ).fetchone()
+                summary = ""
+                if message_row is not None:
+                    try:
+                        content = json.loads(message_row["content_json"])
+                    except (TypeError, json.JSONDecodeError):
+                        content = {}
+                    if isinstance(content, dict):
+                        summary = str(content.get("text") or "").strip()
+                if len(summary) > 600:
+                    summary = summary[:599].rstrip() + "…"
+                result.append(
+                    SubagentSessionOut(
+                        **self._session_out(row).model_dump(),
+                        summary=summary,
+                        last_run_status=str(run_row["status"]) if run_row is not None else None,
+                        last_run_error=(
+                            str(run_row["error_message"])
+                            if run_row is not None and run_row["error_message"]
+                            else None
+                        ),
+                    )
+                )
+        return result
+
+    def create_subagent_session(
+        self,
+        *,
+        agent_id: str,
+        parent_session_id: str,
+        parent_tool_call_id: str | None,
+        title: str,
+        subagent_type: str,
+        model_pk: str | None,
+    ) -> SessionOut:
+        self.get_agent_row(agent_id)
+        workspace_id, _workspace = self.active_workspace(agent_id)
+        session_id = f"ses_{uuid.uuid4().hex[:16]}"
+        now = _now()
+        with self.db.connection() as conn:
+            conn.execute(
+                "INSERT INTO sessions("
+                "id, agent_id, workspace_id, title, status, parent_session_id, "
+                "subagent_type, parent_tool_call_id, model_pk, last_seq, "
+                "created_at, updated_at) VALUES(?, ?, ?, ?, 'idle', ?, ?, ?, ?, 0, ?, ?)",
+                (
+                    session_id,
+                    agent_id,
+                    workspace_id,
+                    title,
+                    parent_session_id,
+                    subagent_type,
+                    parent_tool_call_id,
+                    model_pk,
+                    now,
+                    now,
+                ),
+            )
+            conn.commit()
+        return self.get_session(session_id)
 
     def get_session_row(self, session_id: str) -> Any:
         with self.db.connection() as conn:
@@ -1007,7 +1094,8 @@ class AgentService:
 
     def _has_blank_session(self, conn: Any, agent_id: str) -> bool:
         row = conn.execute(
-            "SELECT s.id FROM sessions s WHERE s.agent_id=? AND NOT EXISTS ("
+            "SELECT s.id FROM sessions s WHERE s.agent_id=? "
+            "AND s.parent_session_id IS NULL AND NOT EXISTS ("
             "SELECT 1 FROM messages m WHERE m.session_id=s.id) LIMIT 1",
             (agent_id,),
         ).fetchone()
@@ -1028,12 +1116,14 @@ class AgentService:
         key = self._session_title_key(title)
         if exclude_session_id:
             rows = conn.execute(
-                "SELECT title FROM sessions WHERE agent_id=? AND id<>?",
+                "SELECT title FROM sessions WHERE agent_id=? AND parent_session_id IS NULL "
+                "AND id<>?",
                 (agent_id, exclude_session_id),
             ).fetchall()
         else:
             rows = conn.execute(
-                "SELECT title FROM sessions WHERE agent_id=?", (agent_id,)
+                "SELECT title FROM sessions WHERE agent_id=? AND parent_session_id IS NULL",
+                (agent_id,),
             ).fetchall()
         existing_titles = {self._session_title_key(str(item["title"])) for item in rows}
         if key in existing_titles:
@@ -1100,5 +1190,15 @@ class AgentService:
     def delete_session(self, session_id: str) -> None:
         self.get_session_row(session_id)
         with self.db.connection() as conn:
-            conn.execute("DELETE FROM sessions WHERE id=?", (session_id,))
+            rows = conn.execute(
+                "WITH RECURSIVE tree(id) AS ("
+                "SELECT id FROM sessions WHERE id=? "
+                "UNION ALL "
+                "SELECT s.id FROM sessions s JOIN tree t ON s.parent_session_id=t.id"
+                ") SELECT id FROM tree",
+                (session_id,),
+            ).fetchall()
+            ids = [str(row["id"]) for row in rows]
+            for item_id in reversed(ids):
+                conn.execute("DELETE FROM sessions WHERE id=?", (item_id,))
             conn.commit()
