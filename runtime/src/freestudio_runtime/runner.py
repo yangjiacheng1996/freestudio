@@ -1144,7 +1144,13 @@ class AgentRunner:
         if messages:
             graph.update_state(config, {"messages": messages})
 
-    def compact_session(self, session_id: str) -> ContextCompactOut:
+    def compact_session(self, session_id: str, *, confirm: bool = False) -> ContextCompactOut:
+        if not confirm:
+            raise ApiError(
+                code="validation",
+                message="手动压缩上下文需要显式确认，请使用 /compact 命令并确认",
+                status_code=400,
+            )
         session = self.agents.get_session_row(session_id)
         if str(session["status"]) in ("running", "waiting_input"):
             raise ApiError(
@@ -1189,6 +1195,12 @@ class AgentRunner:
         preserved = messages[cutoff:]
         new_messages = [*summarizer._build_new_messages(summary), *preserved]
         after_tokens = count_tokens_approximately(new_messages) + overhead
+        if after_tokens >= before_tokens:
+            return ContextCompactOut(
+                compacted=False,
+                message="当前上下文压缩后不会减少 token，已取消本次压缩",
+                context=self.get_context_usage(session_id),
+            )
         self._apply_checkpoint_replacement(session_id, graph, new_messages)
         now = _now()
         info = {
