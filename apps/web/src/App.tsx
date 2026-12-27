@@ -2,6 +2,7 @@ import type {
   ContextUsageApiModel,
   MessageApiModel,
   RuntimeClient,
+  SubagentSessionApiModel,
   ToolCallApiModel,
 } from "@freestudio/core";
 import {
@@ -35,6 +36,14 @@ import { Modal } from "./Modal";
 import { ProviderLogo } from "./ProviderLogo";
 import { RenameSessionModal } from "./RenameSessionModal";
 import { SettingsPage } from "./SettingsPage";
+import {
+  matchSubagentChild,
+  subagentAgentType,
+  subagentDescription,
+  subagentPrompt,
+  subagentStatusInfo,
+  type SubagentStatusInfo,
+} from "./subagents";
 import { ToolPermissionsPage } from "./ToolPermissionsPage";
 import { useAppStore } from "./store";
 
@@ -610,6 +619,199 @@ function ToolCallCard({ call }: { call: ToolCallApiModel }): ReactElement {
   );
 }
 
+function subagentFallbackStatus(call: ToolCallApiModel): SubagentStatusInfo {
+  if (call.status === "completed") {
+    return { label: "已完成", tone: "completed" };
+  }
+  if (call.status === "failed" || call.status === "rejected") {
+    return { label: "失败", tone: "failed" };
+  }
+  if (call.status === "cancelled") {
+    return { label: "已取消", tone: "cancelled" };
+  }
+  if (call.status === "running") {
+    return { label: "运行中", tone: "running" };
+  }
+  if (call.status === "awaiting_approval") {
+    return { label: "等待审批", tone: "waiting" };
+  }
+  return { label: "准备中", tone: "idle" };
+}
+
+function SubagentToolCallCard({
+  call,
+  children,
+  onOpen,
+}: {
+  call: ToolCallApiModel;
+  children: SubagentSessionApiModel[];
+  onOpen: (sessionId: string) => void;
+}): ReactElement {
+  const child = matchSubagentChild(call, children);
+  const statusInfo = child ? subagentStatusInfo(child) : subagentFallbackStatus(call);
+  const description = subagentDescription(call, child);
+  const agentType = subagentAgentType(call, child);
+  const prompt = subagentPrompt(call);
+  const resultText = formatToolResult(call.result);
+  const summary = child?.summary?.trim() ?? "";
+  const errorText =
+    child?.last_run_error ?? (call.status === "failed" ? resultText : "");
+  return (
+    <section
+      className={`subagent-card subagent-card-${statusInfo.tone}`}
+      data-tool-call-id={call.id}
+      aria-label={`子智能体任务 ${description}`}
+    >
+      <div className="subagent-card-head">
+        <span className="tool-category tool-category-subagents">subagents</span>
+        <strong>子智能体 · {agentType}</strong>
+        <span className={`subagent-status subagent-status-${statusInfo.tone}`}>
+          {statusInfo.tone === "running" || statusInfo.tone === "waiting" ? (
+            <span className="activity-spinner" aria-hidden="true" />
+          ) : null}
+          {statusInfo.label}
+        </span>
+      </div>
+      <div className="subagent-card-desc">{description}</div>
+      {child?.status === "waiting_input" ? (
+        <div className="subagent-card-alert">
+          子智能体正在等待审批或回答，请打开子会话处理。
+        </div>
+      ) : null}
+      {summary ? (
+        <div className="subagent-card-summary markdown-message">
+          <Markdown content={summary} />
+        </div>
+      ) : null}
+      {errorText ? <div className="subagent-card-error">{errorText}</div> : null}
+      {prompt ? (
+        <details className="subagent-card-details">
+          <summary>任务提示词</summary>
+          <pre>{prompt}</pre>
+        </details>
+      ) : null}
+      {!child && resultText ? (
+        <details className="subagent-card-details">
+          <summary>工具结果</summary>
+          <pre>{resultText}</pre>
+        </details>
+      ) : null}
+      <div className="subagent-card-actions">
+        {child ? (
+          <button
+            type="button"
+            className="secondary"
+            onClick={() => onOpen(child.id)}
+          >
+            打开子会话
+          </button>
+        ) : null}
+        {child ? <span className="subagent-card-id">{child.id}</span> : null}
+      </div>
+    </section>
+  );
+}
+
+function SubagentReportCard({
+  message,
+  onOpen,
+}: {
+  message: MessageApiModel;
+  onOpen: (sessionId: string) => void;
+}): ReactElement {
+  const content = message.content as MessageApiModel["content"] & {
+    child_session_id?: string;
+    agent?: string;
+    description?: string;
+    state?: string;
+  };
+  const tone =
+    content.state === "failed"
+      ? "failed"
+      : content.state === "cancelled"
+        ? "cancelled"
+        : "completed";
+  const label =
+    tone === "failed" ? "失败" : tone === "cancelled" ? "已取消" : "已完成";
+  return (
+    <section
+      className={`subagent-report-message subagent-report-${tone}`}
+      aria-label="子智能体回报"
+    >
+      <div className="subagent-card-head">
+        <span className="tool-category tool-category-subagents">subagents</span>
+        <strong>子智能体回报 · {content.agent ?? "subagent"}</strong>
+        <span className={`subagent-status subagent-status-${tone}`}>{label}</span>
+      </div>
+      {content.description ? (
+        <div className="subagent-card-desc">{content.description}</div>
+      ) : null}
+      <div className="subagent-report-body markdown-message">
+        <Markdown content={content.text ?? ""} />
+      </div>
+      {content.child_session_id ? (
+        <div className="subagent-card-actions">
+          <button
+            type="button"
+            className="secondary"
+            onClick={() => onOpen(content.child_session_id ?? "")}
+          >
+            查看子会话
+          </button>
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+function SubagentActivityBar({
+  children,
+  onOpen,
+}: {
+  children: SubagentSessionApiModel[];
+  onOpen: (sessionId: string) => void;
+}): ReactElement | null {
+  const active = children.filter(
+    (child) =>
+      child.status === "running" ||
+      child.status === "waiting_input" ||
+      child.status === "error" ||
+      child.last_run_status === "failed",
+  );
+  if (active.length === 0) {
+    return null;
+  }
+  return (
+    <div className="subagent-activity-bar" role="status" aria-label="子智能体活动">
+      <span className="subagent-activity-title">子智能体</span>
+      <div className="subagent-activity-list">
+        {active.map((child) => {
+          const info = subagentStatusInfo(child);
+          return (
+            <button
+              key={child.id}
+              type="button"
+              className={`subagent-activity-item subagent-activity-${info.tone}`}
+              title={`打开子会话：${displaySessionTitle(child.title)}`}
+              onClick={() => onOpen(child.id)}
+            >
+              <span
+                className={`session-status-dot session-status-${child.status}`}
+                aria-hidden="true"
+              />
+              <strong>{child.subagent_type ?? "subagent"}</strong>
+              <span className="subagent-activity-desc">
+                {displaySessionTitle(child.title)}
+              </span>
+              <small>{info.label}</small>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 export function App(): ReactElement {
   const client = useAppStore((state) => state.client);
   const status = useAppStore((state) => state.status);
@@ -625,6 +827,8 @@ export function App(): ReactElement {
   const sessions = useAppStore((state) => state.sessions);
   const activeAgentId = useAppStore((state) => state.activeAgentId);
   const activeSessionId = useAppStore((state) => state.activeSessionId);
+  const currentSession = useAppStore((state) => state.currentSession);
+  const children = useAppStore((state) => state.children);
   const workspace = useAppStore((state) => state.workspace);
   const refreshWorkspace = useAppStore((state) => state.refreshWorkspace);
   const messages = useAppStore((state) => state.messages);
@@ -1120,7 +1324,12 @@ export function App(): ReactElement {
   }
 
   const activeAgent = agents.find((agent) => agent.id === activeAgentId);
-  const activeSession = sessions.find((session) => session.id === activeSessionId);
+  const activeSession =
+    currentSession?.id === activeSessionId
+      ? currentSession
+      : sessions.find((session) => session.id === activeSessionId);
+  const isSubagentSession = Boolean(activeSession?.parent_session_id);
+  const parentSessionId = activeSession?.parent_session_id ?? null;
   const editAgentTarget = agents.find((agent) => agent.id === editAgentId);
   const deleteAgentTarget = agents.find((agent) => agent.id === deleteAgentId);
   const renameTarget = sessions.find((session) => session.id === renameSessionId);
@@ -1161,8 +1370,9 @@ export function App(): ReactElement {
     interactions.length > 0 || activeSession?.status === "waiting_input"
       ? "waiting_input"
       : runActivity?.phase ?? (sending || activeSession?.status === "running" ? "working" : "idle");
+  const runBusy = sending || activeSession?.status === "running";
   const revertActionsDisabled =
-    sending || activeSession?.status === "running" || interactions.length > 0 || revert?.staged === true;
+    runBusy || interactions.length > 0 || revert?.staged === true;
 
   return (
     <div
@@ -1379,9 +1589,30 @@ export function App(): ReactElement {
         <main className="chat-panel">
           <header className="chat-header">
             <div className="chat-header-title">
-              <div>
+              <div className="chat-header-title-line">
+                {isSubagentSession && parentSessionId ? (
+                  <button
+                    type="button"
+                    className="subagent-back-button"
+                    onClick={() => void selectSession(parentSessionId)}
+                    title="返回主会话"
+                  >
+                    ← 返回主会话
+                  </button>
+                ) : null}
                 <strong>{activeAgent?.name ?? "未选择 Agent"}</strong>
-                <span> / {activeSession ? displaySessionTitle(activeSession.title) : "未选择会话"}</span>
+                {isSubagentSession ? (
+                  <span className="subagent-session-badge">
+                    子会话 · {activeSession?.subagent_type ?? "subagent"}
+                  </span>
+                ) : null}
+                <span>
+                  {" "}
+                  /{" "}
+                  {activeSession
+                    ? displaySessionTitle(activeSession.title)
+                    : "未选择会话"}
+                </span>
               </div>
               {workspace ? (
                 <div className="workspace-indicator" title={workspace.path}>
@@ -1428,6 +1659,12 @@ export function App(): ReactElement {
                     <span className="timeline-notice-badge">上下文</span>
                     <span>{item.message.content.text ?? "上下文已更新"}</span>
                   </div>
+                ) : item.message.role === "subagent_result" ? (
+                  <SubagentReportCard
+                    key={`message-${item.message.id}`}
+                    message={item.message}
+                    onOpen={(sessionId) => void selectSession(sessionId)}
+                  />
                 ) : (
                   <div
                     key={`message-${item.message.id}`}
@@ -1524,6 +1761,14 @@ export function App(): ReactElement {
                     ) : null}
                   </div>
                 )
+              ) : item.call.tool_name === "subagent" ||
+                item.call.tool_name === "task" ? (
+                <SubagentToolCallCard
+                  key={`tool-${item.call.id}`}
+                  call={item.call}
+                  children={children}
+                  onOpen={(sessionId) => void selectSession(sessionId)}
+                />
               ) : (
                 <ToolCallCard key={`tool-${item.call.id}`} call={item.call} />
               ),
@@ -1587,12 +1832,60 @@ export function App(): ReactElement {
               <InteractionForm
                 key={interaction.id}
                 interaction={interaction}
-                disabled={sending}
+                disabled={sending || activeSession?.status === "running"}
                 onSubmit={(reply) => void replyInteraction(interaction.id, reply)}
                 onCancel={(reply) => void replyInteraction(interaction.id, reply)}
               />
             ))}
+            {!isSubagentSession ? (
+              <SubagentActivityBar
+                children={children}
+                onOpen={(sessionId) => void selectSession(sessionId)}
+              />
+            ) : null}
 
+            {isSubagentSession ? (
+              <div className="subagent-session-bar">
+                <div className="subagent-session-info">
+                  <span
+                    className={`session-status-dot session-status-${activeSession?.status ?? "idle"}`}
+                    aria-hidden="true"
+                  />
+                  <strong>
+                    子智能体会话 · {activeSession?.subagent_type ?? "subagent"}
+                  </strong>
+                  <span className="subagent-session-status">
+                    {subagentStatusInfo({
+                      status: activeSession?.status ?? "idle",
+                      last_run_status: null,
+                    }).label}
+                    {activeSession?.status === "waiting_input"
+                      ? " · 请在上方完成审批或回答"
+                      : ""}
+                  </span>
+                </div>
+                <div className="subagent-session-actions">
+                  {activeSession?.status === "running" ? (
+                    <button
+                      type="button"
+                      className="secondary"
+                      disabled={stopping}
+                      onClick={() => void cancelRun()}
+                    >
+                      {stopping ? "停止中..." : "停止子任务"}
+                    </button>
+                  ) : null}
+                  {parentSessionId ? (
+                    <button
+                      type="button"
+                      onClick={() => void selectSession(parentSessionId)}
+                    >
+                      返回主会话
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+            ) : (
             <form
               className="composer"
               onSubmit={(event) => void handleSendPrompt(event)}
@@ -1646,7 +1939,7 @@ export function App(): ReactElement {
                   onChange={(event) => setPrompt(event.target.value)}
                   onKeyDown={handleComposerKeyDown}
                   onPaste={handleComposerPaste}
-                  disabled={!activeSessionId || sending || interactions.length > 0}
+                  disabled={!activeSessionId || runBusy || interactions.length > 0}
                 />
                 {imageError ? <p className="error">{imageError}</p> : null}
               </div>
@@ -1706,7 +1999,7 @@ export function App(): ReactElement {
                     aria-label="更多操作"
                     aria-haspopup="menu"
                     aria-expanded={plusMenuOpen}
-                    disabled={!activeSessionId || sending || interactions.length > 0}
+                    disabled={!activeSessionId || runBusy || interactions.length > 0}
                     onClick={() => setPlusMenuOpen((open) => !open)}
                   >
                     ＋
@@ -1719,7 +2012,7 @@ export function App(): ReactElement {
                         className="composer-menu-item"
                         disabled={
                           !activeSessionId ||
-                          sending ||
+                          runBusy ||
                           interactions.length > 0 ||
                           pendingImages.length >= MAX_ATTACHED_IMAGES
                         }
@@ -1736,7 +2029,7 @@ export function App(): ReactElement {
                         type="button"
                         role="menuitem"
                         className="composer-menu-item"
-                        disabled={!activeSessionId || sending || interactions.length > 0}
+                        disabled={!activeSessionId || runBusy || interactions.length > 0}
                         onClick={() => {
                           setPlusMenuOpen(false);
                           setSlashIndex(0);
@@ -1773,7 +2066,7 @@ export function App(): ReactElement {
                   ) : null}
                 </div>
                 <div className="composer-toolbar-spacer" />
-                {sending ? (
+                {runBusy ? (
                   <button
                     type="button"
                     className="secondary"
@@ -1788,15 +2081,16 @@ export function App(): ReactElement {
                   className="send-button"
                   disabled={
                     !activeSessionId ||
-                    sending ||
+                    runBusy ||
                     interactions.length > 0 ||
                     (!prompt.trim() && pendingImages.length === 0)
                   }
                 >
-                  {sending ? "执行中..." : "发送"}
+                  {runBusy ? "执行中..." : "发送"}
                 </button>
               </div>
             </form>
+            )}
           </div>
         </main>
       )}

@@ -14,6 +14,7 @@ import {
   type RuntimeConnection,
   type SessionApiModel,
   type SessionRevertApiModel,
+  type SubagentSessionApiModel,
   type TemplateApiModel,
   type ToolCallApiModel,
   type WorkspaceApiModel,
@@ -57,6 +58,8 @@ interface AppState {
   sessions: SessionApiModel[];
   activeAgentId: string | null;
   activeSessionId: string | null;
+  currentSession: SessionApiModel | null;
+  children: SubagentSessionApiModel[];
   workspace: WorkspaceApiModel | null;
   messages: MessageApiModel[];
   toolCalls: ToolCallApiModel[];
@@ -113,6 +116,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   sessions: [],
   activeAgentId: null,
   activeSessionId: null,
+  currentSession: null,
+  children: [],
   workspace: null,
   messages: [],
   toolCalls: [],
@@ -218,6 +223,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       set({
         activeAgentId: null,
         activeSessionId: null,
+        currentSession: null,
+        children: [],
         workspace: null,
         sessions: [],
         messages: [],
@@ -234,6 +241,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({
       activeAgentId: agentId,
       activeSessionId: null,
+      currentSession: null,
+      children: [],
       workspace: null,
       sessions: [],
       messages: [],
@@ -311,6 +320,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         set({
           activeAgentId: null,
           activeSessionId: null,
+          currentSession: null,
+          children: [],
           workspace: null,
           sessions: [],
           messages: [],
@@ -383,6 +394,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         get().streamAbort?.abort();
         set({
           activeSessionId: null,
+          currentSession: null,
+          children: [],
           messages: [],
           toolCalls: [],
           interactions: [],
@@ -483,6 +496,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     const controller = new AbortController();
     set({
       activeSessionId: sessionId,
+      currentSession: null,
+      children: [],
       messages: [],
       toolCalls: [],
       interactions: [],
@@ -490,6 +505,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       runActivity: null,
       streamDraft: null,
       revert: null,
+      sending: false,
       streamAbort: controller,
     });
     await get().refreshSession();
@@ -516,6 +532,17 @@ export const useAppStore = create<AppState>((set, get) => ({
         })) {
           if (controller.signal.aborted) {
             break;
+          }
+          if (event.type === "run.started") {
+            const payload = event.payload;
+            const runId = typeof payload.run_id === "string" ? payload.run_id : null;
+            set({
+              sending: true,
+              streamDraft: null,
+              runActivity: { runId, phase: "preparing", label: "准备中" },
+            });
+            scheduleRefresh();
+            continue;
           }
           if (event.type === "run.activity") {
             const payload = event.payload;
@@ -571,12 +598,12 @@ export const useAppStore = create<AppState>((set, get) => ({
             event.type === "run.cancelled" ||
             event.type === "run.failed"
           ) {
-            set({ streamDraft: null, runActivity: null });
+            set({ streamDraft: null, runActivity: null, sending: false });
             scheduleRefresh();
             continue;
           }
           if (event.type === "interaction.requested") {
-            set({ streamDraft: null });
+            set({ streamDraft: null, sending: false });
             scheduleRefresh();
             continue;
           }
@@ -593,7 +620,13 @@ export const useAppStore = create<AppState>((set, get) => ({
             event.type === "context.compacted" ||
             event.type === "revert.staged" ||
             event.type === "revert.cleared" ||
-            event.type === "revert.committed"
+            event.type === "revert.committed" ||
+            event.type === "subagent.started" ||
+            event.type === "subagent.updated" ||
+            event.type === "subagent.completed" ||
+            event.type === "subagent.failed" ||
+            event.type === "subagent.cancelled" ||
+            event.type === "subagent.report"
           ) {
             scheduleRefresh();
           }
@@ -616,15 +649,25 @@ export const useAppStore = create<AppState>((set, get) => ({
       return;
     }
     try {
-      const [messages, toolCalls, interactions, sessions, contextUsage, revert] =
-        await Promise.all([
-          client.listMessages(activeSessionId),
-          client.listToolCalls(activeSessionId),
-          client.listInteractions(activeSessionId, "pending"),
-          activeAgentId ? client.listSessions(activeAgentId) : Promise.resolve(get().sessions),
-          client.getSessionContext(activeSessionId).catch(() => null),
-          client.getSessionRevert(activeSessionId).catch(() => null),
-        ]);
+      const [
+        messages,
+        toolCalls,
+        interactions,
+        sessions,
+        contextUsage,
+        revert,
+        currentSession,
+        children,
+      ] = await Promise.all([
+        client.listMessages(activeSessionId),
+        client.listToolCalls(activeSessionId),
+        client.listInteractions(activeSessionId, "pending"),
+        activeAgentId ? client.listSessions(activeAgentId) : Promise.resolve(get().sessions),
+        client.getSessionContext(activeSessionId).catch(() => null),
+        client.getSessionRevert(activeSessionId).catch(() => null),
+        client.getSession(activeSessionId).catch(() => null),
+        client.listChildSessions(activeSessionId).catch(() => []),
+      ]);
       if (get().activeSessionId !== activeSessionId) {
         return;
       }
@@ -633,6 +676,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         toolCalls,
         interactions,
         sessions,
+        currentSession,
+        children,
         contextUsage: contextUsage ?? get().contextUsage,
         revert,
         error: null,
@@ -701,6 +746,8 @@ export const useAppStore = create<AppState>((set, get) => ({
               set({
                 sessions,
                 activeSessionId: null,
+                currentSession: null,
+                children: [],
                 messages: [],
                 toolCalls: [],
                 interactions: [],

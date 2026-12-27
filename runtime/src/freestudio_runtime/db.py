@@ -8,7 +8,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 class SchemaVersionError(RuntimeError):
@@ -193,6 +193,7 @@ CREATE INDEX IF NOT EXISTS idx_sessions_agent ON sessions(agent_id);
 CREATE INDEX IF NOT EXISTS idx_events_session_seq ON events(session_id, seq);
 CREATE INDEX IF NOT EXISTS idx_messages_session_seq ON messages(session_id, seq);
 CREATE INDEX IF NOT EXISTS idx_tool_calls_run ON tool_calls(run_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_parent ON sessions(parent_session_id);
 CREATE INDEX IF NOT EXISTS idx_interactions_session ON interactions(session_id);
 """
 
@@ -218,6 +219,32 @@ CREATE TABLE IF NOT EXISTS session_reverts (
 );
 CREATE INDEX IF NOT EXISTS idx_session_reverts_session
   ON session_reverts(session_id, status);
+"""
+
+
+MIGRATION_V3 = """
+ALTER TABLE sessions ADD COLUMN subagent_type TEXT;
+ALTER TABLE sessions ADD COLUMN parent_tool_call_id TEXT;
+ALTER TABLE sessions ADD COLUMN model_pk TEXT;
+CREATE TABLE IF NOT EXISTS subagent_reports (
+  id TEXT PRIMARY KEY,
+  parent_session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  child_session_id TEXT NOT NULL,
+  parent_run_id TEXT,
+  tool_call_id TEXT,
+  agent TEXT NOT NULL,
+  description TEXT NOT NULL,
+  body TEXT NOT NULL,
+  state TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending'
+    CHECK (status IN ('pending', 'delivered', 'discarded')),
+  message_id TEXT,
+  created_at TEXT NOT NULL,
+  delivered_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_subagent_reports_parent
+  ON subagent_reports(parent_session_id, status);
+CREATE INDEX IF NOT EXISTS idx_sessions_parent ON sessions(parent_session_id);
 """
 
 
@@ -267,6 +294,9 @@ class Database:
             if current == 1:
                 conn.executescript(MIGRATION_V2)
                 current = 2
+            if current == 2:
+                conn.executescript(MIGRATION_V3)
+                current = 3
             if current != SCHEMA_VERSION:
                 raise SchemaVersionError(
                     f"无法从数据库 schemaVersion={current} 迁移到 {SCHEMA_VERSION}"

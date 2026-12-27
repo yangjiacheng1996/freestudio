@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from freechain.agents import create_agent
+from freechain.agents import DefaultGoalReviewer, create_agent
 from freechain.agents.middleware import (
     FilesystemFileSearchMiddleware,
     FilesystemMiddleware,
@@ -29,6 +29,7 @@ from freechain.agents.middleware import (
 from freechain.chat_models import BaseChatModel, OpenAIChatModel
 from freechain.messages import AIMessage, HumanMessage, ToolMessage
 from freechain.persistence import register_message_types
+from freechain.tools import ToolException
 from freegraph.contracts import RemoveMessage
 from freegraph.persistence import SqliteSaver, TypeCodec
 
@@ -61,6 +62,17 @@ from .schemas import (
     ToolCallOut,
 )
 from .shell import WorkspaceShellToolMiddleware
+from .subagents import (
+    GENERAL_SYSTEM_PROMPT,
+    SubagentDefinition,
+    SubagentToolMiddleware,
+    ToolAllowlistMiddleware,
+    background_launch_result,
+    render_background_result,
+    resolve_subagent_definitions,
+    subagent_depth_limit,
+    subagent_max_concurrent,
+)
 
 ModelFactory = Callable[[dict[str, Any], Any, Any], BaseChatModel]
 
@@ -99,9 +111,23 @@ class AgentRunner:
         self._cancel_lock = threading.Lock()
         self._cancel_events: dict[str, threading.Event] = {}
         self._context_trackers: dict[str, RunTracker] = {}
+        self._session_locks_guard = threading.Lock()
+        self._session_locks: dict[str, threading.RLock] = {}
+        self._subagent_lock = threading.RLock()
+        self._child_workers: set[str] = set()
+        self._wake_workers: set[str] = set()
+        self._suppress_reports: set[str] = set()
 
     def close(self) -> None:
         self._checkpoint_conn.close()
+
+    def _session_lock(self, session_id: str) -> threading.RLock:
+        with self._session_locks_guard:
+            lock = self._session_locks.get(session_id)
+            if lock is None:
+                lock = threading.RLock()
+                self._session_locks[session_id] = lock
+            return lock
 
     # -- model resolution ---------------------------------------------------
 
@@ -240,12 +266,120 @@ class AgentRunner:
         parts.reverse()
         return "\n\n".join(parts)
 
+    @staticmethod
+    def _session_value(session_row: Any, key: str, default: Any = None) -> Any:
+        try:
+            keys = session_row.keys()
+        except AttributeError:
+            return session_row.get(key, default) if isinstance(session_row, dict) else default
+        if key in keys:
+            return session_row[key]
+        return default
+
+    def _model_pk_enabled(self, model_pk: str) -> bool:
+        with self.db.connection() as conn:
+            row = conn.execute(
+                "SELECT m.id FROM models m JOIN provider_configs p ON p.id=m.provider_id "
+                "WHERE m.id=? AND m.enabled=1 AND p.enabled=1",
+                (model_pk,),
+            ).fetchone()
+        return row is not None
+
+    def _resolve_model_reference(self, raw: str) -> str | None:
+        value = raw.strip()
+        if not value:
+            return None
+        if self._model_pk_enabled(value):
+            return value
+        reference = value.split("#", 1)[0].strip()
+        with self.db.connection() as conn:
+            rows = conn.execute(
+                "SELECT m.id, m.model_id, p.name AS provider_name, p.id AS provider_id "
+                "FROM models m JOIN provider_configs p ON p.id=m.provider_id "
+                "WHERE m.enabled=1 AND p.enabled=1"
+            ).fetchall()
+        if "/" in reference:
+            provider, model_id = reference.split("/", 1)
+            provider_key = provider.strip().casefold()
+            model_key = model_id.strip().casefold()
+            matches = [
+                str(row["id"])
+                for row in rows
+                if model_key == str(row["model_id"]).casefold()
+                and provider_key
+                in (
+                    str(row["provider_name"]).casefold(),
+                    str(row["provider_id"]).casefold(),
+                )
+            ]
+            if len(matches) == 1:
+                return matches[0]
+        model_matches = [
+            str(row["id"])
+            for row in rows
+            if reference.casefold() == str(row["model_id"]).casefold()
+        ]
+        if len(model_matches) == 1:
+            return model_matches[0]
+        return None
+
+    def _effective_agent_config(self, session_row: Any) -> dict[str, Any]:
+        """Return agent config with per-session subagent and model overrides."""
+        config = dict(self.agents.read_agent_config(str(session_row["agent_id"])))
+        subagent_type = self._session_value(session_row, "subagent_type")
+        session_model_pk = self._session_value(session_row, "model_pk")
+        if isinstance(subagent_type, str) and subagent_type:
+            definitions = resolve_subagent_definitions(config)
+            definition = definitions.get(subagent_type)
+            if definition is None:
+                definition = SubagentDefinition(
+                    id=subagent_type,
+                    description=subagent_type,
+                    system_prompt=GENERAL_SYSTEM_PROMPT,
+                    can_delegate=False,
+                )
+            config["active_subagent_type"] = definition.id
+            config["subagent_type"] = definition.id
+            config["system_prompt"] = (
+                "You are a subagent spawned by another session. "
+                f"Subagent type: {definition.id}.\n\n"
+                f"{definition.system_prompt}"
+            )
+            config["_allowed_tools"] = (
+                list(definition.tools) if definition.tools is not None else None
+            )
+            config["_can_delegate"] = bool(definition.can_delegate)
+            if definition.tool_permission:
+                base_permission = config.get("tool_permission")
+                merged_permission = (
+                    dict(base_permission) if isinstance(base_permission, dict) else {}
+                )
+                for key, value in definition.tool_permission.items():
+                    if key == "risk_levels" and isinstance(value, dict):
+                        existing_levels = merged_permission.get("risk_levels")
+                        levels = dict(existing_levels) if isinstance(existing_levels, dict) else {}
+                        levels.update(value)
+                        merged_permission["risk_levels"] = levels
+                    else:
+                        merged_permission[key] = value
+                config["tool_permission"] = merged_permission
+            model_pk = session_model_pk or definition.model_pk
+        else:
+            model_pk = session_model_pk
+        if isinstance(model_pk, str) and model_pk and self._model_pk_enabled(model_pk):
+            config["model_pk"] = model_pk
+            config["model_pks"] = [model_pk]
+            config["default_model_pk"] = model_pk
+        return config
+
     def build_agent(
         self,
         agent_config: dict[str, Any],
         workspace: Path,
         cancel_event: threading.Event | None = None,
         tracker: RunTracker | None = None,
+        session_id: str | None = None,
+        run_id: str | None = None,
     ) -> tuple[Any, Any, Any]:
         provider_row, model_row = self._resolve_model_rows(agent_config)
         model = self.model_factory(agent_config, provider_row, model_row)
@@ -265,6 +399,7 @@ class AgentRunner:
         if default_risk not in ("read", "write", "high"):
             default_risk = "high"
         risk_levels.setdefault("ask_user_question", "read")
+        risk_levels.setdefault("subagent", "read")
         for tool_name in ("browser_snapshot", "web_fetch", "web_search"):
             risk_levels.setdefault(tool_name, "read")
         for tool_name in (
@@ -295,6 +430,25 @@ class AgentRunner:
             ),
             FreestudioAskUserQuestionMiddleware(),
         ]
+        can_delegate = bool(agent_config.get("_can_delegate", True))
+        if session_id is not None and can_delegate:
+            definitions = resolve_subagent_definitions(agent_config)
+            parent_model_pk = str(model_row["id"])
+
+            def spawn_callback(**kwargs: Any) -> dict[str, Any]:
+                child_session_id = kwargs.pop("session_id", None)
+                return self.spawn_subagent(
+                    parent_session_id=session_id,
+                    parent_run_id=run_id,
+                    parent_agent_config=agent_config,
+                    parent_model_pk=parent_model_pk,
+                    child_session_id=child_session_id,
+                    **kwargs,
+                )
+
+            base_middleware.append(
+                SubagentToolMiddleware(definitions=definitions, spawn=spawn_callback)
+            )
         system_prompt = str(agent_config.get("system_prompt", ""))
         agents_md = self._load_agents_md(workspace)
         if agents_md:
@@ -303,13 +457,31 @@ class AgentRunner:
                 "The following project instructions (AGENTS.md) apply in this workspace:\n\n"
                 f"{agents_md}"
             )
+        if session_id is not None and can_delegate and "subagent" not in system_prompt.lower():
+            system_prompt = (
+                f"{system_prompt}\n\n"
+                "You can delegate focused tasks to subagents with the `subagent` tool. "
+                "Subagents run in background child sessions and report back automatically "
+                'with a <background-result kind="subagent"> message; do not poll them.'
+            )
         tools = make_browser_tools(workspace)
+        allowed_raw = agent_config.get("_allowed_tools")
+        allowed_tools = (
+            {str(item) for item in allowed_raw} if isinstance(allowed_raw, (list, tuple)) else None
+        )
+        allowlist_middleware = (
+            ToolAllowlistMiddleware(sorted(allowed_tools)) if allowed_tools is not None else None
+        )
         middleware: list[Any] = []
         if tracker is not None:
             all_tools = [
                 *tools,
                 *(tool for mw in base_middleware for tool in (getattr(mw, "tools", None) or ())),
             ]
+            if allowed_tools is not None:
+                all_tools = [
+                    tool for tool in all_tools if getattr(tool, "name", None) in allowed_tools
+                ]
             budget = tracker.configure(
                 model_row=model_row,
                 agent_config=agent_config,
@@ -330,6 +502,8 @@ class AgentRunner:
                 ]
             )
             tracker.record_request_estimate([], include_overhead=True)
+        if allowlist_middleware is not None:
+            middleware.append(allowlist_middleware)
         middleware.extend(base_middleware)
         if cancel_event is not None:
             middleware.insert(0, CancellationMiddleware(cancel_event))
@@ -339,6 +513,7 @@ class AgentRunner:
             system_prompt=system_prompt or None,
             middleware=middleware,
             checkpointer=self.checkpointer,
+            goal_reviewer=DefaultGoalReviewer(),
             name=str(agent_config.get("name", "freestudio-agent")),
         )
         return graph, provider_row, model_row
@@ -360,6 +535,8 @@ class AgentRunner:
         content: dict[str, Any],
         run_id: str | None,
         usage: dict[str, Any] | None = None,
+        *,
+        status: str = "completed",
     ) -> str:
         message_id = f"msg_{uuid.uuid4().hex[:16]}"
         now = _now()
@@ -368,13 +545,14 @@ class AgentRunner:
             conn.execute(
                 "INSERT INTO messages("
                 "id, session_id, run_id, role, content_json, status, created_at, seq, "
-                "usage_json) VALUES(?, ?, ?, ?, ?, 'completed', ?, ?, ?)",
+                "usage_json) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     message_id,
                     session_id,
                     run_id,
                     role,
                     json.dumps(content, ensure_ascii=False),
+                    status,
                     now,
                     seq,
                     json.dumps(usage, ensure_ascii=False) if usage is not None else None,
@@ -588,12 +766,29 @@ class AgentRunner:
 
     @staticmethod
     def _tool_risk_level(agent_config: dict[str, Any], tool_name: str) -> str:
+        default_levels = {
+            "ask_user_question": "read",
+            "subagent": "read",
+            "browser_snapshot": "read",
+            "web_fetch": "read",
+            "web_search": "read",
+            "browser_open": "write",
+            "browser_click": "write",
+            "browser_type": "write",
+            "browser_scroll": "write",
+            "browser_screenshot": "write",
+            "run_command": "high",
+            "run_background_command": "high",
+            "wait_background_command": "high",
+        }
         permission = agent_config.get("tool_permission", {})
         if not isinstance(permission, dict):
-            return "high"
+            return default_levels.get(tool_name, "high")
         risk_levels = permission.get("risk_levels", {})
         if isinstance(risk_levels, dict) and tool_name in risk_levels:
             return str(risk_levels[tool_name])
+        if tool_name in default_levels:
+            return default_levels[tool_name]
         return str(permission.get("default_risk", "high"))
 
     def _sync_tool_calls(
@@ -932,6 +1127,878 @@ class AgentRunner:
             status="completed",
         )
 
+    # -- subagent orchestration --------------------------------------------
+
+    def _session_ancestor_count(self, session_id: str) -> int:
+        count = 0
+        seen: set[str] = set()
+        current = self.agents.get_session_row(session_id)
+        while True:
+            parent_id = str(current["parent_session_id"] or "")
+            if not parent_id or parent_id in seen:
+                break
+            seen.add(parent_id)
+            count += 1
+            try:
+                current = self.agents.get_session_row(parent_id)
+            except ApiError:
+                break
+        return count
+
+    def _descendant_session_ids(self, session_id: str) -> list[str]:
+        with self.db.connection() as conn:
+            rows = conn.execute(
+                "WITH RECURSIVE tree(id) AS ("
+                "SELECT id FROM sessions WHERE parent_session_id=? "
+                "UNION ALL "
+                "SELECT s.id FROM sessions s JOIN tree t ON s.parent_session_id=t.id"
+                ") SELECT id FROM tree",
+                (session_id,),
+            ).fetchall()
+        return [str(row["id"]) for row in rows]
+
+    def _emit_parent_subagent_event(
+        self,
+        parent_session_id: str,
+        event_type: str,
+        payload: dict[str, Any],
+        run_id: str | None,
+    ) -> None:
+        try:
+            self._append_event(parent_session_id, event_type, payload, run_id)
+        except Exception as exc:
+            logger.warning(
+                "subagent event failed session=%s event=%s: %s",
+                parent_session_id,
+                event_type,
+                exc,
+            )
+
+    def _ensure_live_subagent_tool_call(
+        self,
+        parent_session_id: str,
+        parent_run_id: str | None,
+        tool_call_id: str | None,
+        agent_config: dict[str, Any],
+        args: dict[str, Any],
+    ) -> None:
+        if not tool_call_id or not parent_run_id:
+            return
+        permission = agent_config.get("tool_permission", {})
+        approval_mode = (
+            str(permission.get("mode", "strict")) if isinstance(permission, dict) else "strict"
+        )
+        risk_level = self._tool_risk_level(agent_config, "subagent")
+        now = _now()
+        created = False
+        with self.db.connection() as conn:
+            existing = conn.execute(
+                "SELECT id FROM tool_calls WHERE id=?", (tool_call_id,)
+            ).fetchone()
+            if existing is None:
+                conn.execute(
+                    "INSERT INTO tool_calls("
+                    "id, run_id, message_id, tool_name, args_json, risk_level, "
+                    "approval_mode, status, result_json, started_at, finished_at) "
+                    "VALUES(?, ?, NULL, 'subagent', ?, ?, ?, 'running', NULL, ?, NULL)",
+                    (
+                        tool_call_id,
+                        parent_run_id,
+                        json.dumps(args, ensure_ascii=False),
+                        risk_level,
+                        approval_mode,
+                        now,
+                    ),
+                )
+                created = True
+            else:
+                conn.execute(
+                    "UPDATE tool_calls SET args_json=?, risk_level=?, approval_mode=?, "
+                    "status='running', started_at=COALESCE(started_at, ?) WHERE id=?",
+                    (
+                        json.dumps(args, ensure_ascii=False),
+                        risk_level,
+                        approval_mode,
+                        now,
+                        tool_call_id,
+                    ),
+                )
+            conn.commit()
+        event_type = "tool.call.started" if created else "tool.call.updated"
+        self._append_event(
+            parent_session_id,
+            event_type,
+            {
+                "tool_call_id": tool_call_id,
+                "tool_name": "subagent",
+                "status": "running",
+                "risk_level": risk_level,
+            },
+            parent_run_id,
+        )
+
+    def spawn_subagent(
+        self,
+        *,
+        parent_session_id: str,
+        parent_run_id: str | None,
+        parent_agent_config: dict[str, Any],
+        parent_model_pk: str,
+        agent: str,
+        description: str,
+        prompt: str,
+        model: str | None = None,
+        child_session_id: str | None = None,
+        tool_call_id: str | None = None,
+    ) -> dict[str, Any]:
+        parent_row = self.agents.get_session_row(parent_session_id)
+        agent_id = str(parent_row["agent_id"])
+        base_config = self.agents.read_agent_config(agent_id)
+        definitions = resolve_subagent_definitions(parent_agent_config)
+        agent_type = (agent or "").strip()
+        if agent_type not in definitions:
+            available = ", ".join(sorted(definitions))
+            raise ToolException(
+                f"unknown subagent {agent_type!r}; available subagents: {available}"
+            )
+        definition = definitions[agent_type]
+        description_text = (description or "").strip() or agent_type
+        prompt_text = (prompt or "").strip()
+        if not prompt_text:
+            raise ToolException("prompt is required")
+        depth = self._session_ancestor_count(parent_session_id)
+        limit = subagent_depth_limit(base_config)
+        if depth >= limit:
+            raise ToolException(
+                f"Subagent depth limit reached ({limit}). Increase subagent_depth "
+                "in agent.json to allow nested subagents."
+            )
+        explicit_model_pk: str | None = None
+        if isinstance(model, str) and model.strip():
+            explicit_model_pk = self._resolve_model_reference(model)
+            if explicit_model_pk is None:
+                raise ToolException(f"Unknown or disabled model: {model}")
+        definition_model_pk = (
+            definition.model_pk
+            if definition.model_pk and self._model_pk_enabled(definition.model_pk)
+            else None
+        )
+        child_model_pk = explicit_model_pk or definition_model_pk or parent_model_pk
+
+        existing = None
+        existing_status = ""
+        if isinstance(child_session_id, str) and child_session_id.strip():
+            existing = self.agents.get_session_row(child_session_id.strip())
+            if str(existing["parent_session_id"] or "") != parent_session_id:
+                raise ToolException(
+                    f"Session {child_session_id} is not a child of the current session"
+                )
+            existing_status = str(existing["status"])
+            if str(existing["subagent_type"] or "") != agent_type:
+                if existing_status in ("running", "waiting_input"):
+                    raise ToolException(
+                        f"Subagent session {child_session_id} is still running; "
+                        "cannot switch subagent type"
+                    )
+                with self.db.connection() as conn:
+                    conn.execute(
+                        "UPDATE sessions SET subagent_type=?, updated_at=? WHERE id=?",
+                        (agent_type, _now(), child_session_id),
+                    )
+                    conn.commit()
+            if explicit_model_pk and str(existing["model_pk"] or "") != explicit_model_pk:
+                if existing_status in ("running", "waiting_input"):
+                    raise ToolException(
+                        f"Subagent session {child_session_id} is still running; cannot switch model"
+                    )
+                with self.db.connection() as conn:
+                    conn.execute(
+                        "UPDATE sessions SET model_pk=?, updated_at=? WHERE id=?",
+                        (explicit_model_pk, _now(), child_session_id),
+                    )
+                    conn.commit()
+
+        if existing is None:
+            max_concurrent = subagent_max_concurrent(base_config)
+            with self.db.connection() as conn:
+                count_row = conn.execute(
+                    "SELECT COUNT(*) AS count FROM sessions WHERE parent_session_id=? "
+                    "AND status IN ('running', 'waiting_input')",
+                    (parent_session_id,),
+                ).fetchone()
+            if int(count_row["count"]) >= max_concurrent:
+                raise ToolException(
+                    f"Subagent concurrency limit reached ({max_concurrent}) for this session"
+                )
+            child = self.agents.create_subagent_session(
+                agent_id=agent_id,
+                parent_session_id=parent_session_id,
+                parent_tool_call_id=tool_call_id if isinstance(tool_call_id, str) else None,
+                title=description_text[:160],
+                subagent_type=agent_type,
+                model_pk=child_model_pk,
+            )
+            child_id = child.id
+        else:
+            child_id = str(existing["id"])
+
+        tool_args: dict[str, Any] = {
+            "agent": agent_type,
+            "description": description_text,
+            "prompt": prompt_text,
+        }
+        if isinstance(model, str) and model.strip():
+            tool_args["model"] = model
+        if existing is not None:
+            tool_args["sessionID"] = child_id
+        self._ensure_live_subagent_tool_call(
+            parent_session_id, parent_run_id, tool_call_id, parent_agent_config, tool_args
+        )
+
+        if existing is None:
+            self._start_child_run(child_id, prompt_text, parent_run_id=parent_run_id)
+            self._emit_parent_subagent_event(
+                parent_session_id,
+                "subagent.started",
+                {
+                    "child_session_id": child_id,
+                    "tool_call_id": tool_call_id,
+                    "agent": agent_type,
+                    "description": description_text,
+                    "status": "running",
+                },
+                parent_run_id,
+            )
+        else:
+            self._enqueue_or_start_child_prompt(child_id, prompt_text, parent_run_id=parent_run_id)
+            child_row = self.agents.get_session_row(child_id)
+            self._emit_parent_subagent_event(
+                parent_session_id,
+                "subagent.updated",
+                {
+                    "child_session_id": child_id,
+                    "tool_call_id": tool_call_id,
+                    "agent": agent_type,
+                    "description": description_text,
+                    "status": str(child_row["status"]),
+                },
+                parent_run_id,
+            )
+        return {
+            "sessionID": child_id,
+            "status": "running",
+            "output": background_launch_result(child_id),
+        }
+
+    def _start_child_run(
+        self,
+        child_id: str,
+        prompt: str,
+        *,
+        parent_run_id: str | None,
+    ) -> None:
+        with self._session_lock(child_id):
+            child_row = self.agents.get_session_row(child_id)
+            now = _now()
+            run_id = f"run_{uuid.uuid4().hex[:16]}"
+            with self.db.connection() as conn:
+                conn.execute(
+                    "INSERT INTO runs(id, session_id, agent_id, parent_run_id, status, "
+                    "trigger, started_at) VALUES(?, ?, ?, ?, 'running', 'subagent', ?)",
+                    (run_id, child_id, str(child_row["agent_id"]), parent_run_id, now),
+                )
+                conn.execute(
+                    "UPDATE sessions SET status='running', updated_at=? WHERE id=?",
+                    (now, child_id),
+                )
+                conn.commit()
+            message_id = self._append_message(
+                child_id, "user", {"type": "text", "text": prompt}, run_id
+            )
+            self._append_event(
+                child_id,
+                "message.user",
+                {
+                    "message_id": message_id,
+                    "content": prompt,
+                    "image_count": 0,
+                    "images": [],
+                },
+                run_id,
+            )
+            self._append_event(
+                child_id,
+                "run.started",
+                {"run_id": run_id, "trigger": "subagent"},
+                run_id,
+            )
+        self._ensure_child_worker(child_id, initial=(run_id, message_id, prompt))
+
+    def _enqueue_or_start_child_prompt(
+        self,
+        child_id: str,
+        prompt: str,
+        *,
+        parent_run_id: str | None,
+    ) -> None:
+        with self._session_lock(child_id):
+            child_row = self.agents.get_session_row(child_id)
+            status = str(child_row["status"])
+            with self._subagent_lock:
+                worker_active = child_id in self._child_workers
+            if worker_active or status in ("running", "waiting_input"):
+                message_id = self._append_message(
+                    child_id,
+                    "user",
+                    {"type": "text", "text": prompt, "queued": True},
+                    None,
+                    status="queued",
+                )
+                self._append_event(
+                    child_id,
+                    "message.user",
+                    {
+                        "message_id": message_id,
+                        "content": prompt,
+                        "image_count": 0,
+                        "images": [],
+                        "queued": True,
+                    },
+                    None,
+                )
+                return
+            self._start_child_run(child_id, prompt, parent_run_id=parent_run_id)
+
+    def _ensure_child_worker(
+        self,
+        child_id: str,
+        *,
+        initial: tuple[str, str, str] | None = None,
+    ) -> None:
+        with self._subagent_lock:
+            if child_id in self._child_workers:
+                return
+            self._child_workers.add(child_id)
+        thread = threading.Thread(
+            target=self._child_worker_loop,
+            args=(child_id, initial),
+            daemon=True,
+            name=f"subagent-worker-{child_id}",
+        )
+        thread.start()
+
+    def _claim_queued_child_message(self, child_id: str) -> tuple[str, str, str] | None:
+        with self._session_lock(child_id):
+            with self.db.connection() as conn:
+                row = conn.execute(
+                    "SELECT * FROM messages WHERE session_id=? AND role='user' "
+                    "AND status='queued' ORDER BY seq LIMIT 1",
+                    (child_id,),
+                ).fetchone()
+            if row is None:
+                return None
+            child_row = self.agents.get_session_row(child_id)
+            if str(child_row["status"]) == "waiting_input":
+                return None
+            try:
+                content = json.loads(row["content_json"])
+            except (TypeError, json.JSONDecodeError):
+                content = {}
+            prompt = str(content.get("text") or "") if isinstance(content, dict) else ""
+            run_id = f"run_{uuid.uuid4().hex[:16]}"
+            now = _now()
+            with self.db.connection() as conn:
+                conn.execute(
+                    "INSERT INTO runs(id, session_id, agent_id, status, trigger, started_at) "
+                    "VALUES(?, ?, ?, 'running', 'subagent', ?)",
+                    (run_id, child_id, str(child_row["agent_id"]), now),
+                )
+                conn.execute(
+                    "UPDATE messages SET run_id=?, status='completed' WHERE id=?",
+                    (run_id, row["id"]),
+                )
+                conn.execute(
+                    "UPDATE sessions SET status='running', updated_at=? WHERE id=?",
+                    (now, child_id),
+                )
+                conn.commit()
+            self._append_event(
+                child_id,
+                "run.started",
+                {"run_id": run_id, "trigger": "subagent"},
+                run_id,
+            )
+            return run_id, str(row["id"]), prompt
+
+    def _discard_queued_child_messages(self, child_id: str) -> None:
+        with self.db.connection() as conn:
+            conn.execute(
+                "DELETE FROM messages WHERE session_id=? AND role='user' AND status='queued'",
+                (child_id,),
+            )
+            conn.commit()
+
+    def _has_queued_child_messages(self, child_id: str) -> bool:
+        with self.db.connection() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM messages WHERE session_id=? AND role='user' "
+                "AND status='queued' LIMIT 1",
+                (child_id,),
+            ).fetchone()
+        return row is not None
+
+    def _execute_child_message_run(
+        self,
+        child_id: str,
+        run_id: str,
+        message_id: str,
+        prompt: str,
+    ) -> PromptOut:
+        with self._session_lock(child_id):
+            session_row = self.agents.get_session_row(child_id)
+            agent_config = self._effective_agent_config(session_row)
+            _workspace_id, workspace = self.agents.active_workspace(str(session_row["agent_id"]))
+            workspace.mkdir(parents=True, exist_ok=True)
+            input_payload = {"messages": [HumanMessage(content=prompt, id=message_id)]}
+            return self._execute_run(child_id, run_id, agent_config, workspace, input_payload)
+
+    def _child_worker_loop(
+        self,
+        child_id: str,
+        initial: tuple[str, str, str] | None,
+    ) -> None:
+        try:
+            current = initial
+            while True:
+                if current is not None:
+                    run_id, message_id, prompt = current
+                    current = None
+                else:
+                    claimed = self._claim_queued_child_message(child_id)
+                    if claimed is None:
+                        break
+                    run_id, message_id, prompt = claimed
+                outcome = self._execute_child_message_run(child_id, run_id, message_id, prompt)
+                if outcome.status == "interrupted":
+                    break
+                if outcome.status in ("failed", "cancelled"):
+                    self._discard_queued_child_messages(child_id)
+                    break
+        except Exception as exc:
+            logger.warning("subagent worker failed child=%s: %s", child_id, exc)
+        finally:
+            with self._subagent_lock:
+                self._child_workers.discard(child_id)
+            try:
+                row = self.agents.get_session_row(child_id)
+                if str(row["status"]) != "waiting_input" and self._has_queued_child_messages(
+                    child_id
+                ):
+                    self._ensure_child_worker(child_id)
+            except Exception:
+                pass
+
+    def _child_report_body(self, child_id: str, run_id: str, state: str) -> str:
+        if state == "cancelled":
+            return "Subagent cancelled"
+        if state == "failed":
+            with self.db.connection() as conn:
+                row = conn.execute(
+                    "SELECT error_message FROM runs WHERE id=?", (run_id,)
+                ).fetchone()
+            if row is not None and row["error_message"]:
+                return str(row["error_message"])
+            return "Subagent failed"
+        with self.db.connection() as conn:
+            row = conn.execute(
+                "SELECT content_json FROM messages WHERE session_id=? AND run_id=? "
+                "AND role='assistant' AND reverted_at IS NULL ORDER BY seq DESC LIMIT 1",
+                (child_id, run_id),
+            ).fetchone()
+            if row is None:
+                row = conn.execute(
+                    "SELECT content_json FROM messages WHERE session_id=? "
+                    "AND role='assistant' AND reverted_at IS NULL ORDER BY seq DESC LIMIT 1",
+                    (child_id,),
+                ).fetchone()
+        if row is not None:
+            try:
+                content = json.loads(row["content_json"])
+            except (TypeError, json.JSONDecodeError):
+                content = {}
+            if isinstance(content, dict):
+                text = str(content.get("text") or "").strip()
+                if text:
+                    return text
+        return "Subagent completed without a text response."
+
+    def _after_child_run_settled(
+        self,
+        session_row: Any,
+        run_id: str,
+        state: str,
+    ) -> None:
+        child_id = str(session_row["id"])
+        parent_id = str(session_row["parent_session_id"] or "")
+        if not parent_id:
+            return
+        agent_type = str(session_row["subagent_type"] or "general")
+        description = str(session_row["title"] or agent_type)
+        tool_call_id = (
+            str(session_row["parent_tool_call_id"]) if session_row["parent_tool_call_id"] else None
+        )
+        if state == "interrupted":
+            self._emit_parent_subagent_event(
+                parent_id,
+                "subagent.updated",
+                {
+                    "child_session_id": child_id,
+                    "tool_call_id": tool_call_id,
+                    "agent": agent_type,
+                    "description": description,
+                    "status": "waiting_input",
+                },
+                run_id,
+            )
+            return
+        if state == "completed" and self._has_queued_child_messages(child_id):
+            self._ensure_child_worker(child_id)
+            return
+        if state in ("failed", "cancelled"):
+            self._discard_queued_child_messages(child_id)
+        with self._subagent_lock:
+            suppressed = child_id in self._suppress_reports
+            self._suppress_reports.discard(child_id)
+        if suppressed:
+            self._emit_parent_subagent_event(
+                parent_id,
+                "subagent.cancelled",
+                {
+                    "child_session_id": child_id,
+                    "tool_call_id": tool_call_id,
+                    "agent": agent_type,
+                    "description": description,
+                    "state": "cancelled",
+                },
+                run_id,
+            )
+            return
+        try:
+            self.agents.get_session_row(parent_id)
+        except ApiError:
+            return
+        body = self._child_report_body(child_id, run_id, state)
+        with self.db.connection() as conn:
+            child_run = conn.execute(
+                "SELECT parent_run_id FROM runs WHERE id=?", (run_id,)
+            ).fetchone()
+        parent_run_id = (
+            str(child_run["parent_run_id"])
+            if child_run is not None and child_run["parent_run_id"]
+            else None
+        )
+        report_id = f"subr_{uuid.uuid4().hex[:16]}"
+        now = _now()
+        try:
+            with self.db.connection() as conn:
+                conn.execute(
+                    "INSERT INTO subagent_reports("
+                    "id, parent_session_id, child_session_id, parent_run_id, tool_call_id, "
+                    "agent, description, body, state, status, created_at) "
+                    "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)",
+                    (
+                        report_id,
+                        parent_id,
+                        child_id,
+                        parent_run_id,
+                        tool_call_id,
+                        agent_type,
+                        description,
+                        body,
+                        state,
+                        now,
+                    ),
+                )
+                conn.commit()
+        except sqlite3.Error as exc:
+            logger.warning("subagent report insert failed child=%s: %s", child_id, exc)
+            return
+        event_type = {
+            "completed": "subagent.completed",
+            "failed": "subagent.failed",
+            "cancelled": "subagent.cancelled",
+        }.get(state, "subagent.updated")
+        self._emit_parent_subagent_event(
+            parent_id,
+            event_type,
+            {
+                "child_session_id": child_id,
+                "tool_call_id": tool_call_id,
+                "agent": agent_type,
+                "description": description,
+                "state": state,
+                "summary": body[:1000],
+                "report_id": report_id,
+            },
+            parent_run_id or run_id,
+        )
+        self._schedule_parent_wake(parent_id)
+
+    def _on_run_settled(self, session_id: str, run_id: str, state: str) -> None:
+        try:
+            row = self.agents.get_session_row(session_id)
+            if row["parent_session_id"]:
+                self._after_child_run_settled(row, run_id, state)
+            self._schedule_parent_wake(session_id)
+        except Exception as exc:
+            logger.warning(
+                "subagent settle hook failed session=%s state=%s: %s",
+                session_id,
+                state,
+                exc,
+            )
+
+    def _schedule_parent_wake(self, parent_id: str) -> None:
+        with self._subagent_lock:
+            if parent_id in self._wake_workers:
+                return
+            with self.db.connection() as conn:
+                row = conn.execute(
+                    "SELECT 1 FROM subagent_reports WHERE parent_session_id=? "
+                    "AND status='pending' LIMIT 1",
+                    (parent_id,),
+                ).fetchone()
+            if row is None:
+                return
+            self._wake_workers.add(parent_id)
+        thread = threading.Thread(
+            target=self._wake_parent_worker,
+            args=(parent_id,),
+            daemon=True,
+            name=f"subagent-wake-{parent_id}",
+        )
+        thread.start()
+
+    def _wake_parent_worker(self, parent_id: str) -> None:
+        try:
+            while True:
+                with self._session_lock(parent_id):
+                    try:
+                        session_row = self.agents.get_session_row(parent_id)
+                    except ApiError:
+                        break
+                    if str(session_row["status"]) in ("running", "waiting_input"):
+                        break
+                    with self.db.connection() as conn:
+                        pending_interaction = conn.execute(
+                            "SELECT id FROM interactions WHERE session_id=? "
+                            "AND status='pending' LIMIT 1",
+                            (parent_id,),
+                        ).fetchone()
+                        staged_revert = conn.execute(
+                            "SELECT id FROM session_reverts WHERE session_id=? "
+                            "AND status='staged' LIMIT 1",
+                            (parent_id,),
+                        ).fetchone()
+                        reports = conn.execute(
+                            "SELECT * FROM subagent_reports WHERE parent_session_id=? "
+                            "AND status='pending' ORDER BY created_at, rowid",
+                            (parent_id,),
+                        ).fetchall()
+                    if pending_interaction is not None or staged_revert is not None:
+                        break
+                    if not reports:
+                        break
+                    agent_config = self._effective_agent_config(session_row)
+                    _workspace_id, workspace = self.agents.active_workspace(
+                        str(session_row["agent_id"])
+                    )
+                    workspace.mkdir(parents=True, exist_ok=True)
+                    now = _now()
+                    wake_run_id = f"run_{uuid.uuid4().hex[:16]}"
+                    with self.db.connection() as conn:
+                        conn.execute(
+                            "INSERT INTO runs(id, session_id, agent_id, status, trigger, "
+                            "started_at) VALUES(?, ?, ?, 'running', 'subagent', ?)",
+                            (
+                                wake_run_id,
+                                parent_id,
+                                str(session_row["agent_id"]),
+                                now,
+                            ),
+                        )
+                        conn.execute(
+                            "UPDATE sessions SET status='running', updated_at=? WHERE id=?",
+                            (now, parent_id),
+                        )
+                        conn.commit()
+                    input_messages: list[HumanMessage] = []
+                    for report in reports:
+                        child_id = str(report["child_session_id"])
+                        state = str(report["state"])
+                        body = str(report["body"])
+                        description = str(report["description"])
+                        agent_type = str(report["agent"])
+                        model_text = render_background_result(
+                            child_id,
+                            state=state,
+                            description=description,
+                            body=body,
+                        )
+                        content = {
+                            "type": "subagent_result",
+                            "text": body,
+                            "child_session_id": child_id,
+                            "agent": agent_type,
+                            "description": description,
+                            "state": state,
+                            "report_id": str(report["id"]),
+                            "model_text": model_text,
+                        }
+                        message_id = self._append_message(
+                            parent_id,
+                            "subagent_result",
+                            content,
+                            wake_run_id,
+                        )
+                        with self.db.connection() as conn:
+                            conn.execute(
+                                "UPDATE subagent_reports SET status='delivered', "
+                                "message_id=?, delivered_at=? WHERE id=?",
+                                (message_id, now, report["id"]),
+                            )
+                            conn.commit()
+                        self._append_event(
+                            parent_id,
+                            "subagent.report",
+                            {
+                                "report_id": str(report["id"]),
+                                "message_id": message_id,
+                                "child_session_id": child_id,
+                                "agent": agent_type,
+                                "description": description,
+                                "state": state,
+                            },
+                            wake_run_id,
+                        )
+                        input_messages.append(HumanMessage(content=model_text, id=message_id))
+                    self._append_event(
+                        parent_id,
+                        "run.started",
+                        {"run_id": wake_run_id, "trigger": "subagent"},
+                        wake_run_id,
+                    )
+                    outcome = self._execute_run(
+                        parent_id,
+                        wake_run_id,
+                        agent_config,
+                        workspace,
+                        {"messages": input_messages},
+                    )
+                    if outcome.status != "completed":
+                        break
+        except Exception as exc:
+            logger.warning("subagent wake worker failed parent=%s: %s", parent_id, exc)
+        finally:
+            with self._subagent_lock:
+                self._wake_workers.discard(parent_id)
+            try:
+                self._schedule_parent_wake(parent_id)
+            except Exception:
+                pass
+
+    def _execute_run(
+        self,
+        session_id: str,
+        run_id: str,
+        agent_config: dict[str, Any],
+        workspace: Path,
+        input_payload: dict[str, Any],
+        cancel_event: threading.Event | None = None,
+        repair_dangling: bool = True,
+    ) -> PromptOut:
+        graph: Any = None
+        tracker: RunTracker | None = None
+        result: Any = None
+        outcome: PromptOut | None = None
+        error_to_raise: BaseException | None = None
+        settled_state = "failed"
+        event = cancel_event or threading.Event()
+        with self._cancel_lock:
+            self._cancel_events[session_id] = event
+        try:
+            if event.is_set():
+                raise RunCancelled("Run cancelled by user")
+            tracker = self._create_run_tracker(session_id, run_id, event)
+            with self._cancel_lock:
+                self._context_trackers[session_id] = tracker
+            tracker.notify_activity("preparing", "准备中")
+            graph, _provider_row, _model_row = self.build_agent(
+                agent_config,
+                workspace,
+                event,
+                tracker=tracker,
+                session_id=session_id,
+                run_id=run_id,
+            )
+            if repair_dangling:
+                self._repair_dangling_tool_calls(session_id, graph)
+            result = graph.invoke(
+                input_payload,
+                config={"configurable": {"thread_id": session_id}},
+            )
+            if event.is_set():
+                raise RunCancelled("Run cancelled by user")
+        except RunCancelled:
+            self._persist_tracker(tracker)
+            self._cancel_run(session_id, run_id, graph, agent_config)
+            outcome = PromptOut(run_id=run_id, status="cancelled")
+            settled_state = "cancelled"
+        except ApiError as exc:
+            self._persist_tracker(tracker)
+            self._fail_run(session_id, run_id, exc=exc, code=exc.code)
+            settled_state = "failed"
+            error_to_raise = exc
+        except Exception as exc:
+            self._persist_tracker(tracker)
+            self._fail_run(session_id, run_id, exc=exc)
+            settled_state = "failed"
+            if isinstance(exc, ValueError) and "checkpointer" in str(exc):
+                error_to_raise = ApiError(
+                    code="agent.runtime_error",
+                    message=str(exc),
+                    status_code=500,
+                )
+            else:
+                error_to_raise = ApiError(
+                    code="agent.run_failed",
+                    message=f"Agent 执行失败: {type(exc).__name__}: {exc}",
+                    status_code=502,
+                )
+        finally:
+            with self._cancel_lock:
+                if self._cancel_events.get(session_id) is event:
+                    del self._cancel_events[session_id]
+                if tracker is not None and self._context_trackers.get(session_id) is tracker:
+                    del self._context_trackers[session_id]
+        if error_to_raise is not None:
+            self._on_run_settled(session_id, run_id, settled_state)
+            raise error_to_raise
+        if settled_state == "cancelled":
+            assert outcome is not None
+            self._on_run_settled(session_id, run_id, "cancelled")
+            return outcome
+        try:
+            outcome = self._handle_graph_outcome(
+                session_id, run_id, graph, result, agent_config, tracker=tracker
+            )
+        except Exception:
+            self._on_run_settled(session_id, run_id, "failed")
+            raise
+        settled = "interrupted" if outcome.status == "interrupted" else "completed"
+        self._on_run_settled(session_id, run_id, settled)
+        return outcome
+
     # -- context usage / compaction ----------------------------------------
 
     @staticmethod
@@ -1054,8 +2121,7 @@ class AgentRunner:
 
     def get_context_usage(self, session_id: str) -> ContextUsageOut:
         session = self.agents.get_session_row(session_id)
-        agent_id = str(session["agent_id"])
-        agent_config = self.agents.read_agent_config(agent_id)
+        agent_config = self._effective_agent_config(session)
         _provider_row, model_row = self._resolve_model_rows(agent_config)
         policy = ContextPolicy.from_agent_config(agent_config)
         budget = compute_budget(model_row, policy)
@@ -1159,7 +2225,7 @@ class AgentRunner:
                 status_code=409,
             )
         agent_id = str(session["agent_id"])
-        agent_config = self.agents.read_agent_config(agent_id)
+        agent_config = self._effective_agent_config(session)
         _workspace_id, workspace = self.agents.active_workspace(agent_id)
         workspace.mkdir(parents=True, exist_ok=True)
         provider_row, model_row = self._resolve_model_rows(agent_config)
@@ -1420,6 +2486,7 @@ class AgentRunner:
             {"revert_id": row["id"], "target_message_id": row["target_message_id"]},
             row["target_run_id"],
         )
+        self._schedule_parent_wake(session_id)
         return SessionRevertOut(session_id=session_id, staged=False)
 
     @staticmethod
@@ -1570,10 +2637,11 @@ class AgentRunner:
         if row is None:
             return SessionRevertOut(session_id=session_id, staged=False)
         agent_id = str(session["agent_id"])
-        agent_config = self.agents.read_agent_config(agent_id)
+        agent_config = self._effective_agent_config(session)
         _workspace_id, workspace = self.agents.active_workspace(agent_id)
         workspace.mkdir(parents=True, exist_ok=True)
         self._commit_staged_revert(session_id, row, agent_config, workspace)
+        self._schedule_parent_wake(session_id)
         return SessionRevertOut(session_id=session_id, staged=False)
 
     def _commit_staged_revert_if_any(
@@ -1687,246 +2755,176 @@ class AgentRunner:
         images: list[PromptImage] | None = None,
     ) -> PromptOut:
         images = images or []
-        session = self.agents.get_session_row(session_id)
-        with self.db.connection() as conn:
-            pending_interaction = conn.execute(
-                "SELECT id FROM interactions WHERE session_id=? AND status='pending' LIMIT 1",
-                (session_id,),
-            ).fetchone()
-        if pending_interaction is not None:
-            raise ApiError(
-                code="conflict.pending_interaction",
-                message="当前会话有待处理的交互，请先完成审批或回答",
-                status_code=409,
-            )
-        agent_id = str(session["agent_id"])
-        agent_config = self.agents.read_agent_config(agent_id)
-        if images:
-            _provider_row, model_row = self._resolve_model_rows(agent_config)
-            try:
-                capabilities = json.loads(model_row["capabilities_json"] or "{}")
-            except (TypeError, json.JSONDecodeError):
-                capabilities = {}
-            if not isinstance(capabilities, dict) or not capabilities.get("vision"):
+        with self._session_lock(session_id):
+            session = self.agents.get_session_row(session_id)
+            with self.db.connection() as conn:
+                pending_interaction = conn.execute(
+                    "SELECT id FROM interactions WHERE session_id=? AND status='pending' LIMIT 1",
+                    (session_id,),
+                ).fetchone()
+            if pending_interaction is not None:
                 raise ApiError(
-                    code="config.vision_unsupported",
-                    message=(
-                        "当前模型未启用视觉能力，无法识别图片。请在模型管理中开启该模型的"
-                        "“视觉”能力，或切换支持视觉的模型。"
-                    ),
-                    status_code=400,
+                    code="conflict.pending_interaction",
+                    message="当前会话有待处理的交互，请先完成审批或回答",
+                    status_code=409,
                 )
-        _workspace_id, workspace = self.agents.active_workspace(agent_id)
-        workspace.mkdir(parents=True, exist_ok=True)
-        self._commit_staged_revert_if_any(session_id, agent_config, workspace)
+            agent_id = str(session["agent_id"])
+            agent_config = self._effective_agent_config(session)
+            if images:
+                _provider_row, model_row = self._resolve_model_rows(agent_config)
+                try:
+                    capabilities = json.loads(model_row["capabilities_json"] or "{}")
+                except (TypeError, json.JSONDecodeError):
+                    capabilities = {}
+                if not isinstance(capabilities, dict) or not capabilities.get("vision"):
+                    raise ApiError(
+                        code="config.vision_unsupported",
+                        message=(
+                            "当前模型未启用视觉能力，无法识别图片。请在模型管理中开启该模型的"
+                            "“视觉”能力，或切换支持视觉的模型。"
+                        ),
+                        status_code=400,
+                    )
+            _workspace_id, workspace = self.agents.active_workspace(agent_id)
+            workspace.mkdir(parents=True, exist_ok=True)
+            self._commit_staged_revert_if_any(session_id, agent_config, workspace)
 
-        run_id = f"run_{uuid.uuid4().hex[:16]}"
-        now = _now()
-        with self.db.connection() as conn:
-            conn.execute(
-                "INSERT INTO runs(id, session_id, agent_id, status, trigger, started_at) "
-                "VALUES(?, ?, ?, 'running', 'user', ?)",
-                (run_id, session_id, agent_id, now),
-            )
-            conn.execute(
-                "UPDATE sessions SET status='running', updated_at=? WHERE id=?",
-                (now, session_id),
-            )
-            conn.commit()
-        logger.info("run.started session=%s run=%s agent=%s", session_id, run_id, agent_id)
+            run_id = f"run_{uuid.uuid4().hex[:16]}"
+            now = _now()
+            with self.db.connection() as conn:
+                conn.execute(
+                    "INSERT INTO runs(id, session_id, agent_id, status, trigger, started_at) "
+                    "VALUES(?, ?, ?, 'running', 'user', ?)",
+                    (run_id, session_id, agent_id, now),
+                )
+                conn.execute(
+                    "UPDATE sessions SET status='running', updated_at=? WHERE id=?",
+                    (now, session_id),
+                )
+                conn.commit()
+            logger.info("run.started session=%s run=%s agent=%s", session_id, run_id, agent_id)
 
-        message_content: dict[str, Any] = {"type": "text", "text": content}
-        if images:
-            message_content["images"] = [
+            message_content: dict[str, Any] = {"type": "text", "text": content}
+            if images:
+                message_content["images"] = [
+                    {
+                        "data_url": image.data_url,
+                        "filename": image.filename,
+                        "mime_type": image.mime_type,
+                    }
+                    for image in images
+                ]
+            user_message_id = self._append_message(session_id, "user", message_content, run_id)
+            self._append_event(
+                session_id,
+                "message.user",
                 {
-                    "data_url": image.data_url,
-                    "filename": image.filename,
-                    "mime_type": image.mime_type,
-                }
-                for image in images
-            ]
-        user_message_id = self._append_message(session_id, "user", message_content, run_id)
-        self._append_event(
-            session_id,
-            "message.user",
-            {
-                "message_id": user_message_id,
-                "content": content,
-                "image_count": len(images),
-                "images": [
-                    {"filename": image.filename, "mime_type": image.mime_type} for image in images
-                ],
-            },
-            run_id,
-        )
-        self._append_event(session_id, "run.started", {"run_id": run_id}, run_id)
-        self._ensure_auto_title(session_id, agent_config, content or "图片消息")
-
-        cancel_event = threading.Event()
-        with self._cancel_lock:
-            self._cancel_events[session_id] = cancel_event
-        graph: Any = None
-        tracker: RunTracker | None = None
-        try:
-            if cancel_event.is_set():
-                raise RunCancelled("Run cancelled by user")
-            tracker = self._create_run_tracker(session_id, run_id, cancel_event)
-            with self._cancel_lock:
-                self._context_trackers[session_id] = tracker
-            tracker.notify_activity("preparing", "准备中")
-            graph, _provider_row, _model_row = self.build_agent(
-                agent_config, workspace, cancel_event, tracker=tracker
-            )
-            self._repair_dangling_tool_calls(session_id, graph)
-            result = graph.invoke(
-                {
-                    "messages": [
-                        HumanMessage(
-                            content=self._human_content(content, images),
-                            id=user_message_id,
-                        )
-                    ]
+                    "message_id": user_message_id,
+                    "content": content,
+                    "image_count": len(images),
+                    "images": [
+                        {"filename": image.filename, "mime_type": image.mime_type}
+                        for image in images
+                    ],
                 },
-                config={"configurable": {"thread_id": session_id}},
+                run_id,
             )
-            if cancel_event.is_set():
-                raise RunCancelled("Run cancelled by user")
-        except RunCancelled:
-            self._persist_tracker(tracker)
-            self._cancel_run(session_id, run_id, graph, agent_config)
-            return PromptOut(run_id=run_id, status="cancelled")
-        except ApiError as exc:
-            self._persist_tracker(tracker)
-            self._fail_run(session_id, run_id, exc=exc, code=exc.code)
-            raise
-        except Exception as exc:
-            self._persist_tracker(tracker)
-            self._fail_run(session_id, run_id, exc=exc)
-            if isinstance(exc, ValueError) and "checkpointer" in str(exc):
-                raise ApiError(
-                    code="agent.runtime_error",
-                    message=str(exc),
-                    status_code=500,
-                ) from exc
-            raise ApiError(
-                code="agent.run_failed",
-                message=f"Agent 执行失败: {type(exc).__name__}: {exc}",
-                status_code=502,
-            ) from exc
-        finally:
-            with self._cancel_lock:
-                if self._cancel_events.get(session_id) is cancel_event:
-                    del self._cancel_events[session_id]
-                if tracker is not None and self._context_trackers.get(session_id) is tracker:
-                    del self._context_trackers[session_id]
+            self._append_event(session_id, "run.started", {"run_id": run_id}, run_id)
+            if not self._session_value(session, "subagent_type"):
+                self._ensure_auto_title(session_id, agent_config, content or "图片消息")
 
-        return self._handle_graph_outcome(
-            session_id, run_id, graph, result, agent_config, tracker=tracker
-        )
+            input_payload = {
+                "messages": [
+                    HumanMessage(
+                        content=self._human_content(content, images),
+                        id=user_message_id,
+                    )
+                ]
+            }
+            return self._execute_run(session_id, run_id, agent_config, workspace, input_payload)
 
     def resume_interaction(self, interaction_id: str, reply: InteractionReplyIn) -> PromptOut:
         with self.db.connection() as conn:
             row = conn.execute(
                 "SELECT * FROM interactions WHERE id=?", (interaction_id,)
             ).fetchone()
-        if row is None:
-            raise ApiError(code="not_found", message="交互不存在", status_code=404)
-        if row["status"] != "pending":
-            raise ApiError(code="conflict", message="该交互已处理", status_code=409)
-        request = self._normalize_interaction_request(json.loads(row["request_json"]))
+        session_id = str(row["session_id"]) if row is not None else ""
         response = reply.model_dump()
-        try:
-            validate_interaction_response(request, response)
-        except InteractionValidationError as exc:
-            raise ApiError(
-                code="validation",
-                message=f"交互回答不合法: {exc}",
-                status_code=422,
-            ) from exc
+        with self._session_lock(session_id or f"interaction-{interaction_id}"):
+            with self.db.connection() as conn:
+                row = conn.execute(
+                    "SELECT * FROM interactions WHERE id=?", (interaction_id,)
+                ).fetchone()
+            if row is None:
+                raise ApiError(code="not_found", message="交互不存在", status_code=404)
+            if row["status"] != "pending":
+                raise ApiError(code="conflict", message="该交互已处理", status_code=409)
+            request = self._normalize_interaction_request(json.loads(row["request_json"]))
+            try:
+                validate_interaction_response(request, response)
+            except InteractionValidationError as exc:
+                raise ApiError(
+                    code="validation",
+                    message=f"交互回答不合法: {exc}",
+                    status_code=422,
+                ) from exc
 
-        session_id = str(row["session_id"])
-        run_id = str(row["run_id"]) if row["run_id"] else f"run_{uuid.uuid4().hex[:16]}"
-        session = self.agents.get_session_row(session_id)
-        agent_id = str(session["agent_id"])
-        agent_config = self.agents.read_agent_config(agent_id)
-        _workspace_id, workspace = self.agents.active_workspace(agent_id)
-        workspace.mkdir(parents=True, exist_ok=True)
+            session_id = str(row["session_id"])
+            run_id = str(row["run_id"]) if row["run_id"] else f"run_{uuid.uuid4().hex[:16]}"
+            session = self.agents.get_session_row(session_id)
+            agent_id = str(session["agent_id"])
+            agent_config = self._effective_agent_config(session)
+            _workspace_id, workspace = self.agents.active_workspace(agent_id)
+            workspace.mkdir(parents=True, exist_ok=True)
 
-        now = _now()
-        with self.db.connection() as conn:
-            conn.execute(
-                "UPDATE interactions SET response_json=?, status='resolved', resolved_at=? "
-                "WHERE id=?",
-                (json.dumps(response, ensure_ascii=False), now, interaction_id),
+            now = _now()
+            with self.db.connection() as conn:
+                conn.execute(
+                    "UPDATE interactions SET response_json=?, status='resolved', resolved_at=? "
+                    "WHERE id=?",
+                    (json.dumps(response, ensure_ascii=False), now, interaction_id),
+                )
+                conn.execute("UPDATE runs SET status='running' WHERE id=?", (run_id,))
+                conn.execute(
+                    "UPDATE sessions SET status='running', updated_at=? WHERE id=?",
+                    (now, session_id),
+                )
+                conn.commit()
+            self._append_event(
+                session_id,
+                "interaction.resolved",
+                {"interaction_id": interaction_id, "response": response},
+                run_id,
             )
-            conn.execute("UPDATE runs SET status='running' WHERE id=?", (run_id,))
-            conn.execute(
-                "UPDATE sessions SET status='running', updated_at=? WHERE id=?",
-                (now, session_id),
-            )
-            conn.commit()
-        self._append_event(
-            session_id,
-            "interaction.resolved",
-            {"interaction_id": interaction_id, "response": response},
-            run_id,
-        )
-
-        cancel_event = threading.Event()
-        with self._cancel_lock:
-            self._cancel_events[session_id] = cancel_event
-        graph: Any = None
-        tracker: RunTracker | None = None
-        try:
-            if cancel_event.is_set():
-                raise RunCancelled("Run cancelled by user")
-            tracker = self._create_run_tracker(session_id, run_id, cancel_event)
-            with self._cancel_lock:
-                self._context_trackers[session_id] = tracker
-            tracker.notify_activity("recovering", "恢复执行中")
-            graph, _provider_row, _model_row = self.build_agent(
-                agent_config, workspace, cancel_event, tracker=tracker
-            )
-            result = graph.invoke(
+            return self._execute_run(
+                session_id,
+                run_id,
+                agent_config,
+                workspace,
                 resume_with_interaction(response),
-                config={"configurable": {"thread_id": session_id}},
+                repair_dangling=False,
             )
-            if cancel_event.is_set():
-                raise RunCancelled("Run cancelled by user")
-        except RunCancelled:
-            self._persist_tracker(tracker)
-            self._cancel_run(session_id, run_id, graph, agent_config)
-            return PromptOut(run_id=run_id, status="cancelled")
-        except ApiError as exc:
-            self._persist_tracker(tracker)
-            self._fail_run(session_id, run_id, exc=exc, code=exc.code)
-            raise
-        except Exception as exc:
-            self._persist_tracker(tracker)
-            self._fail_run(session_id, run_id, exc=exc)
-            raise ApiError(
-                code="agent.run_failed",
-                message=f"Agent 恢复执行失败: {type(exc).__name__}: {exc}",
-                status_code=502,
-            ) from exc
-        finally:
-            with self._cancel_lock:
-                if self._cancel_events.get(session_id) is cancel_event:
-                    del self._cancel_events[session_id]
-                if tracker is not None and self._context_trackers.get(session_id) is tracker:
-                    del self._context_trackers[session_id]
-
-        return self._handle_graph_outcome(
-            session_id, run_id, graph, result, agent_config, tracker=tracker
-        )
 
     def request_cancel(self, session_id: str) -> SessionInterruptOut:
         self.agents.get_session_row(session_id)
+        descendants = self._descendant_session_ids(session_id)
+        targets = [session_id, *descendants]
+        hit_session = False
+        hit_descendant = False
         with self._cancel_lock:
-            cancel_event = self._cancel_events.get(session_id)
-            if cancel_event is not None:
-                cancel_event.set()
-        if cancel_event is not None:
+            for target in targets:
+                cancel_event = self._cancel_events.get(target)
+                if cancel_event is not None:
+                    cancel_event.set()
+                    if target == session_id:
+                        hit_session = True
+                    else:
+                        hit_descendant = True
+        if hit_session or hit_descendant:
+            if hit_descendant:
+                with self._subagent_lock:
+                    for target in descendants:
+                        self._suppress_reports.add(target)
             with self.db.connection() as conn:
                 row = conn.execute(
                     "SELECT id FROM runs WHERE session_id=? AND status='running' "
@@ -1937,7 +2935,7 @@ class AgentRunner:
                 session_id=session_id,
                 cancelled=True,
                 run_id=str(row["id"]) if row is not None else None,
-                message="已发送取消请求",
+                message="已发送取消请求（含子智能体）" if hit_descendant else "已发送取消请求",
             )
 
         with self.db.connection() as conn:
