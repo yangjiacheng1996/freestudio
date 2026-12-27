@@ -389,6 +389,10 @@ class ContextUsageOut(ApiModel):
     updated_at: str | None = None
 
 
+class ContextCompactIn(ApiModel):
+    confirm: bool = False
+
+
 class ContextCompactOut(ApiModel):
     compacted: bool
     message: str
