@@ -624,6 +624,7 @@ export class RuntimeClient {
   async compactSession(sessionId: string): Promise<ContextCompactApiModel> {
     return this.request<ContextCompactApiModel>(`/sessions/${sessionId}/compact`, {
       method: "POST",
+      body: JSON.stringify({ confirm: true }),
     });
   }
 

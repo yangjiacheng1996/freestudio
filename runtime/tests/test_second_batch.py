@@ -168,26 +168,37 @@ def test_manual_context_compaction_summarizes_checkpoint(tmp_path: Path) -> None
         }
         config_path.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
 
-        first_model = FakeChatModel([AIMessage(content="第一轮回答")])
+        first_model = FakeChatModel([AIMessage(content="第一轮回答：" + "说明" * 160)])
         app.state.runner.model_factory = lambda _config, _provider, _model: first_model
         first = client.post(
             f"/api/v1/sessions/{session['id']}/prompt",
             headers=headers,
-            json={"content": "第一轮问题"},
+            json={"content": "第一轮问题：" + "背景" * 160},
         )
         assert first.status_code == 200, first.text
-        second_model = FakeChatModel([AIMessage(content="第二轮回答")])
+        second_model = FakeChatModel([AIMessage(content="第二轮回答：" + "细节" * 160)])
         app.state.runner.model_factory = lambda _config, _provider, _model: second_model
         second = client.post(
             f"/api/v1/sessions/{session['id']}/prompt",
             headers=headers,
-            json={"content": "第二轮问题"},
+            json={"content": "第二轮问题：" + "需求" * 160},
         )
         assert second.status_code == 200, second.text
 
         summary_model = FakeChatModel([AIMessage(content="这是压缩摘要")])
         app.state.runner.model_factory = lambda _config, _provider, _model: summary_model
-        compacted = client.post(f"/api/v1/sessions/{session['id']}/compact", headers=headers)
+        unconfirmed = client.post(
+            f"/api/v1/sessions/{session['id']}/compact",
+            headers=headers,
+            json={"confirm": False},
+        )
+        assert unconfirmed.status_code == 400
+        assert not summary_model.calls
+        compacted = client.post(
+            f"/api/v1/sessions/{session['id']}/compact",
+            headers=headers,
+            json={"confirm": True},
+        )
         assert compacted.status_code == 200, compacted.text
         body = compacted.json()
         assert body["compacted"] is True
@@ -337,23 +348,23 @@ def test_auto_compaction_runs_before_model_when_over_budget(tmp_path: Path) -> N
         }
         config_path.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
 
-        first = FakeChatModel([AIMessage(content="第一轮回答")])
+        first = FakeChatModel([AIMessage(content="第一轮回答：" + "说明" * 160)])
         app.state.runner.model_factory = lambda _config, _provider, _model: first
         assert (
             client.post(
                 f"/api/v1/sessions/{session['id']}/prompt",
                 headers=headers,
-                json={"content": "第一轮问题"},
+                json={"content": "第一轮问题：" + "背景" * 160},
             ).status_code
             == 200
         )
-        second = FakeChatModel([AIMessage(content="第二轮回答")])
+        second = FakeChatModel([AIMessage(content="第二轮回答：" + "细节" * 160)])
         app.state.runner.model_factory = lambda _config, _provider, _model: second
         assert (
             client.post(
                 f"/api/v1/sessions/{session['id']}/prompt",
                 headers=headers,
-                json={"content": "第二轮问题"},
+                json={"content": "第二轮问题：" + "需求" * 160},
             ).status_code
             == 200
         )
@@ -362,7 +373,7 @@ def test_auto_compaction_runs_before_model_when_over_budget(tmp_path: Path) -> N
         response = client.post(
             f"/api/v1/sessions/{session['id']}/prompt",
             headers=headers,
-            json={"content": "第三轮问题"},
+            json={"content": "第三轮问题：" + "补充" * 160},
         )
         assert response.status_code == 200, response.text
         assert response.json()["content"] == "第三轮回答"
