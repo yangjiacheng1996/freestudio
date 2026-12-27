@@ -2,7 +2,8 @@
 
 > 适用对象：freechain 项目 PM（项目经理智能体）
 > 下游项目：freestudio（已暂停开发，等待本次 freechain 新版本发布后再恢复）
-> 前置状态：freechain `0.1.3` 已交付旧版 `ToolPermissionPolicyMiddleware`、`AskUserQuestionMiddleware` 与通用交互协议；本提示词不再修改旧提示词已交付的 `FilesystemMiddleware` 扩展与通用交互协议基础，只重构工具权限策略相关能力并发布新版本。
+> 目标版本：freechain **`0.1.4`**（发起者已确认）；本版本为 breaking change，直接移除旧 `ToolPermissionPolicyMiddleware`，由新的权限引擎/中间件替代。
+> 前置状态：freechain `0.1.3` 已交付旧版 `ToolPermissionPolicyMiddleware`、`AskUserQuestionMiddleware` 与通用交互协议；本提示词不再修改旧提示词已交付的 `FilesystemMiddleware` 扩展与通用交互协议基础，只重构工具权限策略相关能力并发布 `0.1.4`。
 
 ---
 
@@ -87,7 +88,7 @@ freestudio 已把新的工具权限原则写入宪法（条款 103）并暂停�
   - `resources: Sequence[str]`
   - 可选标志：`boundary: bool = False`、`irreversible: bool = False`、`known: bool = True`
   - `reason: str = ""`
-  - 可选 `save_rules: Sequence[PermissionRule] | None`（供“始终允许”提议窄规则；见 3.4）
+  - 可选 `save_rules: Sequence[PermissionRule] | None`（供“始终允许”提议窄规则；见 3.1 / 3.3）
 - `PermissionDecision`：
   - `effect: Literal["allow","ask","deny"]`
   - `reason: str`
@@ -152,20 +153,29 @@ freestudio 已把新的工具权限原则写入宪法（条款 103）并暂停�
   - 取消、非法回答、重启恢复、并发审批等边界行为需明确并测试；
   - 交互请求/响应需继续通过现有协议 schema 校验，版本兼容策略遵循免费仓库 `COMPAT.md` 流程。
 
-### 3.4 旧 `ToolPermissionPolicyMiddleware` 的处理策略
+### 3.4 移除旧 `ToolPermissionPolicyMiddleware`
 
-- 旧版 `ToolPermissionPolicyMiddleware` 的静态 `risk_levels`、`strict/smart/loose` 三模式、`decision_model` 自动审批、按工具名 `tool_permission_memory` 记忆与 freestudio 新宪法冲突，**不能继续作为新推荐路径**。
-- 请 freechain PM 与发起者确认兼容策略，二选一或提出更优方案：
-  - **方案 A（推荐）**：新增新的权限中间件与引擎作为主路径；旧 `ToolPermissionPolicyMiddleware` 标记 deprecated 并保留兼容（既有测试不回归），文档引导迁移；新版本号按公共契约变更规则决定；
-  - **方案 B**：直接重构 `ToolPermissionPolicyMiddleware` 的公共契约并发布 breaking 版本，更新 `COMPAT.md`、迁移指南与测试；必须经人类批准。
-- 无论哪种方案，**`HumanInTheLoopMiddleware` 必须保持冻结**（API、载荷、行为、测试不回归）。
+发起者已确认：**直接移除 `ToolPermissionPolicyMiddleware`**，不保留 deprecated 兼容层；这是 freechain `0.1.4` 的 breaking change，必须在 `CHANGELOG.md`、`COMPAT.md` 与迁移说明中明确标注。
+
+移除范围（以 freechain 仓库当前实现为准，PM 可补充检查结果）：
+
+- 删除 `src/freechain/agents/middleware/tool_permission.py`；
+- `src/freechain/agents/middleware/__init__.py`：移除 `ToolPermissionPolicyMiddleware`、`DecisionCallback`、`RiskLevel`、`PermissionMode`、`ToolPermissionState` 等旧导出；
+- `src/freechain/agents/factory.py`：移除旧中间件 import 及其与 `HumanInTheLoopMiddleware` 的旧冲突检测；改为按新权限中间件与 `HumanInTheLoopMiddleware` 的共存/冲突策略实现并补测试；
+- `examples/interaction_demo.py`：改用新权限中间件/引擎示例；
+- `docs/zh/harness/tool-permission.md`、`docs/en/harness/tool-permission.md` 及对应 `harness/index.md` 重写为新规则引擎文档；
+- 清理 `filesystem.py`、`interaction.py` 等 docstring/注释中对旧中间件的引用；
+- 删除 `tests/test_tool_permission.py` 中的旧语义测试，替换为新引擎与新中间件的完整测试；
+- 更新 `COMPAT.md`、`CHANGELOG.md`、迁移说明：说明旧 `risk_levels`、`strict/smart/loose` 三模式、`decision_model` 大模型审批、按工具名整工具会话记忆不再可用，以及如何迁移到 analyzer / rules / 新中间件；
+- 不保留旧版“smart 大模型审批”或“loose 全放行”兼容路径；
+- **`HumanInTheLoopMiddleware` 必须保持冻结**（API、载荷、行为、测试不回归）；通用交互协议 `interaction.py` 与 `AskUserQuestionMiddleware` 保留。
 
 ### 3.5 文档、示例与迁移说明
 
 - 更新中文/英文文档：风险公式、规则模型（action/resource/effect）、last-match-wins/多资源聚合、默认 ask、不可逆/未知/边界语义、analyzer 接口、审批协议与保存规则、硬红线；
 - 提供离线可运行示例：普通规则允许/拒绝、`ask` + checkpointer 中断恢复、不可逆强制审批且无“始终允许”、自定义 analyzer、FilesystemMiddleware 默认适配器、Shell analyzer 注入示例；
 - 更新 `COMPAT.md`、`CHANGELOG.md`、README（按 freechain 仓库的多语言 README 规则）与发布说明；
-- 提供从旧版 `ToolPermissionPolicyMiddleware` 迁移到新引擎的说明（若保留旧中间件，则说明 deprecated 时间线与差异）。
+- 提供从旧版 `ToolPermissionPolicyMiddleware` 迁移到新引擎的说明，明确旧中间件已在 `0.1.4` 移除，列出旧概念到新 `PermissionAssessment` / `PermissionRule` / analyzer / 审批协议的对应关系。
 
 ---
 
@@ -194,7 +204,7 @@ freestudio 已把新的工具权限原则写入宪法（条款 103）并暂停�
    - 审批请求包含必要 metadata；始终允许只触发窄规则回调、不会写入按工具名的整工具记忆；不可逆不提供始终允许；
    - `per_call_tools` 下多工具调用独立评估；
    - 旧 `HumanInTheLoopMiddleware` 全部原有测试不回归；
-   - 旧 `ToolPermissionPolicyMiddleware`（若保留）原有测试不回归。
+   - 仓库中已无 `ToolPermissionPolicyMiddleware` 及旧类型导出/文档/示例/测试残留引用（迁移说明中的历史引用除外）。
 4. 工程门禁：
    - 不新增未批准依赖、不引入厂商 SDK/LangChain 运行时依赖、不读取环境变量、不做隐式外网请求；
    - ruff / mypy / pytest 全绿，CI 通过；
@@ -205,15 +215,15 @@ freestudio 已把新的工具权限原则写入宪法（条款 103）并暂停�
 ## 五、开发流程与发版要求
 
 1. 先阅读 freechain 仓库 `AGENTS.md`、`COMPAT.md`、`RELEASING.md` 与现有 `tool_permission.py`、`interaction.py`、`filesystem.py`、`shell.py` 及测试；
-2. **先提交设计方案与公共 API 草案**给发起者确认：规则/评估/决策数据结构、analyzer 协议、新中间件名称与配置、审批协议字段、旧中间件兼容策略、是否新增依赖、版本号与发布计划；公共契约、依赖、架构、版本号变更必须经人类批准；
+2. **先提交设计方案与公共 API 草案**给发起者确认：规则/评估/决策数据结构、analyzer 协议、新中间件名称与配置、审批协议字段、是否新增依赖、`0.1.4` 发布计划；发起者已确认「移除旧 `ToolPermissionPolicyMiddleware`」与目标版本 `0.1.4`，但新公共 API 细节、依赖与最终发版仍按 freechain `AGENTS.md` 提交审批；
 3. 实现、补测试、更新文档与示例；全程保持 `HumanInTheLoopMiddleware` 冻结；
 4. 发版：
-   - 在人类批准后按 freechain 发布流程更新版本号（按公共契约变更性质与 semver 规则确定，需明确是 0.1.x 还是 0.2.x）；
+   - 按发起者确认的目标版本 `0.1.4` 更新 `pyproject.toml` 与 `src/freechain/__init__.py` 版本号（freechain 采用 0.x 阶段 SemVer 风格，允许 API 演进，但必须在 `CHANGELOG.md`/`COMPAT.md`/迁移说明中明确标注 breaking removal）；
    - 更新 `CHANGELOG.md`、`COMPAT.md`、多语言 README/文档、发布说明；
-   - 全部测试与 CI 全绿后打包并发布到 PyPI，打 tag，并在 `harness/` 报告中记录：
-     - 新版本号；
+   - 全部测试与 CI 全绿后按 `RELEASING.md` 打包并发布到 PyPI，打 `v0.1.4` tag，并在 `harness/` 报告中记录：
+     - 新版本号 `0.1.4`；
      - 新能力/API 摘要；
-     - 旧 API 兼容/废弃策略；
+     - 旧 `ToolPermissionPolicyMiddleware` 移除与迁移说明；
      - 给 freestudio 的升级/迁移说明（迁移完成前 freestudio 继续暂停开发）。
 5. 不要把 freestudio 特有概念（预设名“标准/严格”、主会话/子会话路由表、freestudio 数据库/事件名）硬编码进 freechain 通用 API；freechain 提供通用引擎、analyzer 接口、审批协议和可观测事件即可，由 freestudio 自己实现预设、shell scanner、子会话路由和持久化规则。
 
@@ -227,8 +237,9 @@ freestudio 已把新的工具权限原则写入宪法（条款 103）并暂停�
 - [ ] analyzer 协议 + 默认未知回退 + Filesystem 默认适配器 + Shell analyzer hook 可用；
 - [ ] 新权限中间件支持 sync/async、checkpointer 中断恢复、once/always(窄规则回调)/reject，且不可逆无始终允许；
 - [ ] 旧 `HumanInTheLoopMiddleware` 完全未改动且测试无回归；
-- [ ] 旧 `ToolPermissionPolicyMiddleware` 兼容/废弃策略经人类确认并文档化；
-- [ ] 文档、示例、COMPAT、CHANGELOG、多语言 README 更新；
-- [ ] CI 全绿，新版本已按批准发布并给 freestudio 提供升级说明。
+- [ ] 旧 `ToolPermissionPolicyMiddleware`、旧类型导出、旧测试/示例/文档引用已移除（仅迁移说明保留历史说明）；
+- [ ] `Agent` 工厂冲突检测已适配新权限中间件；
+- [ ] 文档、示例、COMPAT、CHANGELOG、多语言 README、迁移指南更新；
+- [ ] CI 全绿，`0.1.4` 版本已按批准发布并给 freestudio 提供升级说明。
 
-如对规则匹配细节、analyzer 同步/异步接口、审批协议字段、旧中间件兼容策略、版本号或发布节奏有歧义，请先向发起者提出澄清与方案选择，确认后再实施与发版。
+如对规则匹配细节、analyzer 同步/异步接口、审批协议字段、新中间件 API 细节或发布节奏有歧义，请先向发起者提出澄清与方案选择，确认后再实施与发版。
