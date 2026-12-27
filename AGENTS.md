@@ -730,3 +730,13 @@ v0.1.0 必须端到端跑通以下三条核心场景才算验收通过：
   - 涉及自包含 Python 运行时、Windows 安装器/便携版打包或跨平台发布验收；
   - 里程碑发布前或人类明确要求做安装包验证。
 - 即使使用浏览器调试，提交前仍必须满足条款 98 的 lint / typecheck / 测试门槛，并在需要时同步运行后端对应测试。浏览器调试不能替代自动化测试。
+
+### 条款 102：Vite 共享包热更新与分支切换后的一致性（补充规范）
+
+- **问题根因**：Vite 开发服务器会缓存模块图与依赖预构建结果；`packages/*` 工作区包源码位于 `apps/web` 根目录之外，而 Git 分支切换/合并可能在极短时间内连续改写 `apps/web/src` 与 `packages/*` 文件。若只依赖默认 watcher/HMR，浏览器可能拿到“新前端 + 旧共享包”的不一致模块（典型报错：`client.getSession is not a function`、`client.listChildSessions is not a function`）。
+- **工程约束**：
+  1. `apps/web/vite.config.ts` 必须把 `@freestudio/core`、`@freestudio/shared`、`@freestudio/ui` 显式 alias 到各自源码入口，并加入 `optimizeDeps.exclude`，禁止走旧的预构建缓存；
+  2. Vite 开发服务器必须显式监听 `packages/*/src` 与 `apps/web/src`，在文件实际内容/签名变化时使 Vite 模块图缓存失效；共享包变化必须触发整页 reload，不能只做局部 HMR；
+  3. `apps/web` 的 dev 脚本默认带 `--force`（清理 Vite 预构建缓存）；修改共享包公共 API 或执行会重写前端/共享包文件的 Git 分支切换、merge、rebase 后，必须重新启动 Vite 开发服务器并强制刷新浏览器；
+  4. PM **在最终分支合并完成之后**必须重新刷新/打开浏览器页面并确认：页面无 `client.* is not a function`、无模块解析错误，新接口可用；禁止用合并前的浏览器检查结果作为最终验收依据；
+  5. 新增共享包导出 API 时，必须同步更新调用方、`packages/core` 测试与前端配置回归测试（验证 alias / optimizeDeps.exclude），并在提交说明中注明。
