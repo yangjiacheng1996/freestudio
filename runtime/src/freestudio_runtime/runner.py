@@ -42,6 +42,8 @@ from .context import (
     RunTracker,
     build_context_middlewares,
     compute_budget,
+    estimate_breakdown,
+    scale_breakdown,
 )
 from .db import Database
 from .errors import ApiError
@@ -944,6 +946,7 @@ class AgentRunner:
         source: str,
         compactions: int,
         updated_at: str | None,
+        breakdown: dict[str, Any] | None = None,
     ) -> ContextUsageOut:
         context_length = max(1, int(budget.context_length))
         used = max(0, int(used_tokens))
@@ -955,6 +958,11 @@ class AgentRunner:
             level = "warning"
         else:
             level = "ok"
+        normalized_breakdown: dict[str, int] = {}
+        if isinstance(breakdown, dict):
+            for key, value in breakdown.items():
+                if isinstance(value, (int, float)) and int(value) > 0:
+                    normalized_breakdown[str(key)] = int(value)
         return ContextUsageOut(
             session_id=session_id,
             model_pk=str(model_row["id"]) if model_row["id"] is not None else None,
@@ -972,6 +980,7 @@ class AgentRunner:
             compact_tokens=budget.compact_tokens,
             level=level,  # type: ignore[arg-type]
             compactions=compactions,
+            breakdown=normalized_breakdown,
             updated_at=updated_at,
         )
 
@@ -1007,6 +1016,42 @@ class AgentRunner:
         prompt = str(agent_config.get("system_prompt", ""))
         return (max(1, len(prompt) // 4) if prompt else 0) + 256
 
+    @staticmethod
+    def _fallback_breakdown(
+        agent_config: dict[str, Any], rows: list[Any], used_tokens: int
+    ) -> dict[str, int]:
+        prompt = str(agent_config.get("system_prompt", ""))
+        breakdown = {
+            "system": max(1, len(prompt) // 4) if prompt else 0,
+            "tools": 256,
+            "user": 0,
+            "assistant": 0,
+            "tool_outputs": 0,
+            "summary": 0,
+        }
+        for row in rows:
+            role = str(row["role"])
+            if role == "notice":
+                continue
+            try:
+                content = json.loads(row["content_json"])
+            except (TypeError, json.JSONDecodeError):
+                content = {}
+            text = str(content.get("text") or "") if isinstance(content, dict) else ""
+            images = content.get("images") if isinstance(content, dict) else None
+            image_count = len(images) if isinstance(images, list) else 0
+            tokens = 4 + max(1, len(text) // 4) + image_count * 64
+            if role == "user":
+                breakdown["user"] += tokens
+            elif role == "assistant":
+                breakdown["assistant"] += tokens
+            else:
+                breakdown["tool_outputs"] += tokens
+        return scale_breakdown(
+            {key: value for key, value in breakdown.items() if value > 0},
+            max(0, int(used_tokens)),
+        )
+
     def get_context_usage(self, session_id: str) -> ContextUsageOut:
         session = self.agents.get_session_row(session_id)
         agent_id = str(session["agent_id"])
@@ -1029,6 +1074,7 @@ class AgentRunner:
                 source=str(snapshot["source"]),
                 compactions=max(compactions, int(snapshot.get("compactions", 0))),
                 updated_at=snapshot.get("updated_at"),
+                breakdown=snapshot.get("breakdown"),
             )
         with self.db.connection() as conn:
             run_row = conn.execute(
@@ -1042,16 +1088,27 @@ class AgentRunner:
             except json.JSONDecodeError:
                 snapshot = {}
             if isinstance(snapshot, dict) and "used_tokens" in snapshot:
+                used_snapshot = int(snapshot.get("used_tokens", 0))
+                breakdown = snapshot.get("breakdown")
+                if not isinstance(breakdown, dict) or not breakdown:
+                    with self.db.connection() as conn:
+                        rows = conn.execute(
+                            "SELECT * FROM messages WHERE session_id=? AND reverted_at IS NULL "
+                            "ORDER BY seq",
+                            (session_id,),
+                        ).fetchall()
+                    breakdown = self._fallback_breakdown(agent_config, list(rows), used_snapshot)
                 return self._build_context_usage(
                     session_id=session_id,
                     model_row=model_row,
                     budget=budget,
                     policy=policy,
-                    used_tokens=int(snapshot.get("used_tokens", 0)),
+                    used_tokens=used_snapshot,
                     estimated=bool(snapshot.get("estimated", True)),
                     source=str(snapshot.get("source", "estimate")),
                     compactions=max(compactions, int(snapshot.get("compactions", 0))),
                     updated_at=snapshot.get("updated_at"),
+                    breakdown=breakdown,
                 )
         with self.db.connection() as conn:
             rows = conn.execute(
@@ -1059,6 +1116,7 @@ class AgentRunner:
                 (session_id,),
             ).fetchall()
         used = self._estimate_db_rows_tokens(rows) + self._system_overhead_estimate(agent_config)
+        breakdown = self._fallback_breakdown(agent_config, list(rows), used)
         return self._build_context_usage(
             session_id=session_id,
             model_row=model_row,
@@ -1069,6 +1127,7 @@ class AgentRunner:
             source="estimate",
             compactions=compactions,
             updated_at=None,
+            breakdown=breakdown,
         )
 
     def _apply_checkpoint_replacement(
@@ -1157,6 +1216,17 @@ class AgentRunner:
                 (session_id,),
             ).fetchone()
         if run_row is not None:
+            prompt = str(agent_config.get("system_prompt", ""))
+            system_est = max(1, len(prompt) // 4) if prompt else 0
+            tools_est = max(0, overhead - system_est)
+            compacted_breakdown = scale_breakdown(
+                estimate_breakdown(
+                    new_messages,
+                    tool_tokens=tools_est,
+                    system_tokens_est=system_est,
+                ),
+                after_tokens,
+            )
             snapshot = self._build_context_usage(
                 session_id=session_id,
                 model_row=model_row,
@@ -1167,6 +1237,7 @@ class AgentRunner:
                 source="estimate",
                 compactions=int(info["compactions"]),
                 updated_at=now,
+                breakdown=compacted_breakdown,
             ).model_dump()
             self._persist_run_usage(str(run_row["id"]), snapshot)
             self._append_event(session_id, "context.usage", snapshot, None)

@@ -137,6 +137,10 @@ def test_streaming_events_reasoning_usage_and_context_api(tmp_path: Path) -> Non
         assert usage_events[-1]["used_tokens"] == 128
         assert usage_events[-1]["estimated"] is False
         assert usage_events[-1]["source"] == "provider"
+        breakdown = usage_events[-1]["breakdown"]
+        assert breakdown["tools"] > 0
+        assert breakdown["assistant"] >= 8
+        assert sum(breakdown.values()) == 128
 
         context = client.get(f"/api/v1/sessions/{session['id']}/context", headers=headers)
         assert context.status_code == 200, context.text
@@ -146,6 +150,7 @@ def test_streaming_events_reasoning_usage_and_context_api(tmp_path: Path) -> Non
         assert data["source"] == "provider"
         assert data["context_length"] == 32768
         assert data["level"] == "ok"
+        assert data["breakdown"] == breakdown
 
 
 def test_manual_context_compaction_summarizes_checkpoint(tmp_path: Path) -> None:

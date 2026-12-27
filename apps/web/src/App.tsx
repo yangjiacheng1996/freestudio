@@ -171,67 +171,149 @@ function formatTokenCount(value: number): string {
   return String(value);
 }
 
-function ContextRingButton({
-  usage,
-  disabled,
-  onCompact,
-}: {
-  usage: ContextUsageApiModel;
-  disabled: boolean;
-  onCompact: () => void;
-}): ReactElement {
+const CONTEXT_BREAKDOWN_META: Array<{ key: string; label: string; colorClass: string }> = [
+  { key: "system", label: "系统提示词", colorClass: "system" },
+  { key: "tools", label: "工具定义", colorClass: "tools" },
+  { key: "user", label: "用户消息", colorClass: "user" },
+  { key: "assistant", label: "助手回复", colorClass: "assistant" },
+  { key: "tool_outputs", label: "工具输出", colorClass: "tool-outputs" },
+  { key: "summary", label: "历史摘要", colorClass: "summary" },
+  { key: "other", label: "其他", colorClass: "other" },
+];
+
+function ContextRingButton({ usage }: { usage: ContextUsageApiModel }): ReactElement {
+  const [open, setOpen] = useState(false);
+  const wrapperRef = useRef<HTMLDivElement | null>(null);
   const radius = 7;
   const circumference = 2 * Math.PI * radius;
   const percent = Math.min(100, Math.max(0, usage.percent));
   const dashOffset = circumference * (1 - percent / 100);
   const label = formatTokenCount(usage.used_tokens);
-  const title = [
-    `上下文用量：${usage.used_tokens} / ${usage.context_length} tokens (${usage.percent}%)`,
-    `数据来源：${usage.estimated ? "近似估算" : "Provider usage"}`,
-    `压缩阈值：${usage.compact_tokens} tokens`,
-    disabled ? "" : "点击手动压缩上下文",
-  ]
-    .filter(Boolean)
-    .join("\n");
+  const title = `上下文用量：${usage.used_tokens} / ${usage.context_length} tokens (${usage.percent}%)\n数据来源：${usage.estimated ? "近似估算" : "Provider usage"}\n点击查看上下文成分占比`;
+
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    function handlePointerDown(event: PointerEvent): void {
+      if (!wrapperRef.current?.contains(event.target as Node)) {
+        setOpen(false);
+      }
+    }
+    function handleKeyDown(event: KeyboardEvent): void {
+      if (event.key === "Escape") {
+        setOpen(false);
+      }
+    }
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [open]);
+
+  const breakdown = usage.breakdown ?? {};
+  const breakdownTotal = Object.values(breakdown).reduce(
+    (sum, value) => sum + (typeof value === "number" ? value : 0),
+    0,
+  );
+  const breakdownItems = CONTEXT_BREAKDOWN_META.filter((item) => (breakdown[item.key] ?? 0) > 0);
+
   return (
-    <button
-      type="button"
-      className={`context-ring-button context-ring-${usage.level}`}
-      disabled={disabled}
-      title={title}
-      aria-label={`上下文用量 ${label}，${usage.percent}%`}
-      onClick={onCompact}
-    >
-      <svg
-        className="context-ring"
-        width="18"
-        height="18"
-        viewBox="0 0 18 18"
-        aria-hidden="true"
+    <div className="context-ring-wrapper" ref={wrapperRef}>
+      <button
+        type="button"
+        className={`context-ring-button context-ring-${usage.level}`}
+        title={title}
+        aria-label={`上下文用量 ${label}，${usage.percent}%，点击查看成分占比`}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
       >
-        <circle
-          className="context-ring-track"
-          cx="9"
-          cy="9"
-          r={radius}
-          fill="none"
-          strokeWidth="2"
-        />
-        <circle
-          className="context-ring-progress"
-          cx="9"
-          cy="9"
-          r={radius}
-          fill="none"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeDasharray={circumference}
-          strokeDashoffset={dashOffset}
-          transform="rotate(-90 9 9)"
-        />
-      </svg>
-      <span className="context-ring-label">{label}</span>
-    </button>
+        <svg
+          className="context-ring"
+          width="18"
+          height="18"
+          viewBox="0 0 18 18"
+          aria-hidden="true"
+        >
+          <circle
+            className="context-ring-track"
+            cx="9"
+            cy="9"
+            r={radius}
+            fill="none"
+            strokeWidth="2"
+          />
+          <circle
+            className="context-ring-progress"
+            cx="9"
+            cy="9"
+            r={radius}
+            fill="none"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeDasharray={circumference}
+            strokeDashoffset={dashOffset}
+            transform="rotate(-90 9 9)"
+          />
+        </svg>
+        <span className="context-ring-label">{label}</span>
+      </button>
+      {open ? (
+        <div className="context-breakdown-popover" role="dialog" aria-label="上下文成分占比">
+          <div className="context-breakdown-header">
+            <strong>上下文占用</strong>
+            <span>
+              {formatTokenCount(usage.used_tokens)} / {formatTokenCount(usage.context_length)} ·{" "}
+              {usage.percent}%
+            </span>
+          </div>
+          <div className="context-breakdown-meta">
+            来源：{usage.estimated ? "近似估算" : "Provider usage"}
+            {usage.compactions > 0 ? ` · 已压缩 ${usage.compactions} 次` : ""}
+            {" · "}压缩阈值 {formatTokenCount(usage.compact_tokens)}
+          </div>
+          <div className="context-breakdown-list">
+            {breakdownItems.length === 0 ? (
+              <p className="hint">暂无上下文成分数据</p>
+            ) : (
+              breakdownItems.map((item) => {
+                const tokens = breakdown[item.key] ?? 0;
+                const share =
+                  breakdownTotal > 0
+                    ? Math.round((tokens / breakdownTotal) * 1000) / 10
+                    : 0;
+                return (
+                  <div className="context-breakdown-row" key={item.key}>
+                    <div className="context-breakdown-row-head">
+                      <span
+                        className={`context-breakdown-dot context-breakdown-${item.colorClass}`}
+                        aria-hidden="true"
+                      />
+                      <span>{item.label}</span>
+                      <span className="context-breakdown-tokens">
+                        {formatTokenCount(tokens)} · {share}%
+                      </span>
+                    </div>
+                    <div className="context-breakdown-track" aria-hidden="true">
+                      <span
+                        className={`context-breakdown-fill context-breakdown-${item.colorClass}`}
+                        style={{ width: `${Math.min(100, share)}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+          <p className="context-breakdown-hint">
+            上下文压缩不会由点击此图标触发；如需压缩，请使用 /compact 命令。
+          </p>
+        </div>
+      ) : null}
+    </div>
   );
 }
 
@@ -1325,19 +1407,7 @@ export function App(): ReactElement {
                 </div>
               ) : null}
               {error ? <span className="error">{error}</span> : null}
-              {contextUsage ? (
-                <ContextRingButton
-                  usage={contextUsage}
-                  disabled={
-                    !activeSessionId ||
-                    sending ||
-                    interactions.length > 0 ||
-                    activeSession?.status === "running" ||
-                    activeSession?.status === "waiting_input"
-                  }
-                  onCompact={() => void compactContext()}
-                />
-              ) : null}
+              {contextUsage ? <ContextRingButton usage={contextUsage} /> : null}
             </div>
           </header>
 
