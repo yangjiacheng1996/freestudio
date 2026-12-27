@@ -206,6 +206,7 @@ export interface ContextUsageApiModel {
   compact_tokens: number;
   level: "ok" | "warning" | "critical";
   compactions: number;
+  breakdown?: Record<string, number>;
   updated_at: string | null;
 }
 
