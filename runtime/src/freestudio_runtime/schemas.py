@@ -306,8 +306,17 @@ class SessionOut(ApiModel):
     title: str
     status: str
     parent_session_id: str | None
+    subagent_type: str | None = None
+    parent_tool_call_id: str | None = None
+    model_pk: str | None = None
     created_at: str
     updated_at: str
+
+
+class SubagentSessionOut(SessionOut):
+    summary: str = ""
+    last_run_status: str | None = None
+    last_run_error: str | None = None
 
 
 class PromptIn(ApiModel):

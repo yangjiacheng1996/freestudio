@@ -99,9 +99,10 @@
 ### 2.5 会话、消息与运行
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET/POST | `/agents/{id}/sessions` | 列表/创建会话（会话代表一个待办任务） |
-| GET/DELETE | `/sessions/{id}` | 会话详情/删除 |
-| GET | `/sessions/{id}/messages` | 历史消息（含引用与工具结果渲染数据） |
+| GET/POST | `/agents/{id}/sessions` | 列表/创建会话（仅返回顶层用户会话；Sub Agent 子会话通过 `/sessions/{id}/children` 获取） |
+| GET/DELETE | `/sessions/{id}` | 会话详情/删除（删除父会话会级联删除其 Sub Agent 子会话）；详情含 `parent_session_id`、`subagent_type`、`parent_tool_call_id`、`model_pk` |
+| GET | `/sessions/{id}/children` | 直接 Sub Agent 子会话列表：父会话 ID、`subagent_type`、标题、状态、`summary`（最近助手结果）、`last_run_status`、`last_run_error` |
+| GET | `/sessions/{id}/messages` | 历史消息（含引用与工具结果渲染数据；Sub Agent 回报以 `role="subagent_result"` 存储，`content` 含 `text`、`child_session_id`、`agent`、`description`、`state`、`model_text`） |
 | GET | `/sessions/{id}/tool-calls` | 会话工具调用时间轴：工具名、参数、风险等级、审批模式、状态与结果 |
 | POST | `/sessions/{id}/prompt` | 发送用户消息（支持 `delivery: "steer" \| "queue"`；`images: [{ "data_url": "data:image/png;base64,...", "filename": "..." }]` 最多 4 张、单张 ≤5MB，模型未声明 `vision` 能力时返回 400 `config.vision_unsupported`；若存在暂存撤销会先自动提交回滚再运行） |
 | POST | `/sessions/{id}/interrupt` | 暂停/取消当前执行（保留 checkpoint） |
@@ -172,13 +173,26 @@
 - 消息/流式：`message.user`、`message.completed`、`message.delta`（`{run_id, segment, delta}`，文本增量）、`reasoning.delta`（推理增量；`<thinking>` 标签与 `reasoning_content` 归一化为独立推理事件，不混入正式回答）
 - Agent Loop 状态：`run.activity`（`{run_id, phase, label, ...}`，phase 覆盖 `preparing`、`thinking`、`generating`、`tool`、`compacting`、`recovering`、`waiting_input` 等）
 - 上下文：`context.usage`（与 `GET /sessions/{id}/context` 同结构）、`context.compacted`（自动/手动压缩信息）
-- 工具：`tool.call.started`、`tool.call.updated`、`tool.call.awaiting_approval`、`tool.call.completed`、`tool.call.failed`（当前在运行收尾时同步持久化）
+- 工具：`tool.call.started`、`tool.call.updated`、`tool.call.awaiting_approval`、`tool.call.completed`、`tool.call.failed`（内置工具在运行收尾时同步持久化；`subagent` 调用开始时即持久化）
+- Sub Agent：`subagent.started`、`subagent.updated`、`subagent.completed`、`subagent.failed`、`subagent.cancelled`（父会话事件，载荷含 `child_session_id`、`tool_call_id`、`agent`、`description`、`status/state` 与结果摘要）、`subagent.report`（父会话收到子会话 `<background-result kind="subagent">` 回报并自动唤醒父会话时产生，载荷含 `report_id`、`message_id`、`child_session_id`）
 - 交互：`interaction.requested`、`interaction.resolved`、`interaction.cancelled`
 - 回滚/状态：`revert.staged`、`revert.cleared`、`revert.committed`
 - 错误：`error`（按统一错误模型）
 - 用量：每个 run 的 `usage_json` 记录最近一次 Provider `usage_metadata`（`input_tokens` / `output_tokens` / 上下文估算）与估算标记；不提供费用统计界面（条款 56）。上下文策略可在 `agent.json` 的 `context_policy` 中配置 `warning_ratio`、`compact_ratio`、`keep_recent_messages`、`keep_tool_results`。
 
 事件 payload 必须包含 UI 所需信息；工具结果包含渲染契约字段（见第 4 节）。
+
+### 3.2.1 Sub Agent 工具与运行契约（对齐 OpenCode 2.6.x）
+
+- 内置 `subagent` 工具默认对所有顶层 Agent 开放，风险等级默认 `read`（可在工具权限页面调整为 `write`/`high` 并走审批）：
+  - 输入：`agent`（`general` / `explore` / `agent.json` 的 `subagents` 自定义项）、`description`（3-5 词标签）、`prompt`（完整任务说明）、可选 `model`（模型 pk 或 `provider/model`）、可选 `sessionID`（续接已有子会话）。
+  - 输出（JSON 字符串，工具结果 `content`）：`{ "sessionID": "ses_...", "status": "running", "output": "...background result guidance..." }`；调用立即返回，不阻塞父会话。
+- 子会话：独立 `session`（`parent_session_id` 指向父会话，新上下文、独立 checkpoint/事件流/工具审批），子会话默认继承父会话模型，可由子 Agent 定义或 `model` 参数覆盖；工作区与父 Agent 相同。
+- 后台回报与唤醒：子会话空闲时向父会话写入 `subagent_result` 消息（以 `<background-result kind="subagent" sessionID="..." state="completed|failed|cancelled" description="...">` 注入父模型上下文）并自动触发父会话续跑；父会话运行中/等待交互/存在暂存回滚时回报排队，待父会话空闲后统一投递。连续续接同一子会话时，前一轮未结束前的新提示词入队，子会话序列执行，全部完成后才回报最终结果。
+- 内建子 Agent：`general`（完整工具集，不能继续派生）、`explore`（仅 `ls`/`read_file`/`glob_search`/`grep_search`/`web_fetch`/`web_search`/`write_todos`/`ask_user_question`，只读）。自定义可在 `agent.json` 增加 `subagents.<id>`（`description`、`system_prompt`/`system`、`tools`、`model_pk`、`can_delegate`、`tool_permission`）。
+- 限制：`subagent_depth` 默认 `2`（父会话祖先层数达到上限后拒绝嵌套），`subagent_max_concurrent` 默认 `4`（同一父会话同时运行的子会话上限）；取消父会话会向子会话树发送取消并抑制其回报；删除父会话级联删除子会话。
+- 历史消息中 `role="subagent_result"` 不进入普通用户气泡，前端渲染为独立回报卡片；父会话工具调用记录中 `tool_name="subagent"` 对应独立 Sub Agent 卡片，可打开子会话查看其工具调用、处理其审批/提问并返回主会话。
+- 运行时使用 `DefaultGoalReviewer()`（不额外发起模型 goal-review 调用），避免父会话在等待后台回报期间被自动续写或循环；子会话回报通过显式事件/消息投递。
 
 ### 3.3 时间轴五档
 事件在 UI 按类别归类：`shell`、`edit`、`thinking`、`subagents`、`notices`、`tools`（对齐条款 35），由前端根据用户选择的五档预设（`text-only`、`quiet`、`compact`、`detailed`、`everything`）决定隐藏/分组/独立展开。
