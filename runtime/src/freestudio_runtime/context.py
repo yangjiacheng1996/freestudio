@@ -148,6 +148,66 @@ def _estimate_tool_tokens(tools: Sequence[Any]) -> int:
     return max(1, len(raw) // 4)
 
 
+BREAKDOWN_KEYS = ("system", "tools", "user", "assistant", "tool_outputs", "summary", "other")
+
+
+def empty_breakdown() -> dict[str, int]:
+    return {key: 0 for key in BREAKDOWN_KEYS}
+
+
+def estimate_breakdown(
+    messages: Sequence[BaseMessage],
+    *,
+    tool_tokens: int = 0,
+    system_tokens_est: int = 0,
+) -> dict[str, int]:
+    breakdown = empty_breakdown()
+    for message in messages:
+        role = getattr(message, "type", None)
+        tokens = count_tokens_approximately([message])
+        if role == "system":
+            breakdown["system"] += tokens
+        elif role == "human":
+            kwargs = getattr(message, "additional_kwargs", None) or {}
+            content = getattr(message, "content", "")
+            if kwargs.get("freechain_source") == "summarization" or (
+                isinstance(content, str)
+                and content.startswith("Here is a summary of the conversation to date:")
+            ):
+                breakdown["summary"] += tokens
+            else:
+                breakdown["user"] += tokens
+        elif role in ("ai", "AIMessageChunk"):
+            breakdown["assistant"] += tokens
+        elif role in ("tool", "ToolMessageChunk"):
+            breakdown["tool_outputs"] += tokens
+        else:
+            breakdown["other"] += tokens
+    breakdown["tools"] += max(0, int(tool_tokens))
+    if breakdown["system"] == 0 and system_tokens_est > 0:
+        breakdown["system"] = int(system_tokens_est)
+    return breakdown
+
+
+def scale_breakdown(breakdown: Mapping[str, Any], target_total: int) -> dict[str, int]:
+    values = {
+        str(key): max(0, int(value))
+        for key, value in breakdown.items()
+        if isinstance(value, (int, float)) and int(value) > 0
+    }
+    if target_total <= 0:
+        return {}
+    total = sum(values.values())
+    if total <= 0:
+        return {"other": int(target_total)}
+    scaled = {key: int(round(value * target_total / total)) for key, value in values.items()}
+    difference = int(target_total) - sum(scaled.values())
+    if difference:
+        largest = max(scaled, key=lambda key: scaled[key])
+        scaled[largest] += difference
+    return {key: value for key, value in scaled.items() if value > 0}
+
+
 def _strip_thinking_from_content(content: Any) -> tuple[Any, str]:
     """Return content with <thinking> blocks removed, plus extracted reasoning."""
     if not isinstance(content, str):
@@ -254,7 +314,11 @@ class RunTracker:
     warning_tokens: int = 0
     compact_tokens: int = 0
     max_output: int | None = None
+    system_tokens_est: int = 0
+    tool_tokens_est: int = 0
     overhead_tokens: int = 0
+    breakdown: dict[str, int] = field(default_factory=dict)
+    last_request_breakdown: dict[str, int] = field(default_factory=dict)
     used_tokens: int = 0
     last_input_tokens: int | None = None
     last_output_tokens: int | None = None
@@ -287,7 +351,10 @@ class RunTracker:
         system_tokens = (
             count_tokens_approximately([SystemMessage(system_prompt)]) if system_prompt else 0
         )
-        self.overhead_tokens = system_tokens + _estimate_tool_tokens(tools)
+        tool_tokens = _estimate_tool_tokens(tools)
+        self.system_tokens_est = system_tokens
+        self.tool_tokens_est = tool_tokens
+        self.overhead_tokens = system_tokens + tool_tokens
         return budget
 
     def check_cancel(self) -> None:
@@ -328,6 +395,7 @@ class RunTracker:
                 "compact_tokens": self.compact_tokens,
                 "level": level,
                 "compactions": self.compactions,
+                "breakdown": dict(self.breakdown),
                 "updated_at": self.updated_at,
             }
 
@@ -351,11 +419,22 @@ class RunTracker:
     def record_request_estimate(
         self, messages: Sequence[BaseMessage], *, include_overhead: bool
     ) -> None:
-        estimated_input = count_tokens_approximately(messages)
         if include_overhead:
-            estimated_input += self.overhead_tokens
+            breakdown = estimate_breakdown(
+                messages,
+                tool_tokens=self.tool_tokens_est,
+                system_tokens_est=self.system_tokens_est,
+            )
+        else:
+            breakdown = estimate_breakdown(messages, tool_tokens=self.tool_tokens_est)
+            if breakdown["system"] == 0 and self.system_tokens_est > 0:
+                breakdown["system"] = self.system_tokens_est
+        breakdown = {key: value for key, value in breakdown.items() if value > 0}
+        estimated_input = max(1, sum(breakdown.values()))
         with self._lock:
-            self.used_tokens = max(1, estimated_input)
+            self.used_tokens = estimated_input
+            self.breakdown = dict(breakdown)
+            self.last_request_breakdown = dict(breakdown)
             self.estimated = True
             self.source = "estimate"
         self._publish(persist=False)
@@ -381,19 +460,26 @@ class RunTracker:
                 output_tokens = raw_output
             if isinstance(raw_total, int) and raw_total >= 0:
                 total_tokens = raw_total
+        base_breakdown = self.last_request_breakdown or self.breakdown
         with self._lock:
             if input_tokens is not None:
                 self.last_input_tokens = input_tokens
                 self.last_output_tokens = output_tokens if output_tokens is not None else 0
                 self.last_total_tokens = total_tokens
+                breakdown = scale_breakdown(base_breakdown, input_tokens)
+                if output_tokens:
+                    breakdown["assistant"] = breakdown.get("assistant", 0) + output_tokens
+                self.breakdown = breakdown
                 self.used_tokens = input_tokens + (output_tokens or 0)
                 self.estimated = False
                 self.source = "provider"
             else:
-                request_estimate = count_tokens_approximately(request_messages)
+                breakdown = dict(base_breakdown)
                 response_messages = list(output_estimate_messages or [response])
                 output_estimate = count_tokens_approximately(response_messages)
-                self.used_tokens = max(1, request_estimate + output_estimate)
+                breakdown["assistant"] = breakdown.get("assistant", 0) + output_estimate
+                self.breakdown = {key: value for key, value in breakdown.items() if value > 0}
+                self.used_tokens = max(1, sum(self.breakdown.values()))
                 self.estimated = True
                 self.source = "estimate"
         self._publish(persist=True)
@@ -404,10 +490,28 @@ class RunTracker:
         summary: str,
         before_tokens: int,
         after_tokens: int,
+        breakdown: Mapping[str, Any] | None = None,
     ) -> None:
+        if breakdown is not None:
+            new_breakdown = scale_breakdown(breakdown, after_tokens)
+        else:
+            summary_tokens = max(1, len(summary) // 4 + 4)
+            system_tokens = min(self.system_tokens_est, max(0, after_tokens - summary_tokens))
+            tool_budget = max(0, after_tokens - summary_tokens - system_tokens)
+            tools_tokens = min(self.tool_tokens_est, tool_budget)
+            remaining = max(0, after_tokens - summary_tokens - system_tokens - tools_tokens)
+            new_breakdown = {
+                "system": system_tokens,
+                "tools": tools_tokens,
+                "summary": summary_tokens,
+                "user": remaining,
+            }
+            new_breakdown = {key: value for key, value in new_breakdown.items() if value > 0}
         with self._lock:
             self.compactions += 1
             self.used_tokens = max(1, after_tokens)
+            self.breakdown = dict(new_breakdown)
+            self.last_request_breakdown = dict(new_breakdown)
             self.estimated = True
             self.source = "estimate"
         info = {
@@ -716,10 +820,16 @@ class ContextCompactionMiddleware(SummarizationMiddleware):
         preserved = messages[cutoff:]
         new_messages = [*self._build_new_messages(summary), *preserved]
         after_estimate = count_tokens_approximately(new_messages) + self.tracker.overhead_tokens
+        new_breakdown = estimate_breakdown(
+            new_messages,
+            tool_tokens=self.tracker.tool_tokens_est,
+            system_tokens_est=self.tracker.system_tokens_est,
+        )
         self.tracker.record_compaction(
             summary=summary,
             before_tokens=raw_tokens,
             after_tokens=after_estimate,
+            breakdown=new_breakdown,
         )
         return {
             "messages": [

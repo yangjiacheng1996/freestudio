@@ -105,7 +105,7 @@
 | GET | `/sessions/{id}/tool-calls` | 会话工具调用时间轴：工具名、参数、风险等级、审批模式、状态与结果 |
 | POST | `/sessions/{id}/prompt` | 发送用户消息（支持 `delivery: "steer" \| "queue"`；`images: [{ "data_url": "data:image/png;base64,...", "filename": "..." }]` 最多 4 张、单张 ≤5MB，模型未声明 `vision` 能力时返回 400 `config.vision_unsupported`；若存在暂存撤销会先自动提交回滚再运行） |
 | POST | `/sessions/{id}/interrupt` | 暂停/取消当前执行（保留 checkpoint） |
-| GET | `/sessions/{id}/context` | 当前上下文用量：`used_tokens`、`context_length`、`usable_tokens`、`percent`、`estimated`、`source=provider\|estimate`、`level=ok\|warning\|critical`、阈值与 `compactions` |
+| GET | `/sessions/{id}/context` | 当前上下文用量：`used_tokens`、`context_length`、`usable_tokens`、`percent`、`estimated`、`source=provider\|estimate`、`level=ok\|warning\|critical`、阈值、`compactions` 与 `breakdown`（`system`/`tools`/`user`/`assistant`/`tool_outputs`/`summary`/`other` 成分 token 数） |
 | POST | `/sessions/{id}/compact` | 手动压缩上下文（对 checkpoint 旧历史生成摘要并保留最近消息，写入 `notice` 消息与 `context.compacted` 事件；运行中/等待输入返回 409） |
 | GET | `/sessions/{id}/revert` | 当前暂存撤销状态（`staged`、目标消息/序号、原提示词文本） |
 | POST | `/sessions/{id}/revert/stage` | 暂存撤销到指定用户提示词之前（body `{ "message_id": "..." }`；仅 user 消息，运行中/有待处理交互返回 409；旧持久记录不删除，仅从活跃视图隐藏） |
