@@ -169,7 +169,7 @@ export function EditAgentModal({
   }
 
   return (
-    <Modal title="编辑 Agent" onClose={onCancel} fullscreen>
+    <Modal title="编辑 Agent" onClose={onCancel} fullscreen backLabel="返回会话">
       <div className="agent-edit-body">
         <div className="agent-edit-tabs" role="tablist" aria-label="Agent 配置">
         {(

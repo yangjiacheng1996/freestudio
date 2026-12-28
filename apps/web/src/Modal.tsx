@@ -8,6 +8,7 @@ interface ModalProps {
   wide?: boolean;
   xwide?: boolean;
   fullscreen?: boolean;
+  backLabel?: string;
 }
 
 export function Modal({
@@ -17,6 +18,7 @@ export function Modal({
   wide = false,
   xwide = false,
   fullscreen = false,
+  backLabel = "返回",
 }: ModalProps): ReactElement {
   const className = fullscreen
     ? "modal-card modal-card-fullscreen"
@@ -37,9 +39,30 @@ export function Modal({
         aria-label={title}
       >
         <div className="modal-header">
-          <h2>{title}</h2>
+          <div className="modal-header-left">
+            {fullscreen && onClose ? (
+              <button
+                type="button"
+                className="modal-back-button"
+                onClick={onClose}
+                aria-label={backLabel}
+                title={backLabel}
+              >
+                <span className="modal-back-arrow" aria-hidden="true">
+                  ←
+                </span>
+                <span>{backLabel}</span>
+              </button>
+            ) : null}
+            <h2>{title}</h2>
+          </div>
           {onClose ? (
-            <button type="button" className="icon-button" onClick={onClose} aria-label="关闭">
+            <button
+              type="button"
+              className="icon-button"
+              onClick={onClose}
+              aria-label={fullscreen ? "关闭编辑页面" : "关闭"}
+            >
               ×
             </button>
           ) : null}
