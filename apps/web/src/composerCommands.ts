@@ -10,7 +10,7 @@ export const SLASH_COMMANDS: SlashCommandDefinition[] = [
   { name: "stop", description: "停止当前运行中的任务" },
   { name: "compact", description: "手动压缩当前会话上下文" },
   { name: "help", description: "查看可用斜杠命令" },
-  { name: "model", description: "切换当前会话模型", disabled: true, hint: "后续" },
+  { name: "model", description: "切换当前会话模型（可带模型 ID 或名称）" },
 ];
 
 export const SESSION_STATUS_LABELS: Record<string, string> = {

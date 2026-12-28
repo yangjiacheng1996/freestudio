@@ -184,12 +184,19 @@ class TemplateOut(ApiModel):
     config: dict[str, Any]
 
 
+class SystemPromptVersionOut(ApiModel):
+    content: str
+    saved_at: str
+
+
 class AgentCreate(ApiModel):
     name: str = Field(min_length=1, max_length=128)
     template_id: str = "code"
     model_pk: str | None = None
     model_pks: list[str] = Field(default_factory=list)
     default_model_pk: str | None = None
+    fallback_model_pks: list[str] = Field(default_factory=list)
+    local_only: bool = False
     system_prompt: str | None = None
     workspace_path: str | None = Field(default=None, max_length=4096)
 
@@ -198,6 +205,8 @@ class AgentUpdate(ApiModel):
     name: str | None = Field(default=None, min_length=1, max_length=128)
     model_pks: list[str] | None = None
     default_model_pk: str | None = None
+    fallback_model_pks: list[str] | None = None
+    local_only: bool | None = None
     system_prompt: str | None = None
 
 
@@ -216,8 +225,11 @@ class AgentOut(ApiModel):
 class AgentDetailOut(AgentOut):
     model_pks: list[str]
     default_model_pk: str | None
+    fallback_model_pks: list[str] = Field(default_factory=list)
+    local_only: bool = False
     system_prompt: str
     template_system_prompt: str
+    system_prompt_history: list[SystemPromptVersionOut] = Field(default_factory=list)
     workspace_kind: Literal["default", "external"] = "default"
     workspace_path: str = ""
     default_workspace_path: str = ""
@@ -303,6 +315,34 @@ class EventCursorOut(ApiModel):
     cursor: int
 
 
+class SessionModelOptionOut(ApiModel):
+    id: str
+    model_id: str
+    display_name: str
+    provider_id: str
+    provider_name: str
+    is_local: bool
+    context_length: int
+    capabilities: dict[str, Any] = Field(default_factory=dict)
+
+
+class SessionModelInfoOut(ApiModel):
+    session_id: str
+    model_pk: str | None = None
+    model_id: str | None = None
+    display_name: str | None = None
+    provider_id: str | None = None
+    provider_name: str | None = None
+    is_local: bool = True
+    local_only: bool = False
+    fallback_model_pks: list[str] = Field(default_factory=list)
+    options: list[SessionModelOptionOut] = Field(default_factory=list)
+
+
+class SessionModelUpdateIn(ApiModel):
+    model_pk: str | None = None
+
+
 class SessionOut(ApiModel):
     id: str
     agent_id: str
@@ -327,6 +367,7 @@ class PromptIn(ApiModel):
     content: str = Field(default="", max_length=200_000)
     images: list[PromptImage] = Field(default_factory=list, max_length=MAX_PROMPT_IMAGES)
     delivery: Literal["queue", "steer"] = "queue"
+    confirm_remote: bool = False
 
     @model_validator(mode="after")
     def validate_non_empty(self) -> PromptIn:
@@ -362,7 +403,7 @@ class PromptOut(ApiModel):
     run_id: str
     assistant_message_id: str | None = None
     content: str = ""
-    status: Literal["completed", "interrupted", "cancelled"]
+    status: Literal["completed", "interrupted", "cancelled", "queued"]
     interaction: InteractionOut | None = None
 
 

@@ -16,7 +16,7 @@ describe("composer slash commands", () => {
     expect(slashCommandQuery("hello /new")).toBeNull();
   });
 
-  it("filters matching commands including disabled roadmap commands", () => {
+  it("filters matching slash commands", () => {
     expect(filterSlashCommands("ne").map((command) => command.name)).toEqual(["new"]);
     expect(filterSlashCommands("").map((command) => command.name)).toEqual([
       "new",
@@ -26,7 +26,7 @@ describe("composer slash commands", () => {
       "model",
     ]);
     expect(filterSlashCommands("compact")[0]?.disabled).toBeUndefined();
-    expect(filterSlashCommands("model")[0]?.disabled).toBe(true);
+    expect(filterSlashCommands("model")[0]?.disabled).toBeUndefined();
     expect(filterSlashCommands("zzz")).toEqual([]);
   });
 

@@ -8,6 +8,7 @@ import type {
 import { useEffect, useState, type FormEvent, type ReactElement } from "react";
 
 import { AgentModelPicker } from "./AgentModelPicker";
+import { FallbackModelOrder } from "./FallbackModelOrder";
 import { Modal } from "./Modal";
 import { WorkspaceField } from "./WorkspaceField";
 
@@ -30,8 +31,11 @@ export function EditAgentModal({
   const [templateLabel, setTemplateLabel] = useState("");
   const [selectedModelPks, setSelectedModelPks] = useState<string[]>([]);
   const [defaultModelPk, setDefaultModelPk] = useState("");
+  const [fallbackModelPks, setFallbackModelPks] = useState<string[]>([]);
+  const [localOnly, setLocalOnly] = useState(false);
   const [systemPrompt, setSystemPrompt] = useState("");
   const [templateSystemPrompt, setTemplateSystemPrompt] = useState("");
+  const [promptHistory, setPromptHistory] = useState<Array<{ content: string; saved_at: string }>>([]);
   const [workspaceMode, setWorkspaceMode] = useState<"default" | "external">("default");
   const [workspacePath, setWorkspacePath] = useState("");
   const [defaultWorkspacePath, setDefaultWorkspacePath] = useState("");
@@ -77,8 +81,13 @@ export function EditAgentModal({
             ? detail.default_model_pk
             : "",
         );
+        setFallbackModelPks(
+          (detail.fallback_model_pks ?? []).filter((pk) => validSelected.includes(pk)),
+        );
+        setLocalOnly(Boolean(detail.local_only));
         setSystemPrompt(detail.system_prompt);
         setTemplateSystemPrompt(detail.template_system_prompt);
+        setPromptHistory(detail.system_prompt_history ?? []);
         setWorkspaceMode(detail.workspace_kind === "external" ? "external" : "default");
         setWorkspacePath(detail.workspace_kind === "external" ? detail.workspace_path : "");
         setDefaultWorkspacePath(detail.default_workspace_path);
@@ -120,6 +129,8 @@ export function EditAgentModal({
         name: trimmed,
         model_pks: selectedModelPks,
         default_model_pk: defaultModelPk || null,
+        fallback_model_pks: fallbackModelPks,
+        local_only: localOnly,
         system_prompt: systemPrompt,
       });
       const nextWorkspacePath = workspacePath.trim();
@@ -174,6 +185,23 @@ export function EditAgentModal({
             }}
           />
 
+          <FallbackModelOrder
+            models={models}
+            selectedModelPks={selectedModelPks}
+            defaultModelPk={defaultModelPk}
+            fallbackModelPks={fallbackModelPks}
+            onChange={setFallbackModelPks}
+          />
+
+          <label className="checkbox-option">
+            <input
+              type="checkbox"
+              checked={localOnly}
+              onChange={(event) => setLocalOnly(event.target.checked)}
+            />
+            <span>仅允许本地模型（禁止把对话与工具结果发送到远程 Provider）</span>
+          </label>
+
           <WorkspaceField
             client={client}
             mode={workspaceMode}
@@ -204,6 +232,32 @@ export function EditAgentModal({
               onChange={(event) => setSystemPrompt(event.target.value)}
               placeholder="输入该 Agent 的系统提示词..."
             />
+            <p className="hint">
+              可用变量：{"{{agent_name}}"}、{"{{workspace_path}}"}、{"{{workspace_name}}"}、
+              {"{{session_title}}"}、{"{{model_id}}"}、{"{{current_date}}"}、{"{{current_time}}"}。
+            </p>
+            {promptHistory.length > 0 ? (
+              <details className="advanced-settings">
+                <summary>系统提示词历史版本（{promptHistory.length}）</summary>
+                <div className="prompt-history-list">
+                  {[...promptHistory].reverse().map((entry, index) => (
+                    <div className="prompt-history-entry" key={`${entry.saved_at}-${index}`}>
+                      <div className="prompt-history-head">
+                        <small>{new Date(entry.saved_at).toLocaleString()}</small>
+                        <button
+                          type="button"
+                          className="secondary icon-button"
+                          onClick={() => setSystemPrompt(entry.content)}
+                        >
+                          恢复此版本
+                        </button>
+                      </div>
+                      <pre>{entry.content}</pre>
+                    </div>
+                  ))}
+                </div>
+              </details>
+            ) : null}
           </div>
 
           {error ? <p className="error">{error}</p> : null}

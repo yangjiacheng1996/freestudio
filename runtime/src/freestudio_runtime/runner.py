@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import os
 import re
 import sqlite3
 import threading
@@ -16,6 +17,7 @@ from typing import Any
 
 from freechain.agents import DefaultGoalReviewer, create_agent
 from freechain.agents.middleware import (
+    AgentMiddleware,
     FilesystemFileSearchMiddleware,
     FilesystemMiddleware,
     InteractionValidationError,
@@ -25,11 +27,18 @@ from freechain.agents.middleware import (
     resume_with_interaction,
     validate_interaction_response,
 )
-from freechain.chat_models import BaseChatModel, OpenAIChatModel
+from freechain.chat_models import BaseChatModel, ModelProfile, OpenAIChatModel
+from freechain.chat_models.errors import (
+    ModelConnectionError,
+    ModelRateLimitError,
+    ModelServerError,
+    ModelTimeoutError,
+    ModelUnknownError,
+)
 from freechain.messages import AIMessage, HumanMessage, ToolMessage
 from freechain.persistence import register_message_types
 from freechain.tools import ToolException
-from freegraph.contracts import RemoveMessage
+from freegraph.contracts import GraphInterrupt, ParentCommand, RemoveMessage
 from freegraph.persistence import SqliteSaver, TypeCodec
 
 from .agents import AgentService
@@ -78,10 +87,114 @@ from .subagents import (
     subagent_depth_limit,
     subagent_max_concurrent,
 )
+from .workspace_snapshots import capture_git_snapshot, restore_git_snapshot
 
 ModelFactory = Callable[[dict[str, Any], Any, Any], BaseChatModel]
 
 logger = logging.getLogger("freestudio.runtime.runner")
+
+_PROMPT_VARIABLE_RE = re.compile(r"{{\s*([A-Za-z_][A-Za-z0-9_]*)\s*}}")
+_FALLBACK_ELIGIBLE_ERRORS = (
+    ModelRateLimitError,
+    ModelTimeoutError,
+    ModelConnectionError,
+    ModelServerError,
+    ModelUnknownError,
+)
+
+
+def render_system_prompt(template: str, variables: dict[str, str]) -> str:
+    """Render ``{{variable}}`` placeholders in a system prompt."""
+
+    def replace(match: re.Match[str]) -> str:
+        key = match.group(1)
+        return variables.get(key, match.group(0))
+
+    return _PROMPT_VARIABLE_RE.sub(replace, template)
+
+
+def _should_fallback_model(exc: Exception) -> bool:
+    return isinstance(exc, _FALLBACK_ELIGIBLE_ERRORS)
+
+
+class FallbackModelMiddleware(AgentMiddleware):
+    """Try configured fallback models in order and report attempts."""
+
+    def __init__(
+        self,
+        models: list[BaseChatModel],
+        *,
+        on_fallback: Callable[[int, BaseChatModel, Exception], None] | None = None,
+    ) -> None:
+        if not models:
+            raise ValueError("FallbackModelMiddleware requires at least one fallback model")
+        self.models = models
+        self.on_fallback = on_fallback
+
+    def _notify(self, index: int, model: BaseChatModel, exc: Exception) -> None:
+        if self.on_fallback is not None:
+            try:
+                self.on_fallback(index, model, exc)
+            except Exception:
+                pass
+
+    def wrap_model_call(self, request: Any, handler: Any) -> Any:
+        last_exc: Exception
+        try:
+            return handler(request)
+        except (GraphInterrupt, ParentCommand):
+            raise
+        except Exception as exc:
+            if not _should_fallback_model(exc):
+                raise
+            last_exc = exc
+        for index, fallback_model in enumerate(self.models):
+            self._notify(index, fallback_model, last_exc)
+            try:
+                return handler(request.override(model=fallback_model))
+            except (GraphInterrupt, ParentCommand):
+                raise
+            except Exception as exc:
+                if not _should_fallback_model(exc):
+                    raise
+                last_exc = exc
+        raise last_exc
+
+    async def awrap_model_call(self, request: Any, handler: Any) -> Any:
+        last_exc: Exception
+        try:
+            return await handler(request)
+        except (GraphInterrupt, ParentCommand):
+            raise
+        except Exception as exc:
+            if not _should_fallback_model(exc):
+                raise
+            last_exc = exc
+        for index, fallback_model in enumerate(self.models):
+            self._notify(index, fallback_model, last_exc)
+            try:
+                return await handler(request.override(model=fallback_model))
+            except (GraphInterrupt, ParentCommand):
+                raise
+            except Exception as exc:
+                if not _should_fallback_model(exc):
+                    raise
+                last_exc = exc
+        raise last_exc
+
+
+class SessionInboxMiddleware(AgentMiddleware):
+    """Inject steering user messages before the next model call."""
+
+    def __init__(self, pop_messages: Callable[[], list[HumanMessage]]) -> None:
+        self.pop_messages = pop_messages
+
+    def before_model(self, state: Any, runtime: Any) -> dict[str, Any] | None:
+        del state, runtime
+        messages = self.pop_messages()
+        if not messages:
+            return None
+        return {"messages": messages}
 
 
 def _now() -> str:
@@ -123,6 +236,13 @@ class AgentRunner:
         self._child_workers: set[str] = set()
         self._wake_workers: set[str] = set()
         self._suppress_reports: set[str] = set()
+        self._main_workers: set[str] = set()
+        self._main_worker_lock = threading.RLock()
+        try:
+            max_concurrent = int(os.environ.get("FREESTUDIO_MAX_CONCURRENT_RUNS", "4"))
+        except ValueError:
+            max_concurrent = 4
+        self._run_slots = threading.BoundedSemaphore(max(1, max_concurrent))
 
     def close(self) -> None:
         self._checkpoint_conn.close()
@@ -243,11 +363,33 @@ class AgentRunner:
         ):
             request_defaults["reasoning_effort"] = default_effort
         api_key = self.providers._decrypt_provider_key(provider_row)
+        try:
+            capabilities = json.loads(model_row["capabilities_json"] or "{}")
+        except (TypeError, json.JSONDecodeError):
+            capabilities = {}
+        if not isinstance(capabilities, dict):
+            capabilities = {}
+        supports_tools = capabilities.get("tool_calling", True) is not False
+        supports_streaming = capabilities.get("streaming", True) is not False
+        supports_vision = bool(capabilities.get("vision", False))
+        supports_reasoning = bool(capabilities.get("reasoning", False))
+        profile = ModelProfile(
+            provider=str(provider_row["name"]),
+            model_name=str(model_row["model_id"]),
+            context_window=int(model_row["context_length"]),
+            max_output_tokens=(int(model_row["max_output"]) if model_row["max_output"] else None),
+            supports_tools=supports_tools,
+            supports_streaming=supports_streaming,
+            supports_vision=supports_vision,
+            supports_reasoning=supports_reasoning,
+            structured_output_methods=("tool_calling",) if supports_tools else (),
+        )
         return OpenAIChatModel(
             model=str(model_row["model_id"]),
             api_key=api_key,
             base_url=str(provider_row["base_url"]),
             headers=headers,
+            profile=profile,
             **request_defaults,
         )
 
@@ -362,9 +504,106 @@ class AgentRunner:
             model_pk = session_model_pk
         if isinstance(model_pk, str) and model_pk and self._model_pk_enabled(model_pk):
             config["model_pk"] = model_pk
-            config["model_pks"] = [model_pk]
             config["default_model_pk"] = model_pk
+            selected = config.get("model_pks")
+            selected_list = [str(item) for item in selected] if isinstance(selected, list) else []
+            if model_pk not in selected_list:
+                config["model_pks"] = [model_pk, *selected_list]
         return config
+
+    def _resolve_fallback_models(
+        self, agent_config: dict[str, Any], primary_model_pk: str
+    ) -> list[tuple[BaseChatModel, dict[str, Any]]]:
+        raw = agent_config.get("fallback_model_pks")
+        if not isinstance(raw, list):
+            return []
+        local_only = bool(agent_config.get("local_only", False))
+        raw_consent = agent_config.get("remote_consent_providers")
+        consent = {str(item) for item in raw_consent} if isinstance(raw_consent, list) else set()
+        result: list[tuple[BaseChatModel, dict[str, Any]]] = []
+        seen: set[str] = {primary_model_pk}
+        for raw_pk in raw:
+            if not isinstance(raw_pk, str) or not raw_pk or raw_pk in seen:
+                continue
+            seen.add(raw_pk)
+            with self.db.connection() as conn:
+                model_row = conn.execute(
+                    "SELECT * FROM models WHERE id=? AND enabled=1", (raw_pk,)
+                ).fetchone()
+            if model_row is None:
+                continue
+            try:
+                provider_row = self.providers.get_provider_row(model_row["provider_id"])
+            except ApiError:
+                continue
+            if not provider_row["enabled"]:
+                continue
+            is_local = bool(provider_row["is_local"])
+            if not is_local and local_only:
+                continue
+            if not is_local and str(provider_row["id"]) not in consent:
+                continue
+            try:
+                fallback_model = self.model_factory(agent_config, provider_row, model_row)
+            except Exception as exc:
+                logger.warning(
+                    "fallback model init failed model_pk=%s error=%s", raw_pk, type(exc).__name__
+                )
+                continue
+            result.append(
+                (
+                    fallback_model,
+                    {
+                        "model_pk": str(model_row["id"]),
+                        "model_id": str(model_row["model_id"]),
+                        "display_name": str(model_row["display_name"]),
+                        "provider_id": str(provider_row["id"]),
+                        "provider_name": str(provider_row["name"]),
+                        "is_local": is_local,
+                    },
+                )
+            )
+        return result
+
+    def _record_capability_degraded(
+        self, session_id: str | None, run_id: str | None, warnings: list[str]
+    ) -> None:
+        if not session_id or not run_id or not warnings:
+            return
+        text = "；".join(warnings)
+        with self.db.connection() as conn:
+            rows = conn.execute(
+                "SELECT content_json FROM messages WHERE session_id=? AND run_id=? "
+                "AND role='notice'",
+                (session_id, run_id),
+            ).fetchall()
+        for row in rows:
+            try:
+                content = json.loads(row["content_json"])
+            except (TypeError, json.JSONDecodeError):
+                continue
+            if (
+                isinstance(content, dict)
+                and content.get("notice_kind") == "capability_degraded"
+                and str(content.get("text") or "") == text
+            ):
+                return
+        self._append_message(
+            session_id,
+            "notice",
+            {
+                "type": "notice",
+                "text": text,
+                "notice_kind": "capability_degraded",
+            },
+            run_id,
+        )
+        self._append_event(
+            session_id,
+            "model.capability_degraded",
+            {"warnings": warnings},
+            run_id,
+        )
 
     def build_agent(
         self,
@@ -377,6 +616,22 @@ class AgentRunner:
     ) -> tuple[Any, Any, Any]:
         provider_row, model_row = self._resolve_model_rows(agent_config)
         model = self.model_factory(agent_config, provider_row, model_row)
+        try:
+            capabilities = json.loads(model_row["capabilities_json"] or "{}")
+        except (TypeError, json.JSONDecodeError):
+            capabilities = {}
+        if not isinstance(capabilities, dict):
+            capabilities = {}
+        tool_calling_enabled = capabilities.get("tool_calling", True) is not False
+        streaming_enabled = capabilities.get("streaming", True) is not False
+        capability_warnings: list[str] = []
+        if not tool_calling_enabled:
+            capability_warnings.append(
+                "当前模型未声明工具调用能力，已降级为纯文本对话；本次运行不会绑定任何工具。"
+            )
+        if not streaming_enabled:
+            capability_warnings.append("当前模型未声明流式输出能力，已降级为非流式模式。")
+        self._record_capability_degraded(session_id, run_id, capability_warnings)
 
         rules, guardrails = permission_rules_for_freechain(agent_config)
         agent_id = str(agent_config.get("id") or "")
@@ -391,42 +646,70 @@ class AgentRunner:
             if session_id is not None and run_id is not None:
                 self._append_event(session_id, "tool_permission.decision", payload, run_id)
 
-        base_middleware: list[Any] = [
-            TodoListMiddleware(),
-            FilesystemFileSearchMiddleware(root_path=str(workspace)),
-            FilesystemMiddleware(str(workspace)),
-            WorkspaceShellToolMiddleware(workspace),
-            AuditingPermissionPolicyMiddleware(
-                rules=rules,
-                guardrails=guardrails,
-                default_effect="ask",
-                analyzers=build_analyzers(workspace),
-                allow_always=True,
-                on_save_rules=persist_saved_rules_callback(self.agents, agent_id),
-                on_decision=on_permission_decision,
-            ),
-            FreestudioAskUserQuestionMiddleware(),
-        ]
+        base_middleware: list[Any] = []
         can_delegate = bool(agent_config.get("_can_delegate", True))
-        if session_id is not None and can_delegate:
-            definitions = resolve_subagent_definitions(agent_config)
-            parent_model_pk = str(model_row["id"])
-
-            def spawn_callback(**kwargs: Any) -> dict[str, Any]:
-                child_session_id = kwargs.pop("session_id", None)
-                return self.spawn_subagent(
-                    parent_session_id=session_id,
-                    parent_run_id=run_id,
-                    parent_agent_config=agent_config,
-                    parent_model_pk=parent_model_pk,
-                    child_session_id=child_session_id,
-                    **kwargs,
-                )
-
-            base_middleware.append(
-                SubagentToolMiddleware(definitions=definitions, spawn=spawn_callback)
+        if tool_calling_enabled:
+            base_middleware.extend(
+                [
+                    TodoListMiddleware(),
+                    FilesystemFileSearchMiddleware(root_path=str(workspace)),
+                    FilesystemMiddleware(str(workspace)),
+                    WorkspaceShellToolMiddleware(workspace),
+                    AuditingPermissionPolicyMiddleware(
+                        rules=rules,
+                        guardrails=guardrails,
+                        default_effect="ask",
+                        analyzers=build_analyzers(workspace),
+                        allow_always=True,
+                        on_save_rules=persist_saved_rules_callback(self.agents, agent_id),
+                        on_decision=on_permission_decision,
+                    ),
+                    FreestudioAskUserQuestionMiddleware(),
+                ]
             )
-        system_prompt = str(agent_config.get("system_prompt", ""))
+            if session_id is not None and can_delegate:
+                definitions = resolve_subagent_definitions(agent_config)
+                parent_model_pk = str(model_row["id"])
+
+                def spawn_callback(**kwargs: Any) -> dict[str, Any]:
+                    child_session_id = kwargs.pop("session_id", None)
+                    return self.spawn_subagent(
+                        parent_session_id=session_id,
+                        parent_run_id=run_id,
+                        parent_agent_config=agent_config,
+                        parent_model_pk=parent_model_pk,
+                        child_session_id=child_session_id,
+                        **kwargs,
+                    )
+
+                base_middleware.append(
+                    SubagentToolMiddleware(definitions=definitions, spawn=spawn_callback)
+                )
+        session_title = ""
+        if session_id is not None:
+            with self.db.connection() as conn:
+                session_row = conn.execute(
+                    "SELECT title FROM sessions WHERE id=?", (session_id,)
+                ).fetchone()
+            if session_row is not None:
+                session_title = str(session_row["title"] or "")
+        now = datetime.now(UTC)
+        system_prompt = render_system_prompt(
+            str(agent_config.get("system_prompt", "")),
+            {
+                "agent_name": str(agent_config.get("name", "")),
+                "workspace_path": str(workspace),
+                "workspace_name": workspace.name,
+                "session_title": session_title,
+                "model_id": str(model_row["model_id"]),
+                "current_date": now.strftime("%Y-%m-%d"),
+                "current_time": now.strftime("%H:%M:%S"),
+            },
+        )
+        if capability_warnings:
+            system_prompt = f"{system_prompt}\n\nCapability degradation notice:\n- " + "\n- ".join(
+                capability_warnings
+            )
         agents_md = self._load_agents_md(workspace)
         if agents_md:
             system_prompt = (
@@ -434,20 +717,27 @@ class AgentRunner:
                 "The following project instructions (AGENTS.md) apply in this workspace:\n\n"
                 f"{agents_md}"
             )
-        if session_id is not None and can_delegate and "subagent" not in system_prompt.lower():
+        if (
+            tool_calling_enabled
+            and session_id is not None
+            and can_delegate
+            and "subagent" not in system_prompt.lower()
+        ):
             system_prompt = (
                 f"{system_prompt}\n\n"
                 "You can delegate focused tasks to subagents with the `subagent` tool. "
                 "Subagents run in background child sessions and report back automatically "
                 'with a <background-result kind="subagent"> message; do not poll them.'
             )
-        tools = make_browser_tools(workspace)
+        tools = make_browser_tools(workspace) if tool_calling_enabled else []
         allowed_raw = agent_config.get("_allowed_tools")
         allowed_tools = (
             {str(item) for item in allowed_raw} if isinstance(allowed_raw, (list, tuple)) else None
         )
         allowlist_middleware = (
-            ToolAllowlistMiddleware(sorted(allowed_tools)) if allowed_tools is not None else None
+            ToolAllowlistMiddleware(sorted(allowed_tools))
+            if tool_calling_enabled and allowed_tools is not None
+            else None
         )
         middleware: list[Any] = []
         if tracker is not None:
@@ -482,6 +772,41 @@ class AgentRunner:
         if allowlist_middleware is not None:
             middleware.append(allowlist_middleware)
         middleware.extend(base_middleware)
+        if session_id is not None:
+            middleware.append(
+                SessionInboxMiddleware(
+                    lambda sid=session_id, rid=run_id: self._pop_steer_messages(sid, rid)
+                )
+            )
+        fallback_specs = self._resolve_fallback_models(agent_config, str(model_row["id"]))
+        if fallback_specs:
+
+            def on_fallback(index: int, _fallback_model: BaseChatModel, exc: Exception) -> None:
+                spec = fallback_specs[index][1]
+                payload = {
+                    "from_model_pk": str(model_row["id"]),
+                    "from_model_id": str(model_row["model_id"]),
+                    "to_model_pk": spec["model_pk"],
+                    "to_model_id": spec["model_id"],
+                    "provider_name": spec["provider_name"],
+                    "is_local": spec["is_local"],
+                    "reason": type(exc).__name__,
+                }
+                if session_id is not None and run_id is not None:
+                    self._append_event(session_id, "model.fallback", payload, run_id)
+                if tracker is not None:
+                    tracker.notify_activity(
+                        "fallback",
+                        f"主模型失败，切换备用模型：{spec['display_name']}",
+                    )
+
+            middleware.insert(
+                0,
+                FallbackModelMiddleware(
+                    [fallback for fallback, _spec in fallback_specs],
+                    on_fallback=on_fallback,
+                ),
+            )
         if cancel_event is not None:
             middleware.insert(0, CancellationMiddleware(cancel_event))
         graph = create_agent(
@@ -792,6 +1117,52 @@ class AgentRunner:
         )
 
     @staticmethod
+    def _tool_result_render(
+        tool_name: str, args: dict[str, Any], content: str, status: str
+    ) -> dict[str, Any]:
+        if tool_name in ("run_command", "run_background_command", "wait_background_command"):
+            render_type = "terminal"
+            payload = {
+                "command": args.get("command") or args.get("command_id") or "",
+                "output": content,
+            }
+        elif tool_name in ("write_file", "delete_file", "move_file", "read_file", "ls"):
+            render_type = "file"
+            payload = {"path": args.get("path") or args.get("source") or "", "content": content}
+        elif tool_name in ("edit_file", "apply_patch"):
+            render_type = "diff"
+            payload = {"path": args.get("path") or "", "content": content}
+        elif tool_name in ("glob_search", "grep_search"):
+            render_type = "search"
+            payload = {"query": args.get("pattern") or "", "content": content}
+        elif tool_name in (
+            "browser_open",
+            "browser_snapshot",
+            "browser_click",
+            "browser_type",
+            "browser_screenshot",
+            "web_fetch",
+            "web_search",
+        ):
+            render_type = "browser"
+            payload = {"url": args.get("url") or args.get("query") or "", "content": content}
+        elif tool_name in ("subagent", "task"):
+            render_type = "subagent"
+            payload = {"agent": args.get("agent") or "", "content": content}
+        elif tool_name == "ask_user_question":
+            render_type = "interaction"
+            payload = {"content": content}
+        else:
+            render_type = "generic"
+            payload = {"content": content}
+        return {
+            "type": render_type,
+            "version": 1,
+            "payload": payload,
+            "raw": {"tool_name": tool_name, "status": status},
+        }
+
+    @staticmethod
     def _permission_event_payload(
         decision: dict[str, Any] | None,
     ) -> dict[str, Any]:
@@ -878,7 +1249,11 @@ class AgentRunner:
                             content = json.dumps(content, ensure_ascii=False)
                         tool_status = str(getattr(tool_message, "status", "success"))
                         status = "completed" if tool_status != "error" else "failed"
-                        result = {"content": content, "status": tool_status}
+                        result = {
+                            "content": content,
+                            "status": tool_status,
+                            "render": self._tool_result_render(name, args, content, tool_status),
+                        }
                     elif call_id == pending_tool_call_id:
                         status = "awaiting_approval"
                     else:
@@ -1861,6 +2236,8 @@ class AgentRunner:
             row = self.agents.get_session_row(session_id)
             if row["parent_session_id"]:
                 self._after_child_run_settled(row, run_id, state)
+            elif state == "completed":
+                self._schedule_main_queue_worker(session_id)
             self._schedule_parent_wake(session_id)
         except Exception as exc:
             logger.warning(
@@ -2020,6 +2397,30 @@ class AgentRunner:
                 pass
 
     def _execute_run(
+        self,
+        session_id: str,
+        run_id: str,
+        agent_config: dict[str, Any],
+        workspace: Path,
+        input_payload: dict[str, Any],
+        cancel_event: threading.Event | None = None,
+        repair_dangling: bool = True,
+    ) -> PromptOut:
+        self._run_slots.acquire()
+        try:
+            return self._execute_run_inner(
+                session_id,
+                run_id,
+                agent_config,
+                workspace,
+                input_payload,
+                cancel_event=cancel_event,
+                repair_dangling=repair_dangling,
+            )
+        finally:
+            self._run_slots.release()
+
+    def _execute_run_inner(
         self,
         session_id: str,
         run_id: str,
@@ -2718,6 +3119,9 @@ class AgentRunner:
         workspace: Path,
     ) -> None:
         self._prune_checkpoint_for_revert(session_id, revert_row, agent_config, workspace)
+        restored = self._restore_workspace_snapshot(
+            session_id, str(revert_row["target_message_id"]), workspace
+        )
         now = _now()
         with self.db.connection() as conn:
             conn.execute(
@@ -2736,6 +3140,7 @@ class AgentRunner:
                 "revert_id": revert_row["id"],
                 "target_message_id": revert_row["target_message_id"],
                 "target_seq": int(revert_row["target_seq"]),
+                "file_snapshot_restored": restored,
             },
             revert_row["target_run_id"],
         )
@@ -2864,11 +3269,265 @@ class AgentRunner:
             )
         return blocks
 
+    @staticmethod
+    def _human_content_from_stored(content: str, stored_images: Any) -> str | list[dict[str, Any]]:
+        if not isinstance(stored_images, list) or not stored_images:
+            return content
+        pattern = re.compile(r"^data:(image/[A-Za-z0-9.+-]+);base64,(.+)$", re.IGNORECASE)
+        blocks: list[dict[str, Any]] = []
+        if content.strip():
+            blocks.append({"type": "text", "text": content})
+        for image in stored_images:
+            if not isinstance(image, dict):
+                continue
+            data_url = image.get("data_url")
+            if not isinstance(data_url, str):
+                continue
+            match = pattern.match(data_url)
+            if match is None:
+                continue
+            try:
+                base64.b64decode(match.group(2), validate=True)
+            except Exception:
+                continue
+            blocks.append(
+                {
+                    "type": "image",
+                    "base64": match.group(2),
+                    "mime_type": match.group(1).lower(),
+                }
+            )
+        return blocks if blocks else content
+
+    def _pop_steer_messages(self, session_id: str, run_id: str | None) -> list[HumanMessage]:
+        popped: list[tuple[str, dict[str, Any]]] = []
+        with self.db.connection() as conn:
+            rows = conn.execute(
+                "SELECT * FROM messages WHERE session_id=? AND role='user' AND status='queued' "
+                "ORDER BY seq",
+                (session_id,),
+            ).fetchall()
+            for row in rows:
+                try:
+                    payload = json.loads(row["content_json"])
+                except (TypeError, json.JSONDecodeError):
+                    continue
+                if not isinstance(payload, dict) or payload.get("delivery") != "steer":
+                    continue
+                payload.pop("queued", None)
+                payload.pop("delivery", None)
+                conn.execute(
+                    "UPDATE messages SET status='completed', run_id=?, content_json=? WHERE id=?",
+                    (
+                        run_id,
+                        json.dumps(payload, ensure_ascii=False),
+                        row["id"],
+                    ),
+                )
+                popped.append((str(row["id"]), payload))
+            if popped:
+                conn.commit()
+            else:
+                conn.commit()
+        messages: list[HumanMessage] = []
+        for message_id, payload in popped:
+            text = str(payload.get("text") or "")
+            content = self._human_content_from_stored(text, payload.get("images"))
+            messages.append(HumanMessage(content=content, id=message_id))
+            self._append_event(
+                session_id,
+                "message.injected",
+                {"message_id": message_id, "content": text, "delivery": "steer"},
+                run_id,
+            )
+        return messages
+
+    def _has_queued_main_messages(self, session_id: str) -> bool:
+        with self.db.connection() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM messages WHERE session_id=? AND role='user' AND status='queued' "
+                "LIMIT 1",
+                (session_id,),
+            ).fetchone()
+        return row is not None
+
+    def _claim_queued_main_message(self, session_id: str) -> tuple[str, str, str, Any] | None:
+        with self._session_lock(session_id):
+            session = self.agents.get_session_row(session_id)
+            if str(session["status"]) in ("running", "waiting_input"):
+                return None
+            with self.db.connection() as conn:
+                row = conn.execute(
+                    "SELECT * FROM messages WHERE session_id=? AND role='user' "
+                    "AND status='queued' ORDER BY seq LIMIT 1",
+                    (session_id,),
+                ).fetchone()
+            if row is None:
+                return None
+            try:
+                payload = json.loads(row["content_json"])
+            except (TypeError, json.JSONDecodeError):
+                payload = {}
+            if not isinstance(payload, dict):
+                payload = {}
+            text = str(payload.get("text") or "")
+            images = payload.get("images")
+            payload.pop("queued", None)
+            payload.pop("delivery", None)
+            run_id = f"run_{uuid.uuid4().hex[:16]}"
+            now = _now()
+            with self.db.connection() as conn:
+                conn.execute(
+                    "INSERT INTO runs(id, session_id, agent_id, status, trigger, started_at) "
+                    "VALUES(?, ?, ?, 'running', 'user', ?)",
+                    (run_id, session_id, str(session["agent_id"]), now),
+                )
+                conn.execute(
+                    "UPDATE messages SET run_id=?, status='completed', content_json=? WHERE id=?",
+                    (
+                        run_id,
+                        json.dumps(payload, ensure_ascii=False),
+                        row["id"],
+                    ),
+                )
+                conn.execute(
+                    "UPDATE sessions SET status='running', updated_at=? WHERE id=?",
+                    (now, session_id),
+                )
+                conn.commit()
+            self._append_event(
+                session_id,
+                "run.started",
+                {"run_id": run_id, "trigger": "queued"},
+                run_id,
+            )
+            return run_id, str(row["id"]), text, images
+
+    def _schedule_main_queue_worker(self, session_id: str) -> None:
+        with self._main_worker_lock:
+            if session_id in self._main_workers:
+                return
+            if not self._has_queued_main_messages(session_id):
+                return
+            self._main_workers.add(session_id)
+        thread = threading.Thread(
+            target=self._main_queue_worker,
+            args=(session_id,),
+            daemon=True,
+            name=f"main-queue-{session_id}",
+        )
+        thread.start()
+
+    def _main_queue_worker(self, session_id: str) -> None:
+        try:
+            while True:
+                claimed = self._claim_queued_main_message(session_id)
+                if claimed is None:
+                    break
+                run_id, message_id, text, images = claimed
+                session = self.agents.get_session_row(session_id)
+                agent_config = self._effective_agent_config(session)
+                _workspace_id, workspace = self.agents.active_workspace(str(session["agent_id"]))
+                workspace.mkdir(parents=True, exist_ok=True)
+                if not self._session_value(session, "parent_session_id"):
+                    self._create_workspace_snapshot(session_id, message_id, workspace)
+                input_payload = {
+                    "messages": [
+                        HumanMessage(
+                            content=self._human_content_from_stored(text, images),
+                            id=message_id,
+                        )
+                    ]
+                }
+                outcome = self._execute_run(
+                    session_id, run_id, agent_config, workspace, input_payload
+                )
+                if outcome.status in ("failed", "cancelled", "interrupted"):
+                    break
+        except Exception as exc:
+            logger.warning("main queue worker failed session=%s: %s", session_id, exc)
+        finally:
+            with self._main_worker_lock:
+                self._main_workers.discard(session_id)
+            try:
+                if self._has_queued_main_messages(session_id):
+                    self._schedule_main_queue_worker(session_id)
+            except Exception:
+                pass
+
+    def _create_workspace_snapshot(self, session_id: str, message_id: str, workspace: Path) -> None:
+        commit = capture_git_snapshot(workspace)
+        if not commit:
+            return
+        now = _now()
+        with self.db.connection() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO workspace_snapshots("
+                "id, session_id, message_id, git_commit, workspace_path, created_at) "
+                "VALUES(?, ?, ?, ?, ?, ?)",
+                (
+                    f"snp_{uuid.uuid4().hex[:16]}",
+                    session_id,
+                    message_id,
+                    commit,
+                    str(workspace),
+                    now,
+                ),
+            )
+            conn.commit()
+
+    def _restore_workspace_snapshot(
+        self, session_id: str, message_id: str, workspace: Path
+    ) -> bool:
+        with self.db.connection() as conn:
+            row = conn.execute(
+                "SELECT git_commit FROM workspace_snapshots WHERE session_id=? AND message_id=?",
+                (session_id, message_id),
+            ).fetchone()
+        if row is None:
+            return False
+        return restore_git_snapshot(workspace, str(row["git_commit"]))
+
+    def _check_remote_privacy(
+        self,
+        agent_id: str,
+        agent_config: dict[str, Any],
+        provider_row: Any,
+        confirm_remote: bool,
+    ) -> None:
+        if bool(provider_row["is_local"]):
+            return
+        provider_name = str(provider_row["name"])
+        if bool(agent_config.get("local_only", False)):
+            raise ApiError(
+                code="privacy.local_only",
+                message=(
+                    "当前 Agent 已设置“仅允许本地模型”，但当前模型来自远程供应商"
+                    f"「{provider_name}」"
+                ),
+                hint="请切换为本地模型，或关闭该 Agent 的“仅允许本地模型”设置",
+                status_code=403,
+            )
+        raw = agent_config.get("remote_consent_providers")
+        consented = {str(item) for item in raw} if isinstance(raw, list) else set()
+        if str(provider_row["id"]) in consented:
+            return
+        if not confirm_remote:
+            raise ApiError(
+                code="privacy.remote_confirmation_required",
+                message=(f"即将把对话与工具结果发送到远程供应商「{provider_name}」，请确认后继续"),
+                hint="确认后将按 Agent/供应商记住该选择，可在 Agent 编辑中启用“仅允许本地模型”",
+                status_code=409,
+            )
+
     def run_prompt(
         self,
         session_id: str,
         content: str,
         images: list[PromptImage] | None = None,
+        *,
+        delivery: str = "queue",
+        confirm_remote: bool = False,
     ) -> PromptOut:
         images = images or []
         with self._session_lock(session_id):
@@ -2886,8 +3545,12 @@ class AgentRunner:
                 )
             agent_id = str(session["agent_id"])
             agent_config = self._effective_agent_config(session)
+            provider_row, model_row = self._resolve_model_rows(agent_config)
+            self._check_remote_privacy(agent_id, agent_config, provider_row, confirm_remote)
+            if not bool(provider_row["is_local"]):
+                self.agents.record_remote_consent(agent_id, str(provider_row["id"]))
+                agent_config = self._effective_agent_config(session)
             if images:
-                _provider_row, model_row = self._resolve_model_rows(agent_config)
                 try:
                     capabilities = json.loads(model_row["capabilities_json"] or "{}")
                 except (TypeError, json.JSONDecodeError):
@@ -2905,6 +3568,59 @@ class AgentRunner:
             workspace.mkdir(parents=True, exist_ok=True)
             self._commit_staged_revert_if_any(session_id, agent_config, workspace)
 
+            with self._cancel_lock:
+                active_run = session_id in self._cancel_events
+            if active_run or str(session["status"]) == "running":
+                effective_delivery = "steer" if delivery == "steer" else "queue"
+                message_content: dict[str, Any] = {
+                    "type": "text",
+                    "text": content,
+                    "queued": True,
+                    "delivery": effective_delivery,
+                }
+                if images:
+                    message_content["images"] = [
+                        {
+                            "data_url": image.data_url,
+                            "filename": image.filename,
+                            "mime_type": image.mime_type,
+                        }
+                        for image in images
+                    ]
+                with self.db.connection() as conn:
+                    seq = self._next_seq(conn, "messages", session_id)
+                    message_id = f"msg_{uuid.uuid4().hex[:16]}"
+                    conn.execute(
+                        "INSERT INTO messages("
+                        "id, session_id, run_id, role, content_json, status, created_at, seq) "
+                        "VALUES(?, ?, NULL, 'user', ?, 'queued', ?, ?)",
+                        (
+                            message_id,
+                            session_id,
+                            json.dumps(message_content, ensure_ascii=False),
+                            _now(),
+                            seq,
+                        ),
+                    )
+                    conn.commit()
+                self._append_event(
+                    session_id,
+                    "message.user",
+                    {
+                        "message_id": message_id,
+                        "content": content,
+                        "queued": True,
+                        "delivery": effective_delivery,
+                        "image_count": len(images),
+                        "images": [
+                            {"filename": image.filename, "mime_type": image.mime_type}
+                            for image in images
+                        ],
+                    },
+                    None,
+                )
+                return PromptOut(run_id="", status="queued")
+
             run_id = f"run_{uuid.uuid4().hex[:16]}"
             now = _now()
             with self.db.connection() as conn:
@@ -2920,7 +3636,7 @@ class AgentRunner:
                 conn.commit()
             logger.info("run.started session=%s run=%s agent=%s", session_id, run_id, agent_id)
 
-            message_content: dict[str, Any] = {"type": "text", "text": content}
+            message_content = {"type": "text", "text": content}
             if images:
                 message_content["images"] = [
                     {
@@ -2948,6 +3664,8 @@ class AgentRunner:
             self._append_event(session_id, "run.started", {"run_id": run_id}, run_id)
             if not self._session_value(session, "subagent_type"):
                 self._ensure_auto_title(session_id, agent_config, content or "图片消息")
+            if not self._session_value(session, "parent_session_id"):
+                self._create_workspace_snapshot(session_id, user_message_id, workspace)
 
             input_payload = {
                 "messages": [
@@ -2957,7 +3675,7 @@ class AgentRunner:
                     )
                 ]
             }
-            return self._execute_run(session_id, run_id, agent_config, workspace, input_payload)
+        return self._execute_run(session_id, run_id, agent_config, workspace, input_payload)
 
     def resume_interaction(self, interaction_id: str, reply: InteractionReplyIn) -> PromptOut:
         with self.db.connection() as conn:
