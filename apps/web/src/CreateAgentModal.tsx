@@ -7,6 +7,7 @@ import type {
 import { useEffect, useState, type FormEvent, type ReactElement } from "react";
 
 import { AgentModelPicker } from "./AgentModelPicker";
+import { FallbackModelOrder } from "./FallbackModelOrder";
 import { Modal } from "./Modal";
 import { WorkspaceField } from "./WorkspaceField";
 
@@ -20,6 +21,7 @@ interface CreateAgentModalProps {
     modelPks: string[],
     defaultModelPk: string | null,
     workspacePath: string | null,
+    options: { fallbackModelPks: string[]; localOnly: boolean },
   ) => void;
 }
 
@@ -33,6 +35,8 @@ export function CreateAgentModal({
   const [templateId, setTemplateId] = useState(templates[0]?.id ?? "code");
   const [selectedModelPks, setSelectedModelPks] = useState<string[]>([]);
   const [defaultModelPk, setDefaultModelPk] = useState("");
+  const [fallbackModelPks, setFallbackModelPks] = useState<string[]>([]);
+  const [localOnly, setLocalOnly] = useState(false);
   const [workspaceMode, setWorkspaceMode] = useState<"default" | "external">("default");
   const [workspacePath, setWorkspacePath] = useState("");
   const [providers, setProviders] = useState<ProviderApiModel[]>([]);
@@ -85,6 +89,10 @@ export function CreateAgentModal({
       selectedModelPks,
       defaultModelPk || null,
       workspaceMode === "external" ? workspacePath.trim() : null,
+      {
+        fallbackModelPks: fallbackModelPks.filter((pk) => selectedModelPks.includes(pk)),
+        localOnly,
+      },
     );
   }
 
@@ -120,8 +128,28 @@ export function CreateAgentModal({
           onChange={(next) => {
             setSelectedModelPks(next.selectedModelPks);
             setDefaultModelPk(next.defaultModelPk);
+            setFallbackModelPks((current) =>
+              current.filter((pk) => next.selectedModelPks.includes(pk)),
+            );
           }}
         />
+
+        <FallbackModelOrder
+          models={models}
+          selectedModelPks={selectedModelPks}
+          defaultModelPk={defaultModelPk}
+          fallbackModelPks={fallbackModelPks}
+          onChange={setFallbackModelPks}
+        />
+
+        <label className="checkbox-option">
+          <input
+            type="checkbox"
+            checked={localOnly}
+            onChange={(event) => setLocalOnly(event.target.checked)}
+          />
+          <span>仅允许本地模型（禁止把对话与工具结果发送到远程 Provider）</span>
+        </label>
 
         <WorkspaceField
           client={client}

@@ -46,7 +46,16 @@ import {
   subagentStatusInfo,
   type SubagentStatusInfo,
 } from "./subagents";
+import {
+  loadTimelinePreset,
+  saveTimelinePreset,
+  timelineCategoryForTool,
+  timelinePreset,
+  TIMELINE_PRESETS,
+  type TimelinePreset,
+} from "./timelinePresets";
 import { ToolPermissionsPage } from "./ToolPermissionsPage";
+import { ToolResultView } from "./ToolResultView";
 import { useAppStore } from "./store";
 
 const SIDEBAR_WIDTH_STORAGE_KEY = "freestudio.sidebarWidth";
@@ -594,12 +603,18 @@ function CopyRawButton({
   );
 }
 
-function ToolCallCard({ call }: { call: ToolCallApiModel }): ReactElement {
+function ToolCallCard({
+  call,
+  defaultOpen = false,
+}: {
+  call: ToolCallApiModel;
+  defaultOpen?: boolean;
+}): ReactElement {
   const category = toolCategory(call.tool_name);
   const statusLabel = TOOL_STATUS_LABELS[call.status] ?? call.status;
   const resultText = formatToolResult(call.result);
   return (
-    <details className={`tool-call-card tool-status-${call.status}`}>
+    <details className={`tool-call-card tool-status-${call.status}`} open={defaultOpen}>
       <summary>
         <span className={`tool-category tool-category-${category}`}>{category}</span>
         <strong>{call.tool_name}</strong>
@@ -610,12 +625,7 @@ function ToolCallCard({ call }: { call: ToolCallApiModel }): ReactElement {
           <span className="tool-call-label">参数</span>
           <pre>{JSON.stringify(call.args, null, 2)}</pre>
         </div>
-        {resultText ? (
-          <div>
-            <span className="tool-call-label">结果</span>
-            <pre>{resultText}</pre>
-          </div>
-        ) : null}
+        <ToolResultView result={call.result} fallbackContent={resultText} />
       </div>
     </details>
   );
@@ -837,6 +847,8 @@ export function App(): ReactElement {
   const toolCalls = useAppStore((state) => state.toolCalls);
   const interactions = useAppStore((state) => state.interactions);
   const contextUsage = useAppStore((state) => state.contextUsage);
+  const sessionModel = useAppStore((state) => state.sessionModel);
+  const remoteConfirm = useAppStore((state) => state.remoteConfirm);
   const runActivity = useAppStore((state) => state.runActivity);
   const streamDraft = useAppStore((state) => state.streamDraft);
   const revert = useAppStore((state) => state.revert);
@@ -852,6 +864,9 @@ export function App(): ReactElement {
   const deleteSession = useAppStore((state) => state.deleteSession);
   const selectSession = useAppStore((state) => state.selectSession);
   const sendPrompt = useAppStore((state) => state.sendPrompt);
+  const setSessionModel = useAppStore((state) => state.setSessionModel);
+  const confirmRemoteSend = useAppStore((state) => state.confirmRemoteSend);
+  const cancelRemoteConfirm = useAppStore((state) => state.cancelRemoteConfirm);
   const cancelRun = useAppStore((state) => state.cancelRun);
   const compactContext = useAppStore((state) => state.compactContext);
   const stageRevert = useAppStore((state) => state.stageRevert);
@@ -867,6 +882,10 @@ export function App(): ReactElement {
   const [imageError, setImageError] = useState<string | null>(null);
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const [slashIndex, setSlashIndex] = useState(0);
+  const [delivery, setDelivery] = useState<"queue" | "steer">("queue");
+  const [timelinePresetId, setTimelinePresetId] = useState<TimelinePreset>(() =>
+    loadTimelinePreset(),
+  );
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const plusMenuRef = useRef<HTMLDivElement | null>(null);
@@ -888,10 +907,7 @@ export function App(): ReactElement {
   const slashMatches = filterSlashCommands(slashQuery);
   const enabledSlashMatches = slashMatches.filter((command) => !command.disabled);
   const showSlashMenu =
-    slashQuery !== null &&
-    slashMatches.length > 0 &&
-    !sending &&
-    interactions.length === 0;
+    slashQuery !== null && slashMatches.length > 0 && interactions.length === 0;
   const boundedSlashIndex =
     enabledSlashMatches.length > 0 ? Math.min(slashIndex, enabledSlashMatches.length - 1) : 0;
 
@@ -928,7 +944,6 @@ export function App(): ReactElement {
       }
       if (
         !activeSessionId ||
-        sending ||
         interactions.length > 0 ||
         pendingImages.length >= MAX_ATTACHED_IMAGES
       ) {
@@ -1140,10 +1155,9 @@ export function App(): ReactElement {
     }
   }
 
-  async function executeSlashCommand(commandName: string): Promise<void> {
+  async function executeSlashCommand(commandName: string, args = ""): Promise<void> {
     setPlusMenuOpen(false);
     setSlashIndex(0);
-    setPendingImages([]);
     setImageError(null);
     if (commandName === "help") {
       useAppStore.setState({
@@ -1152,13 +1166,44 @@ export function App(): ReactElement {
           "/new  新建一个空白会话",
           "/stop  停止当前运行中的任务",
           "/compact  手动压缩当前会话上下文",
+          "/model [模型ID或名称]  查看或切换当前会话模型",
           "/help  查看可用命令",
-          "",
-          "后续将支持：/model 切换模型。",
         ].join("\n"),
       });
       return;
     }
+    if (commandName === "model") {
+      const options = sessionModel?.options ?? [];
+      if (!args) {
+        useAppStore.setState({
+          alertMessage:
+            options.length === 0
+              ? "当前 Agent 没有可用模型。"
+              : [
+                  "可用模型：",
+                  ...options.map(
+                    (option) =>
+                      `${option.id === sessionModel?.model_pk ? "*" : " "} ${option.display_name}（${option.model_id} · ${option.provider_name} · ${option.is_local ? "本地" : "远程"}）`,
+                  ),
+                  "",
+                  "用法：/model 模型ID 或 /model 显示名称",
+                ].join("\n"),
+        });
+        return;
+      }
+      const normalized = args.toLowerCase();
+      const match =
+        options.find((option) => option.id === args) ??
+        options.find((option) => option.model_id.toLowerCase() === normalized) ??
+        options.find((option) => option.display_name.toLowerCase() === normalized);
+      if (!match) {
+        useAppStore.setState({ alertMessage: `未找到模型：${args}` });
+        return;
+      }
+      await setSessionModel(match.id);
+      return;
+    }
+    setPendingImages([]);
     if (commandName === "new") {
       await createSession();
       return;
@@ -1279,8 +1324,14 @@ export function App(): ReactElement {
         });
         return;
       }
+      if (runBusy && commandName !== "stop" && commandName !== "help" && commandName !== "model") {
+        useAppStore.setState({
+          alertMessage: "当前任务运行中，仅支持 /stop、/help、/model，或直接发送消息加入队列。",
+        });
+        return;
+      }
       setPrompt("");
-      await executeSlashCommand(commandName);
+      await executeSlashCommand(commandName, parsedSlashCommand.args);
       return;
     }
     if (!content && pendingImages.length === 0) {
@@ -1295,8 +1346,8 @@ export function App(): ReactElement {
     setPrompt("");
     setPendingImages([]);
     setImageError(null);
-    const ok = await sendPrompt(content, images);
-    if (!ok) {
+    const result = await sendPrompt(content, images, { delivery: runBusy ? delivery : "queue" });
+    if (result === "failed") {
       setPrompt(previousPrompt);
       setPendingImages(previousImages);
     }
@@ -1365,6 +1416,7 @@ export function App(): ReactElement {
   const renameTarget = sessions.find((session) => session.id === renameSessionId);
   const deleteTarget = sessions.find((session) => session.id === deleteSessionId);
   const sessionsDisabled = !activeAgentId;
+  const activeTimelinePreset = timelinePreset(timelinePresetId);
   const timelineItems = [
     ...messages.map((message, index) => ({
       kind: "message" as const,
@@ -1378,14 +1430,24 @@ export function App(): ReactElement {
       order: index * 2 + 1,
       call,
     })),
-  ].sort((left, right) => {
-    const leftTime = Date.parse(left.at) || 0;
-    const rightTime = Date.parse(right.at) || 0;
-    if (leftTime !== rightTime) {
-      return leftTime - rightTime;
-    }
-    return left.order - right.order;
-  });
+  ]
+    .filter((item) => {
+      if (item.kind === "message") {
+        return item.message.role === "notice"
+          ? activeTimelinePreset.categories.notices.visible
+          : true;
+      }
+      const category = timelineCategoryForTool(item.call.tool_name);
+      return activeTimelinePreset.categories[category].visible;
+    })
+    .sort((left, right) => {
+      const leftTime = Date.parse(left.at) || 0;
+      const rightTime = Date.parse(right.at) || 0;
+      if (leftTime !== rightTime) {
+        return leftTime - rightTime;
+      }
+      return left.order - right.order;
+    });
 
   const activityLabel =
     interactions.length > 0 || activeSession?.status === "waiting_input"
@@ -1644,6 +1706,43 @@ export function App(): ReactElement {
                     : "未选择会话"}
                 </span>
               </div>
+              {sessionModel ? (
+                <div className="session-model-row">
+                  <span
+                    className={`model-source-badge ${
+                      sessionModel.is_local ? "model-source-local" : "model-source-remote"
+                    }`}
+                  >
+                    {sessionModel.is_local ? "本地模型" : "远程模型"}
+                  </span>
+                  <select
+                    className="session-model-select"
+                    aria-label="当前会话模型"
+                    value={sessionModel.model_pk ?? ""}
+                    disabled={
+                      runBusy ||
+                      interactions.length > 0 ||
+                      isSubagentSession ||
+                      sessionModel.options.length === 0
+                    }
+                    onChange={(event) => void setSessionModel(event.target.value || null)}
+                  >
+                    {sessionModel.model_pk ? null : <option value="">未选择模型</option>}
+                    {sessionModel.options.map((option) => (
+                      <option key={option.id} value={option.id}>
+                        {option.display_name} · {option.provider_name}（
+                        {option.is_local ? "本地" : "远程"}）
+                      </option>
+                    ))}
+                  </select>
+                  {sessionModel.provider_name ? (
+                    <span className="hint">
+                      {sessionModel.provider_name}
+                      {sessionModel.local_only ? " · 仅允许本地模型" : ""}
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
               {workspace ? (
                 <div className="workspace-indicator" title={workspace.path}>
                   <span className="workspace-kind-badge">
@@ -1654,6 +1753,25 @@ export function App(): ReactElement {
               ) : null}
             </div>
             <div className="chat-header-status">
+              <label className="timeline-preset-control">
+                <span>时间轴</span>
+                <select
+                  aria-label="时间轴显示预设"
+                  value={timelinePresetId}
+                  title={activeTimelinePreset.description}
+                  onChange={(event) => {
+                    const next = event.target.value as TimelinePreset;
+                    setTimelinePresetId(next);
+                    saveTimelinePreset(next);
+                  }}
+                >
+                  {TIMELINE_PRESETS.map((preset) => (
+                    <option key={preset.id} value={preset.id} title={preset.description}>
+                      {preset.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
               {activityLabel ? (
                 <div
                   className={`agent-activity agent-activity-${activityPhase}`}
@@ -1701,10 +1819,22 @@ export function App(): ReactElement {
                     className={`message-block ${item.message.role}`}
                   >
                     <article className={`message ${item.message.role}`}>
-                      <div className="message-role">{item.message.role}</div>
+                      <div className="message-role">
+                        {item.message.role}
+                        {item.message.content.queued ? (
+                          <span className="queued-message-badge">
+                            排队中 · {item.message.content.delivery === "steer" ? "插队" : "等待"}
+                          </span>
+                        ) : null}
+                      </div>
                       {item.message.role === "assistant" &&
-                      item.message.content.reasoning ? (
-                        <details className="reasoning-block">
+                      item.message.content.reasoning &&
+                      activeTimelinePreset.categories.thinking.visible ? (
+                        <details
+                          className="reasoning-block"
+                          key={`reasoning-${timelinePresetId}-${item.message.id}`}
+                          open={activeTimelinePreset.categories.thinking.defaultOpen}
+                        >
                           <summary>思考过程</summary>
                           <div className="reasoning-content">
                             {item.message.content.reasoning}
@@ -1800,7 +1930,14 @@ export function App(): ReactElement {
                   onOpen={(sessionId) => void selectSession(sessionId)}
                 />
               ) : (
-                <ToolCallCard key={`tool-${item.call.id}`} call={item.call} />
+                <ToolCallCard
+                  key={`tool-${timelinePresetId}-${item.call.id}`}
+                  call={item.call}
+                  defaultOpen={activeTimelinePreset.categories.tools.defaultOpen ||
+                    activeTimelinePreset.categories[
+                      timelineCategoryForTool(item.call.tool_name)
+                    ].defaultOpen}
+                />
               ),
             )}
             {streamDraft && (streamDraft.text || streamDraft.reasoning) ? (
@@ -1964,13 +2101,17 @@ export function App(): ReactElement {
                   placeholder={
                     interactions.length > 0
                       ? "请先完成上方的审批或回答..."
-                      : "输入消息，输入 / 使用命令，或粘贴/拖入图片..."
+                      : runBusy
+                        ? delivery === "steer"
+                          ? "输入消息将插队到下个模型调用前（Ctrl+Enter 也可发送）..."
+                          : "输入消息将在当前任务完成后排队发送..."
+                        : "输入消息，输入 / 使用命令，或粘贴/拖入图片..."
                   }
                   value={prompt}
                   onChange={(event) => setPrompt(event.target.value)}
                   onKeyDown={handleComposerKeyDown}
                   onPaste={handleComposerPaste}
-                  disabled={!activeSessionId || runBusy || interactions.length > 0}
+                  disabled={!activeSessionId || interactions.length > 0}
                 />
                 {imageError ? <p className="error">{imageError}</p> : null}
               </div>
@@ -2029,7 +2170,7 @@ export function App(): ReactElement {
                     aria-label="更多操作"
                     aria-haspopup="menu"
                     aria-expanded={plusMenuOpen}
-                    disabled={!activeSessionId || runBusy || interactions.length > 0}
+                    disabled={!activeSessionId || interactions.length > 0}
                     onClick={() => setPlusMenuOpen((open) => !open)}
                   >
                     ＋
@@ -2042,7 +2183,6 @@ export function App(): ReactElement {
                         className="composer-menu-item"
                         disabled={
                           !activeSessionId ||
-                          runBusy ||
                           interactions.length > 0 ||
                           pendingImages.length >= MAX_ATTACHED_IMAGES
                         }
@@ -2059,7 +2199,7 @@ export function App(): ReactElement {
                         type="button"
                         role="menuitem"
                         className="composer-menu-item"
-                        disabled={!activeSessionId || runBusy || interactions.length > 0}
+                        disabled={!activeSessionId || interactions.length > 0}
                         onClick={() => {
                           setPlusMenuOpen(false);
                           setSlashIndex(0);
@@ -2097,26 +2237,38 @@ export function App(): ReactElement {
                 </div>
                 <div className="composer-toolbar-spacer" />
                 {runBusy ? (
-                  <button
-                    type="button"
-                    className="secondary"
-                    disabled={stopping}
-                    onClick={() => void cancelRun()}
-                  >
-                    {stopping ? "停止中..." : "停止"}
-                  </button>
+                  <>
+                    <select
+                      className="delivery-select"
+                      aria-label="运行中消息发送方式"
+                      value={delivery}
+                      onChange={(event) =>
+                        setDelivery(event.target.value === "steer" ? "steer" : "queue")
+                      }
+                    >
+                      <option value="queue">排队等待</option>
+                      <option value="steer">插队到下一步</option>
+                    </select>
+                    <button
+                      type="button"
+                      className="secondary"
+                      disabled={stopping}
+                      onClick={() => void cancelRun()}
+                    >
+                      {stopping ? "停止中..." : "停止"}
+                    </button>
+                  </>
                 ) : null}
                 <button
                   type="submit"
                   className="send-button"
                   disabled={
                     !activeSessionId ||
-                    runBusy ||
                     interactions.length > 0 ||
                     (!prompt.trim() && pendingImages.length === 0)
                   }
                 >
-                  {runBusy ? "执行中..." : "发送"}
+                  {runBusy ? (delivery === "steer" ? "插队发送" : "排队发送") : "发送"}
                 </button>
               </div>
             </form>
@@ -2125,14 +2277,47 @@ export function App(): ReactElement {
         </main>
       )}
 
+      {remoteConfirm ? (
+        <Modal title="确认发送到远程模型" onClose={cancelRemoteConfirm}>
+          <div className="remote-confirm">
+            <p>{remoteConfirm.message}</p>
+            <p className="hint">
+              确认后将按当前 Agent 与供应商记住该选择，后续消息不会重复询问；可在编辑 Agent
+              时启用“仅允许本地模型”随时禁止外发。
+            </p>
+            {remoteConfirm.content ? (
+              <pre className="remote-confirm-preview">{remoteConfirm.content}</pre>
+            ) : null}
+            {remoteConfirm.images.length > 0 ? (
+              <p className="hint">将同时发送 {remoteConfirm.images.length} 张图片。</p>
+            ) : null}
+            <div className="modal-actions">
+              <button type="button" onClick={() => void confirmRemoteSend()}>
+                确认并发送
+              </button>
+              <button type="button" className="secondary" onClick={cancelRemoteConfirm}>
+                取消
+              </button>
+            </div>
+          </div>
+        </Modal>
+      ) : null}
+
       {showCreateAgent ? (
         <CreateAgentModal
           client={client}
           templates={templates}
           onCancel={() => setShowCreateAgent(false)}
-          onSubmit={(name, templateId, modelPks, defaultModelPk, workspacePath) => {
+          onSubmit={(name, templateId, modelPks, defaultModelPk, workspacePath, options) => {
             setShowCreateAgent(false);
-            void createAgent(name, templateId, modelPks, defaultModelPk, workspacePath);
+            void createAgent(
+              name,
+              templateId,
+              modelPks,
+              defaultModelPk,
+              workspacePath,
+              options,
+            );
           }}
         />
       ) : null}

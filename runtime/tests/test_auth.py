@@ -104,6 +104,6 @@ def test_storage_endpoint_returns_pointer_and_schema_version(runtime_env) -> Non
     response = client.get("/api/v1/storage", headers=headers)
     assert response.status_code == 200
     body = response.json()
-    assert body["schemaVersion"] == 4
+    assert body["schemaVersion"] == 5
     assert body["storageDir"] == str(home / ".freestudio")
     assert body["pointerFile"] == str(home / ".freestudio.toml")

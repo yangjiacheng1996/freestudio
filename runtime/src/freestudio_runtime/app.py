@@ -53,6 +53,8 @@ from .schemas import (
     ReasoningEffortsOut,
     SessionCreate,
     SessionInterruptOut,
+    SessionModelInfoOut,
+    SessionModelUpdateIn,
     SessionOut,
     SessionRevertOut,
     SessionRevertStageIn,
@@ -634,6 +636,26 @@ def create_app(
         return Response(status_code=status.HTTP_204_NO_CONTENT)
 
     @app.get(
+        "/api/v1/sessions/{session_id}/model",
+        response_model=SessionModelInfoOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def get_session_model(session_id: str, agent_service: AgentServiceDep) -> SessionModelInfoOut:
+        return agent_service.get_session_model_info(session_id)
+
+    @app.patch(
+        "/api/v1/sessions/{session_id}/model",
+        response_model=SessionOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def update_session_model(
+        session_id: str,
+        payload: SessionModelUpdateIn,
+        agent_service: AgentServiceDep,
+    ) -> SessionOut:
+        return agent_service.set_session_model(session_id, payload.model_pk)
+
+    @app.get(
         "/api/v1/sessions/{session_id}/messages",
         response_model=list[MessageOut],
         dependencies=[Depends(_require_auth)],
@@ -676,7 +698,13 @@ def create_app(
         dependencies=[Depends(_require_auth)],
     )
     def prompt(session_id: str, payload: PromptIn, runner: AgentRunnerDep) -> PromptOut:
-        return runner.run_prompt(session_id, payload.content, payload.images)
+        return runner.run_prompt(
+            session_id,
+            payload.content,
+            payload.images,
+            delivery=payload.delivery,
+            confirm_remote=payload.confirm_remote,
+        )
 
     @app.post(
         "/api/v1/sessions/{session_id}/interrupt",
