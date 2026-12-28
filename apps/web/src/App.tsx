@@ -31,6 +31,7 @@ import { resizeComposerTextarea } from "./composerTextarea";
 import { CreateAgentModal } from "./CreateAgentModal";
 import { DeleteAgentModal } from "./DeleteAgentModal";
 import { EditAgentModal } from "./EditAgentModal";
+import { ExtensionsPage } from "./ExtensionsPage";
 import { InitializationScreen } from "./InitializationScreen";
 import { InteractionForm } from "./InteractionForm";
 import { Markdown } from "./Markdown";
@@ -57,6 +58,7 @@ import {
 } from "./timelinePresets";
 import { ToolPermissionsPage } from "./ToolPermissionsPage";
 import { ToolResultView } from "./ToolResultView";
+import { parseToolResult } from "./toolResultContract";
 import { useAppStore } from "./store";
 
 const SIDEBAR_WIDTH_STORAGE_KEY = "freestudio.sidebarWidth";
@@ -614,11 +616,17 @@ function ToolCallCard({
   const category = toolCategory(call.tool_name);
   const statusLabel = TOOL_STATUS_LABELS[call.status] ?? call.status;
   const resultText = formatToolResult(call.result);
+  const parsedResult = parseToolResult(call.result);
+  const source =
+    parsedResult.render && typeof parsedResult.render.payload["source"] === "string"
+      ? parsedResult.render.payload["source"]
+      : "";
   return (
     <details className={`tool-call-card tool-status-${call.status}`} open={defaultOpen}>
       <summary>
         <span className={`tool-category tool-category-${category}`}>{category}</span>
         <strong>{call.tool_name}</strong>
+        {source ? <span className="tool-source-badge">{source}</span> : null}
         <span className={`tool-status tool-status-${call.status}`}>{statusLabel}</span>
       </summary>
       <div className="tool-call-body">
@@ -892,7 +900,9 @@ export function App(): ReactElement {
   const plusMenuRef = useRef<HTMLDivElement | null>(null);
   const [initPhase, setInitPhase] = useState("正在启动本地运行时并读取实例信息...");
   const [bootstrapAttempt, setBootstrapAttempt] = useState(0);
-  const [activeView, setActiveView] = useState<"agents" | "models" | "permissions">("agents");
+  const [activeView, setActiveView] = useState<
+    "agents" | "models" | "permissions" | "extensions"
+  >("agents");
   const [showCreateAgent, setShowCreateAgent] = useState(false);
   const [editAgentId, setEditAgentId] = useState<string | null>(null);
   const [deleteAgentId, setDeleteAgentId] = useState<string | null>(null);
@@ -1520,6 +1530,13 @@ export function App(): ReactElement {
           >
             工具权限
           </button>
+          <button
+            type="button"
+            className={activeView === "extensions" ? "nav-button active" : "nav-button"}
+            onClick={() => setActiveView("extensions")}
+          >
+            工具扩展
+          </button>
           {window.freestudio?.openBrowser ? (
             <button
               type="button"
@@ -1561,7 +1578,9 @@ export function App(): ReactElement {
           </section>
         ) : null}
 
-        {activeView === "agents" || activeView === "permissions" ? (
+        {activeView === "agents" ||
+        activeView === "permissions" ||
+        activeView === "extensions" ? (
           <>
             <section className="sidebar-section">
               <h2>智能体管理</h2>
@@ -1691,6 +1710,17 @@ export function App(): ReactElement {
           ) : (
             <div className="settings-page">
               <h2>工具权限</h2>
+              <p className="hint">请先在左侧选择或创建一个 Agent。</p>
+            </div>
+          )}
+        </main>
+      ) : activeView === "extensions" ? (
+        <main className="settings-main">
+          {activeAgent ? (
+            <ExtensionsPage client={client} agent={activeAgent} />
+          ) : (
+            <div className="settings-page">
+              <h2>工具扩展</h2>
               <p className="hint">请先在左侧选择或创建一个 Agent。</p>
             </div>
           )}

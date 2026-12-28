@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import shutil
@@ -13,28 +14,65 @@ from pathlib import Path
 from typing import Any
 
 from .config import StoragePaths
+from .credentials import CredentialCipher
 from .db import Database
 from .errors import ApiError
+from .extensions import (
+    BUILTIN_SKILL_DEFINITIONS,
+    BUILTIN_TOOL_NAMES,
+    TEMPLATE_CUSTOM_TOOLS,
+    decrypt_custom_tools,
+    decrypt_mcp_servers,
+    default_tools_config,
+    delete_skill,
+    enabled_skill_names,
+    encrypt_custom_tools,
+    encrypt_mcp_servers,
+    ensure_tools_config,
+    mask_custom_tools,
+    mask_mcp_servers,
+    read_tools_config,
+    scan_agent_skills,
+    test_mcp_server,
+    tools_config_path,
+    validate_custom_tool,
+    validate_mcp_server,
+    write_skill_file,
+    write_tools_config,
+)
 from .permissions import (
     normalize_rule_list,
     permission_config_from_agent,
     saved_rule_blocked_by_deny,
 )
 from .schemas import (
+    AgentCloneIn,
     AgentCreate,
     AgentDetailOut,
     AgentOut,
+    AgentToolsOut,
+    AgentToolsUpdateIn,
     AgentUpdate,
+    CustomToolIn,
     DirectoryEntryOut,
     DirectoryListingOut,
+    McpServerIn,
+    McpTestOut,
     PermissionRuleOut,
     SessionCreate,
     SessionModelInfoOut,
     SessionModelOptionOut,
     SessionOut,
+    SkillOut,
+    SkillPackOut,
+    SkillsOut,
+    SkillsUpdateIn,
+    SkillUpsertIn,
     SubagentSessionOut,
     SystemPromptVersionOut,
+    TemplateForkIn,
     TemplateOut,
+    TemplateUpdateIn,
     ToolPermissionsOut,
     ToolPermissionsUpdate,
     WorkspaceOut,
@@ -53,7 +91,7 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
     {
         "id": "code",
         "name": "code",
-        "version": "1.1.0",
+        "version": "1.2.0",
         "config": {
             "description": "编程智能体（默认，核心编码闭环）",
             "system_prompt": (
@@ -84,7 +122,7 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
     {
         "id": "general",
         "name": "general",
-        "version": "1.1.0",
+        "version": "1.2.0",
         "config": {
             "description": "非专一用途通用智能体",
             "system_prompt": (
@@ -102,7 +140,7 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
     {
         "id": "office",
         "name": "office",
-        "version": "1.1.0",
+        "version": "1.2.0",
         "config": {
             "description": "办公智能体（docx/xlsx/pptx 等办公任务）",
             "system_prompt": (
@@ -120,7 +158,7 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
     {
         "id": "research",
         "name": "research",
-        "version": "1.1.0",
+        "version": "1.2.0",
         "config": {
             "description": "科研、计算与论文相关智能体",
             "system_prompt": (
@@ -153,6 +191,45 @@ _COMMON_TEMPLATE_TOOLS = (
     "subagent",
 )
 
+_TEMPLATE_EXTRAS: dict[str, dict[str, Any]] = {
+    "code": {
+        "skills": ["code-workspace-guide"],
+        "custom_tools": ["format_json"],
+        "model": {
+            "recommended": "OpenAI-compatible tool-calling model",
+            "required_capabilities": ["tool_calling", "streaming"],
+            "recommended_context_length": 32768,
+        },
+    },
+    "general": {
+        "skills": ["general-structured-task"],
+        "custom_tools": ["text_stats"],
+        "model": {
+            "recommended": "OpenAI-compatible tool-calling model",
+            "required_capabilities": ["tool_calling", "streaming"],
+            "recommended_context_length": 32768,
+        },
+    },
+    "office": {
+        "skills": ["office-document-workflow"],
+        "custom_tools": ["text_stats"],
+        "model": {
+            "recommended": "OpenAI-compatible tool-calling model",
+            "required_capabilities": ["tool_calling", "streaming"],
+            "recommended_context_length": 32768,
+        },
+    },
+    "research": {
+        "skills": ["research-source-check"],
+        "custom_tools": ["text_stats"],
+        "model": {
+            "recommended": "OpenAI-compatible tool-calling model",
+            "required_capabilities": ["tool_calling", "streaming"],
+            "recommended_context_length": 32768,
+        },
+    },
+}
+
 for _template in BUILTIN_TEMPLATES:
     _config = _template["config"]
     _tools = _config.setdefault("tools", [])
@@ -160,12 +237,23 @@ for _template in BUILTIN_TEMPLATES:
         if _tool_name not in _tools:
             _tools.append(_tool_name)
     _config.setdefault("permission", {"preset": "standard", "rules": []})
+    _extra = _TEMPLATE_EXTRAS[_template["id"]]
+    _config["model"] = copy.deepcopy(_extra["model"])
+    _skill_names = list(_extra["skills"])
+    _config["skills"] = _skill_names
+    _config["skill_definitions"] = {
+        _skill: copy.deepcopy(BUILTIN_SKILL_DEFINITIONS[_skill]) for _skill in _skill_names
+    }
+    _config["custom_tools"] = [
+        copy.deepcopy(TEMPLATE_CUSTOM_TOOLS[_tool]) for _tool in _extra["custom_tools"]
+    ]
 
 
 class AgentService:
-    def __init__(self, db: Database, paths: StoragePaths) -> None:
+    def __init__(self, db: Database, paths: StoragePaths, cipher: CredentialCipher) -> None:
         self.db = db
         self.paths = paths
+        self.cipher = cipher
         self._permission_lock = threading.RLock()
 
     # -- templates ----------------------------------------------------------
@@ -196,18 +284,95 @@ class AgentService:
     def list_templates(self) -> list[TemplateOut]:
         with self.db.connection() as conn:
             rows = conn.execute(
-                "SELECT * FROM agent_templates WHERE kind='builtin' ORDER BY rowid"
+                "SELECT * FROM agent_templates "
+                "ORDER BY CASE kind WHEN 'builtin' THEN 0 ELSE 1 END, rowid"
             ).fetchall()
-        return [
-            TemplateOut(
-                id=row["id"],
-                name=row["name"],
-                version=row["version"],
-                description=json.loads(row["config_json"]).get("description", ""),
-                config=json.loads(row["config_json"]),
+        result: list[TemplateOut] = []
+        for row in rows:
+            config = json.loads(row["config_json"])
+            result.append(
+                TemplateOut(
+                    id=row["id"],
+                    name=row["name"],
+                    version=row["version"],
+                    description=str(config.get("description", "")),
+                    config=config,
+                    kind=str(row["kind"]),
+                    source_template_id=row["source_template_id"],
+                )
             )
-            for row in rows
-        ]
+        return result
+
+    def fork_template(self, template_id: str, payload: TemplateForkIn) -> TemplateOut:
+        source = self.get_template_row(template_id)
+        name = payload.name.strip()
+        if not name:
+            raise ApiError(code="validation", message="模板名称不能为空", status_code=422)
+        config = json.loads(source["config_json"])
+        description = (
+            payload.description.strip()
+            if isinstance(payload.description, str) and payload.description.strip()
+            else f"基于模板 {source['name']} fork 的自定义模板"
+        )
+        config["description"] = description
+        template_id_new = f"tpl_{uuid.uuid4().hex[:16]}"
+        now = _now()
+        with self.db.connection() as conn:
+            conn.execute(
+                "INSERT INTO agent_templates("
+                "id, name, kind, version, source_template_id, config_json, "
+                "created_at, updated_at) VALUES(?, ?, 'custom', '1.0.0', ?, ?, ?, ?)",
+                (
+                    template_id_new,
+                    name,
+                    template_id,
+                    json.dumps(config, ensure_ascii=False),
+                    now,
+                    now,
+                ),
+            )
+            conn.commit()
+        return next(item for item in self.list_templates() if item.id == template_id_new)
+
+    def update_template(self, template_id: str, payload: TemplateUpdateIn) -> TemplateOut:
+        row = self.get_template_row(template_id)
+        if row["kind"] != "custom":
+            raise ApiError(
+                code="template.builtin_readonly",
+                message="内置模板只读，不能直接修改；请先 fork 为自定义模板",
+                status_code=403,
+            )
+        fields = payload.model_fields_set
+        config = json.loads(row["config_json"])
+        name = str(row["name"])
+        if "name" in fields and payload.name is not None:
+            stripped = payload.name.strip()
+            if not stripped:
+                raise ApiError(code="validation", message="模板名称不能为空", status_code=422)
+            name = stripped
+        if "config" in fields and payload.config is not None:
+            config = dict(payload.config)
+        if "description" in fields and payload.description is not None:
+            config["description"] = payload.description.strip()
+        with self.db.connection() as conn:
+            conn.execute(
+                "UPDATE agent_templates SET name=?, config_json=?, updated_at=? WHERE id=?",
+                (name, json.dumps(config, ensure_ascii=False), _now(), template_id),
+            )
+            conn.commit()
+        return next(item for item in self.list_templates() if item.id == template_id)
+
+    def delete_template(self, template_id: str) -> None:
+        row = self.get_template_row(template_id)
+        if row["kind"] != "custom":
+            raise ApiError(
+                code="template.builtin_readonly",
+                message="内置模板只读，不能删除",
+                status_code=403,
+            )
+        with self.db.connection() as conn:
+            conn.execute("DELETE FROM agent_templates WHERE id=?", (template_id,))
+            conn.commit()
 
     def get_template_row(self, template_id: str) -> Any:
         with self.db.connection() as conn:
@@ -336,15 +501,23 @@ class AgentService:
         row = self.get_agent_row(agent_id)
         config = self.read_agent_config(agent_id)
         template_prompt = ""
+        template_latest_version: str | None = None
         template_id = row["template_id"]
         if template_id:
             with self.db.connection() as conn:
                 template_row = conn.execute(
-                    "SELECT config_json FROM agent_templates WHERE id=?", (template_id,)
+                    "SELECT config_json, version FROM agent_templates WHERE id=?",
+                    (template_id,),
                 ).fetchone()
             if template_row is not None:
                 template_config = json.loads(template_row["config_json"])
                 template_prompt = str(template_config.get("system_prompt", ""))
+                template_latest_version = str(template_row["version"])
+        template_update_available = bool(
+            template_latest_version
+            and row["template_version"]
+            and str(row["template_version"]) != template_latest_version
+        )
         model_pks = self._config_model_pks(config)
         default_pk = config.get("default_model_pk")
         if not isinstance(default_pk, str) or default_pk not in model_pks:
@@ -371,6 +544,8 @@ class AgentService:
             local_only=bool(config.get("local_only", False)),
             system_prompt=str(system_prompt) if system_prompt is not None else "",
             template_system_prompt=template_prompt,
+            template_latest_version=template_latest_version,
+            template_update_available=template_update_available,
             system_prompt_history=history,
             workspace_kind=workspace.kind,
             workspace_path=workspace.path,
@@ -640,6 +815,12 @@ class AgentService:
                 "system_prompt_history": [],
             }
         )
+        self._materialize_template_skills(skills_dir, template_config, str(template["id"]))
+        tools_config = default_tools_config()
+        template_custom_tools = template_config.get("custom_tools")
+        if isinstance(template_custom_tools, list):
+            tools_config["custom_tools"] = copy.deepcopy(template_custom_tools)
+        write_tools_config(agent_dir, tools_config)
         config_path = f"agents/{agent_id}"
         (agent_dir / "agent.json").write_text(
             json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8"
@@ -722,6 +903,358 @@ class AgentService:
             conn.commit()
         agent_dir = self.paths.root / str(row["config_path"])
         shutil.rmtree(agent_dir, ignore_errors=True)
+
+    def clone_agent(self, agent_id: str, payload: AgentCloneIn) -> AgentOut:
+        source = self.get_agent_row(agent_id)
+        source_config = self.read_agent_config(agent_id)
+        new_name = payload.name.strip()
+        if not new_name:
+            raise ApiError(code="validation", message="Agent 名称不能为空", status_code=422)
+        key = name_key(new_name)
+        with self.db.connection() as conn:
+            existing = conn.execute("SELECT id FROM agents WHERE name_key=?", (key,)).fetchone()
+        if existing is not None:
+            raise ApiError(
+                code="conflict",
+                message="已存在同名 Agent（大小写不敏感）",
+                status_code=409,
+            )
+        new_id = f"agt_{uuid.uuid4().hex[:16]}"
+        source_dir = self.agent_dir(agent_id)
+        target_dir = self.agent_dir(new_id)
+        workspace_dir = target_dir / "default_workspace"
+        workspace_dir.mkdir(parents=True, exist_ok=True)
+        source_workspace = source_dir / "default_workspace"
+        if source_workspace.is_dir():
+            shutil.copytree(source_workspace, workspace_dir, dirs_exist_ok=True)
+        source_skills = source_dir / "skills"
+        if source_skills.is_dir():
+            shutil.copytree(source_skills, target_dir / "skills", dirs_exist_ok=True)
+        source_tools = tools_config_path(source_dir)
+        if source_tools.is_file():
+            shutil.copy2(source_tools, tools_config_path(target_dir))
+        else:
+            write_tools_config(target_dir, default_tools_config())
+        config = copy.deepcopy(source_config)
+        config.update(
+            {
+                "id": new_id,
+                "name": new_name,
+                "type": "main",
+                "forked_from_agent_id": agent_id,
+                "remote_consent_providers": [],
+            }
+        )
+        config.pop("active_subagent_type", None)
+        config.pop("_allowed_tools", None)
+        config.pop("_can_delegate", None)
+        config_path = f"agents/{new_id}"
+        (target_dir / "agent.json").write_text(
+            json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        now = _now()
+        workspace_id = f"wsp_{uuid.uuid4().hex[:16]}"
+        try:
+            with self.db.connection() as conn:
+                conn.execute(
+                    "INSERT INTO agents("
+                    "id, name, name_key, type, template_id, template_version, config_path, "
+                    "enabled, created_at, updated_at) VALUES(?, ?, ?, 'main', ?, ?, ?, 1, ?, ?)",
+                    (
+                        new_id,
+                        new_name,
+                        key,
+                        source["template_id"],
+                        source["template_version"],
+                        config_path,
+                        now,
+                        now,
+                    ),
+                )
+                conn.execute(
+                    "INSERT INTO workspaces("
+                    "id, agent_id, kind, path, is_active, created_at, updated_at) "
+                    "VALUES(?, ?, 'default', 'default_workspace', 1, ?, ?)",
+                    (workspace_id, new_id, now, now),
+                )
+                conn.commit()
+        except Exception:
+            shutil.rmtree(target_dir, ignore_errors=True)
+            raise
+        return self.get_agent(new_id)
+
+    # -- skills / tools / template reset -----------------------------------
+
+    def skills_dir(self, agent_id: str) -> Path:
+        directory = self.agent_dir(agent_id) / "skills"
+        directory.mkdir(parents=True, exist_ok=True)
+        return directory
+
+    def _materialize_template_skills(
+        self, skills_dir: Path, template_config: dict[str, Any], pack: str
+    ) -> None:
+        raw_names = template_config.get("skills")
+        names = [str(item) for item in raw_names] if isinstance(raw_names, list) else []
+        raw_defs = template_config.get("skill_definitions")
+        definitions = raw_defs if isinstance(raw_defs, dict) else {}
+        for name in names:
+            definition = definitions.get(name)
+            if not isinstance(definition, dict):
+                definition = BUILTIN_SKILL_DEFINITIONS.get(name)
+            if not isinstance(definition, dict):
+                continue
+            description = str(definition.get("description", "")).strip()
+            body = str(definition.get("body", "")).strip()
+            if not description or not body:
+                continue
+            try:
+                write_skill_file(
+                    skills_dir,
+                    pack=pack if pack else "template",
+                    name=name,
+                    description=description,
+                    body=body,
+                )
+            except ValueError:
+                continue
+
+    def get_agent_skills(self, agent_id: str) -> SkillsOut:
+        self.get_agent_row(agent_id)
+        config = self.read_agent_config(agent_id)
+        skills_dir = self.skills_dir(agent_id)
+        records = scan_agent_skills(skills_dir, None)
+        enabled = enabled_skill_names(config, records)
+        enabled_set = set(enabled)
+        skills = [
+            SkillOut(
+                name=record.name,
+                description=record.description,
+                pack=record.pack,
+                path=record.path,
+                enabled=record.valid and record.name in enabled_set,
+                valid=record.valid,
+                error=record.error,
+            )
+            for record in records
+        ]
+        packs_map: dict[str, list[SkillOut]] = {}
+        for skill in skills:
+            if not skill.valid:
+                continue
+            packs_map.setdefault(skill.pack, []).append(skill)
+        packs = [
+            SkillPackOut(
+                name=pack_name,
+                skills=[skill.name for skill in pack_skills],
+                enabled=sum(1 for skill in pack_skills if skill.enabled),
+                total=len(pack_skills),
+            )
+            for pack_name, pack_skills in sorted(packs_map.items())
+        ]
+        return SkillsOut(
+            agent_id=agent_id,
+            skills_dir=str(skills_dir),
+            enabled=enabled,
+            skills=skills,
+            packs=packs,
+        )
+
+    def update_agent_skills(self, agent_id: str, payload: SkillsUpdateIn) -> SkillsOut:
+        row = self.get_agent_row(agent_id)
+        seen: list[str] = []
+        for name in payload.enabled:
+            if name and name not in seen:
+                seen.append(name)
+        with self._permission_lock:
+            config = self.read_agent_config(agent_id)
+            config["skills"] = seen
+            self._agent_config_path(row).write_text(
+                json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+        return self.get_agent_skills(agent_id)
+
+    def upsert_agent_skill(self, agent_id: str, payload: SkillUpsertIn) -> SkillsOut:
+        row = self.get_agent_row(agent_id)
+        skills_dir = self.skills_dir(agent_id)
+        try:
+            write_skill_file(
+                skills_dir,
+                pack=payload.pack.strip(),
+                name=payload.name.strip(),
+                description=payload.description,
+                body=payload.body,
+            )
+        except ValueError as exc:
+            raise ApiError(code="validation", message=str(exc), status_code=422) from exc
+        with self._permission_lock:
+            config = self.read_agent_config(agent_id)
+            raw = config.get("skills")
+            enabled = [str(item) for item in raw] if isinstance(raw, list) else []
+            if payload.enabled and payload.name not in enabled:
+                enabled.append(payload.name)
+            if not payload.enabled:
+                enabled = [item for item in enabled if item != payload.name]
+            config["skills"] = enabled
+            self._agent_config_path(row).write_text(
+                json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+        return self.get_agent_skills(agent_id)
+
+    def delete_agent_skill(self, agent_id: str, skill_name: str) -> SkillsOut:
+        row = self.get_agent_row(agent_id)
+        skills_dir = self.skills_dir(agent_id)
+        removed = delete_skill(skills_dir, skill_name)
+        if not removed:
+            raise ApiError(code="not_found", message="技能不存在", status_code=404)
+        with self._permission_lock:
+            config = self.read_agent_config(agent_id)
+            raw = config.get("skills")
+            enabled = [str(item) for item in raw] if isinstance(raw, list) else []
+            config["skills"] = [item for item in enabled if item != skill_name]
+            self._agent_config_path(row).write_text(
+                json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+        return self.get_agent_skills(agent_id)
+
+    def runtime_tools_config(self, agent_id: str) -> dict[str, Any]:
+        config = read_tools_config(self.agent_dir(agent_id))
+        config["custom_tools"] = decrypt_custom_tools(self.cipher, config.get("custom_tools", []))
+        config["mcp_servers"] = decrypt_mcp_servers(self.cipher, config.get("mcp_servers", []))
+        return config
+
+    def get_agent_tools(self, agent_id: str) -> AgentToolsOut:
+        self.get_agent_row(agent_id)
+        agent_dir = self.agent_dir(agent_id)
+        raw = ensure_tools_config(agent_dir)
+        custom_plain = decrypt_custom_tools(self.cipher, raw.get("custom_tools", []))
+        servers_plain = decrypt_mcp_servers(self.cipher, raw.get("mcp_servers", []))
+        return AgentToolsOut(
+            agent_id=agent_id,
+            config_path=str(tools_config_path(agent_dir)),
+            builtin_tools=list(BUILTIN_TOOL_NAMES),
+            custom_tools=[
+                CustomToolIn.model_validate(item) for item in mask_custom_tools(custom_plain)
+            ],
+            mcp_servers=[
+                McpServerIn.model_validate(item) for item in mask_mcp_servers(servers_plain)
+            ],
+        )
+
+    def update_agent_tools(self, agent_id: str, payload: AgentToolsUpdateIn) -> AgentToolsOut:
+        agent_dir = self.agent_dir(agent_id)
+        existing_raw = ensure_tools_config(agent_dir)
+        existing_custom = decrypt_custom_tools(self.cipher, existing_raw.get("custom_tools", []))
+        existing_servers = decrypt_mcp_servers(self.cipher, existing_raw.get("mcp_servers", []))
+        reserved = set(BUILTIN_TOOL_NAMES)
+        custom_items: list[dict[str, Any]] = []
+        seen_tools: set[str] = set()
+        for item in payload.custom_tools:
+            data = item.model_dump()
+            if item.name in seen_tools:
+                raise ApiError(
+                    code="validation", message=f"自定义工具名称重复: {item.name}", status_code=422
+                )
+            seen_tools.add(item.name)
+            try:
+                validate_custom_tool(data, reserved_names=reserved)
+            except ValueError as exc:
+                raise ApiError(code="validation", message=str(exc), status_code=422) from exc
+            custom_items.append(data)
+        server_items: list[dict[str, Any]] = []
+        seen_servers: set[str] = set()
+        for item in payload.mcp_servers:
+            data = item.model_dump()
+            if item.name in seen_servers:
+                raise ApiError(
+                    code="validation", message=f"MCP Server 名称重复: {item.name}", status_code=422
+                )
+            seen_servers.add(item.name)
+            try:
+                validate_mcp_server(data)
+            except ValueError as exc:
+                raise ApiError(code="validation", message=str(exc), status_code=422) from exc
+            server_items.append(data)
+        config = {
+            "schemaVersion": 1,
+            "custom_tools": encrypt_custom_tools(self.cipher, custom_items, existing_custom),
+            "mcp_servers": encrypt_mcp_servers(self.cipher, server_items, existing_servers),
+        }
+        write_tools_config(agent_dir, config)
+        return self.get_agent_tools(agent_id)
+
+    def test_agent_mcp(self, agent_id: str, server_name: str) -> McpTestOut:
+        self.get_agent_row(agent_id)
+        raw = read_tools_config(self.agent_dir(agent_id))
+        servers = decrypt_mcp_servers(self.cipher, raw.get("mcp_servers", []))
+        target = next(
+            (
+                item
+                for item in servers
+                if isinstance(item, dict) and item.get("name") == server_name
+            ),
+            None,
+        )
+        if target is None:
+            raise ApiError(code="not_found", message="MCP Server 不存在", status_code=404)
+        result = test_mcp_server(target)
+        return McpTestOut(**result)
+
+    def reset_agent_template(self, agent_id: str) -> AgentDetailOut:
+        row = self.get_agent_row(agent_id)
+        template_id = row["template_id"]
+        if not template_id:
+            raise ApiError(
+                code="validation",
+                message="该 Agent 没有来源模板，无法恢复模板默认配置",
+                status_code=422,
+            )
+        template = self.get_template_row(str(template_id))
+        template_config = json.loads(template["config_json"])
+        config = self.read_agent_config(agent_id)
+        current_prompt = config.get("system_prompt")
+        current_prompt = str(current_prompt) if current_prompt is not None else ""
+        system_prompt = str(template_config.get("system_prompt", ""))
+        history = config.get("system_prompt_history")
+        prompt_history = list(history) if isinstance(history, list) else []
+        if current_prompt and current_prompt != system_prompt:
+            if not prompt_history or (
+                isinstance(prompt_history[-1], dict)
+                and prompt_history[-1].get("content") != current_prompt
+            ):
+                prompt_history.append({"content": current_prompt, "saved_at": _now()})
+            prompt_history = prompt_history[-20:]
+        config["system_prompt"] = system_prompt
+        config["system_prompt_history"] = prompt_history
+        raw_template_skills = template_config.get("skills")
+        config["skills"] = (
+            [str(item) for item in raw_template_skills]
+            if isinstance(raw_template_skills, list)
+            else []
+        )
+        raw_template_tools = template_config.get("tools")
+        if isinstance(raw_template_tools, list):
+            config["tools"] = [str(item) for item in raw_template_tools]
+        config["template_id"] = str(template["id"])
+        config["template_version"] = str(template["version"])
+        self._materialize_template_skills(
+            self.skills_dir(agent_id), template_config, str(template["id"])
+        )
+        tools_config = ensure_tools_config(self.agent_dir(agent_id))
+        template_custom_tools = template_config.get("custom_tools")
+        tools_config["custom_tools"] = (
+            copy.deepcopy(template_custom_tools) if isinstance(template_custom_tools, list) else []
+        )
+        write_tools_config(self.agent_dir(agent_id), tools_config)
+        self._agent_config_path(row).write_text(
+            json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        with self.db.connection() as conn:
+            conn.execute(
+                "UPDATE agents SET template_version=?, updated_at=? WHERE id=?",
+                (str(template["version"]), _now(), agent_id),
+            )
+            conn.commit()
+        return self.get_agent_detail(agent_id)
 
     # -- workspaces ---------------------------------------------------------
 

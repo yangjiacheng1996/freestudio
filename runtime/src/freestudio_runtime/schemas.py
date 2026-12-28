@@ -182,6 +182,127 @@ class TemplateOut(ApiModel):
     version: str
     description: str
     config: dict[str, Any]
+    kind: str = "builtin"
+    source_template_id: str | None = None
+
+
+class TemplateForkIn(ApiModel):
+    name: str = Field(min_length=1, max_length=128)
+    description: str | None = Field(default=None, max_length=1024)
+
+
+class TemplateUpdateIn(ApiModel):
+    name: str | None = Field(default=None, min_length=1, max_length=128)
+    description: str | None = Field(default=None, max_length=1024)
+    config: dict[str, Any] | None = None
+
+
+class AgentCloneIn(ApiModel):
+    name: str = Field(min_length=1, max_length=128)
+
+
+class SkillOut(ApiModel):
+    name: str
+    description: str
+    pack: str
+    path: str
+    enabled: bool
+    valid: bool = True
+    error: str | None = None
+
+
+class SkillPackOut(ApiModel):
+    name: str
+    skills: list[str]
+    enabled: int
+    total: int
+
+
+class SkillsOut(ApiModel):
+    agent_id: str
+    skills_dir: str
+    enabled: list[str]
+    skills: list[SkillOut]
+    packs: list[SkillPackOut]
+
+
+class SkillsUpdateIn(ApiModel):
+    enabled: list[str] = Field(default_factory=list, max_length=200)
+
+
+class SkillUpsertIn(ApiModel):
+    name: str = Field(min_length=1, max_length=64)
+    description: str = Field(min_length=1, max_length=512)
+    body: str = Field(min_length=1, max_length=100_000)
+    pack: str = Field(default="custom", min_length=1, max_length=64)
+    enabled: bool = True
+
+
+class McpServerIn(ApiModel):
+    name: str = Field(min_length=1, max_length=32)
+    description: str = Field(default="", max_length=1024)
+    transport: Literal["stdio", "http"] = "stdio"
+    command: str = Field(default="", max_length=1024)
+    args: list[str] = Field(default_factory=list, max_length=100)
+    env: dict[str, str] = Field(default_factory=dict)
+    cwd: str | None = Field(default=None, max_length=4096)
+    url: str = Field(default="", max_length=2048)
+    headers: dict[str, str] = Field(default_factory=dict)
+    timeout: float = Field(default=30.0, gt=0, le=300)
+    enabled: bool = False
+
+    @model_validator(mode="after")
+    def validate_transport(self) -> McpServerIn:
+        if self.transport == "stdio" and not self.command.strip():
+            raise ValueError("stdio MCP Server 必须填写 command")
+        if self.transport == "http" and not self.url.startswith(("http://", "https://")):
+            raise ValueError("HTTP MCP Server URL 必须以 http:// 或 https:// 开头")
+        return self
+
+
+class CustomToolHttpIn(ApiModel):
+    method: Literal["GET", "POST", "PUT", "PATCH", "DELETE"] = "POST"
+    url: str = Field(default="", max_length=2048)
+    headers: dict[str, str] = Field(default_factory=dict)
+    timeout: float = Field(default=20.0, gt=0, le=120)
+
+
+class CustomToolPythonIn(ApiModel):
+    function: str = Field(default="run", min_length=1, max_length=128)
+    code: str = Field(default="", max_length=100_000)
+    timeout: float = Field(default=15.0, gt=0, le=120)
+
+
+class CustomToolIn(ApiModel):
+    name: str = Field(min_length=1, max_length=48)
+    description: str = Field(min_length=1, max_length=1024)
+    kind: Literal["http", "python"]
+    enabled: bool = True
+    trusted: bool = False
+    input_schema: dict[str, Any] = Field(default_factory=dict)
+    http: CustomToolHttpIn | None = None
+    python: CustomToolPythonIn | None = None
+
+
+class AgentToolsOut(ApiModel):
+    agent_id: str
+    config_path: str
+    builtin_tools: list[str] = Field(default_factory=list)
+    custom_tools: list[CustomToolIn] = Field(default_factory=list)
+    mcp_servers: list[McpServerIn] = Field(default_factory=list)
+
+
+class AgentToolsUpdateIn(ApiModel):
+    custom_tools: list[CustomToolIn] = Field(default_factory=list, max_length=100)
+    mcp_servers: list[McpServerIn] = Field(default_factory=list, max_length=50)
+
+
+class McpTestOut(ApiModel):
+    ok: bool
+    server: str
+    tools: list[str] = Field(default_factory=list)
+    message: str = ""
+    latency_ms: int = 0
 
 
 class SystemPromptVersionOut(ApiModel):
@@ -229,6 +350,8 @@ class AgentDetailOut(AgentOut):
     local_only: bool = False
     system_prompt: str
     template_system_prompt: str
+    template_latest_version: str | None = None
+    template_update_available: bool = False
     system_prompt_history: list[SystemPromptVersionOut] = Field(default_factory=list)
     workspace_kind: Literal["default", "external"] = "default"
     workspace_path: str = ""

@@ -25,9 +25,12 @@ from .instance import InstanceIdentity, load_or_create_instance
 from .providers import ProviderService
 from .runner import AgentRunner
 from .schemas import (
+    AgentCloneIn,
     AgentCreate,
     AgentDetailOut,
     AgentOut,
+    AgentToolsOut,
+    AgentToolsUpdateIn,
     AgentUpdate,
     ClipboardWriteIn,
     ClipboardWriteOut,
@@ -39,6 +42,7 @@ from .schemas import (
     HealthOut,
     InteractionOut,
     InteractionReplyIn,
+    McpTestOut,
     MessageOut,
     ModelCreate,
     ModelOut,
@@ -59,9 +63,14 @@ from .schemas import (
     SessionRevertOut,
     SessionRevertStageIn,
     SessionUpdate,
+    SkillsOut,
+    SkillsUpdateIn,
+    SkillUpsertIn,
     StorageOut,
     SubagentSessionOut,
+    TemplateForkIn,
     TemplateOut,
+    TemplateUpdateIn,
     ToolCallOut,
     ToolPermissionsOut,
     ToolPermissionsUpdate,
@@ -125,7 +134,7 @@ def create_app(
     db.migrate()
     cipher = CredentialCipher(identity.token)
     providers = ProviderService(db, cipher)
-    agents = AgentService(db, paths)
+    agents = AgentService(db, paths, cipher)
     agents.seed_builtin_templates()
     runner = AgentRunner(db, paths, agents, providers)
     auth_guard = AuthGuard(instance_id=identity.instance_id, token=identity.token)
@@ -431,6 +440,40 @@ def create_app(
         return agent_service.list_templates()
 
     @app.post(
+        "/api/v1/templates/{template_id}/fork",
+        response_model=TemplateOut,
+        status_code=status.HTTP_201_CREATED,
+        dependencies=[Depends(_require_auth)],
+    )
+    def fork_template(
+        template_id: str,
+        payload: TemplateForkIn,
+        agent_service: AgentServiceDep,
+    ) -> TemplateOut:
+        return agent_service.fork_template(template_id, payload)
+
+    @app.patch(
+        "/api/v1/templates/{template_id}",
+        response_model=TemplateOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def update_template(
+        template_id: str,
+        payload: TemplateUpdateIn,
+        agent_service: AgentServiceDep,
+    ) -> TemplateOut:
+        return agent_service.update_template(template_id, payload)
+
+    @app.delete(
+        "/api/v1/templates/{template_id}",
+        status_code=status.HTTP_204_NO_CONTENT,
+        dependencies=[Depends(_require_auth)],
+    )
+    def delete_template(template_id: str, agent_service: AgentServiceDep) -> Response:
+        agent_service.delete_template(template_id)
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    @app.post(
         "/api/v1/agents",
         response_model=AgentOut,
         status_code=status.HTTP_201_CREATED,
@@ -455,6 +498,19 @@ def create_app(
     def get_agent(agent_id: str, agent_service: AgentServiceDep) -> AgentOut:
         return agent_service.get_agent(agent_id)
 
+    @app.post(
+        "/api/v1/agents/{agent_id}/clone",
+        response_model=AgentOut,
+        status_code=status.HTTP_201_CREATED,
+        dependencies=[Depends(_require_auth)],
+    )
+    def clone_agent(
+        agent_id: str,
+        payload: AgentCloneIn,
+        agent_service: AgentServiceDep,
+    ) -> AgentOut:
+        return agent_service.clone_agent(agent_id, payload)
+
     @app.get(
         "/api/v1/agents/{agent_id}/config",
         response_model=AgentDetailOut,
@@ -474,6 +530,91 @@ def create_app(
         agent_service: AgentServiceDep,
     ) -> AgentDetailOut:
         return agent_service.update_agent(agent_id, payload)
+
+    @app.post(
+        "/api/v1/agents/{agent_id}/reset-template",
+        response_model=AgentDetailOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def reset_agent_template(agent_id: str, agent_service: AgentServiceDep) -> AgentDetailOut:
+        return agent_service.reset_agent_template(agent_id)
+
+    @app.get(
+        "/api/v1/agents/{agent_id}/skills",
+        response_model=SkillsOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def get_agent_skills(agent_id: str, agent_service: AgentServiceDep) -> SkillsOut:
+        return agent_service.get_agent_skills(agent_id)
+
+    @app.put(
+        "/api/v1/agents/{agent_id}/skills",
+        response_model=SkillsOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def update_agent_skills(
+        agent_id: str,
+        payload: SkillsUpdateIn,
+        agent_service: AgentServiceDep,
+    ) -> SkillsOut:
+        return agent_service.update_agent_skills(agent_id, payload)
+
+    @app.post(
+        "/api/v1/agents/{agent_id}/skills",
+        response_model=SkillsOut,
+        status_code=status.HTTP_201_CREATED,
+        dependencies=[Depends(_require_auth)],
+    )
+    def upsert_agent_skill(
+        agent_id: str,
+        payload: SkillUpsertIn,
+        agent_service: AgentServiceDep,
+    ) -> SkillsOut:
+        return agent_service.upsert_agent_skill(agent_id, payload)
+
+    @app.delete(
+        "/api/v1/agents/{agent_id}/skills/{skill_name}",
+        response_model=SkillsOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def delete_agent_skill(
+        agent_id: str,
+        skill_name: str,
+        agent_service: AgentServiceDep,
+    ) -> SkillsOut:
+        return agent_service.delete_agent_skill(agent_id, skill_name)
+
+    @app.get(
+        "/api/v1/agents/{agent_id}/tools",
+        response_model=AgentToolsOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def get_agent_tools(agent_id: str, agent_service: AgentServiceDep) -> AgentToolsOut:
+        return agent_service.get_agent_tools(agent_id)
+
+    @app.put(
+        "/api/v1/agents/{agent_id}/tools",
+        response_model=AgentToolsOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def update_agent_tools(
+        agent_id: str,
+        payload: AgentToolsUpdateIn,
+        agent_service: AgentServiceDep,
+    ) -> AgentToolsOut:
+        return agent_service.update_agent_tools(agent_id, payload)
+
+    @app.post(
+        "/api/v1/agents/{agent_id}/mcp/{server_name}/test",
+        response_model=McpTestOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def test_agent_mcp(
+        agent_id: str,
+        server_name: str,
+        agent_service: AgentServiceDep,
+    ) -> McpTestOut:
+        return agent_service.test_agent_mcp(agent_id, server_name)
 
     @app.get(
         "/api/v1/agents/{agent_id}/workspace",

@@ -56,6 +56,7 @@ from .context import (
 )
 from .db import Database
 from .errors import ApiError
+from .extensions import build_custom_tools, build_mcp_tools, build_skills_middleware
 from .permissions import (
     AuditingPermissionPolicyMiddleware,
     build_analyzers,
@@ -238,6 +239,8 @@ class AgentRunner:
         self._suppress_reports: set[str] = set()
         self._main_workers: set[str] = set()
         self._main_worker_lock = threading.RLock()
+        self._extension_closers: dict[tuple[str, str], list[Any]] = {}
+        self._run_tool_sources: dict[tuple[str, str], dict[str, str]] = {}
         try:
             max_concurrent = int(os.environ.get("FREESTUDIO_MAX_CONCURRENT_RUNS", "4"))
         except ValueError:
@@ -245,6 +248,13 @@ class AgentRunner:
         self._run_slots = threading.BoundedSemaphore(max(1, max_concurrent))
 
     def close(self) -> None:
+        for closers in list(self._extension_closers.values()):
+            for close in closers:
+                try:
+                    close()
+                except Exception:
+                    pass
+        self._extension_closers.clear()
         self._checkpoint_conn.close()
 
     def _session_lock(self, session_id: str) -> threading.RLock:
@@ -605,6 +615,55 @@ class AgentRunner:
             run_id,
         )
 
+    def _record_extension_error(
+        self, session_id: str | None, run_id: str | None, messages: list[str]
+    ) -> None:
+        if not messages:
+            return
+        for message in messages:
+            logger.warning(
+                "tool.extension_error session=%s run=%s message=%s",
+                session_id,
+                run_id,
+                message,
+            )
+        if not session_id or not run_id:
+            return
+        text = "；".join(messages)
+        with self.db.connection() as conn:
+            rows = conn.execute(
+                "SELECT content_json FROM messages WHERE session_id=? AND run_id=? "
+                "AND role='notice'",
+                (session_id, run_id),
+            ).fetchall()
+        for row in rows:
+            try:
+                content = json.loads(row["content_json"])
+            except (TypeError, json.JSONDecodeError):
+                continue
+            if (
+                isinstance(content, dict)
+                and content.get("notice_kind") == "tool_extension_error"
+                and str(content.get("text") or "") == text
+            ):
+                return
+        self._append_message(
+            session_id,
+            "notice",
+            {
+                "type": "notice",
+                "text": text,
+                "notice_kind": "tool_extension_error",
+            },
+            run_id,
+        )
+        self._append_event(
+            session_id,
+            "tool.extension_error",
+            {"messages": messages},
+            run_id,
+        )
+
     def build_agent(
         self,
         agent_config: dict[str, Any],
@@ -667,6 +726,12 @@ class AgentRunner:
                     FreestudioAskUserQuestionMiddleware(),
                 ]
             )
+            if agent_id:
+                skills_middleware, _records = build_skills_middleware(
+                    self.agents.skills_dir(agent_id), agent_config
+                )
+                if skills_middleware is not None:
+                    base_middleware.append(skills_middleware)
             if session_id is not None and can_delegate:
                 definitions = resolve_subagent_definitions(agent_config)
                 parent_model_pk = str(model_row["id"])
@@ -730,6 +795,31 @@ class AgentRunner:
                 'with a <background-result kind="subagent"> message; do not poll them.'
             )
         tools = make_browser_tools(workspace) if tool_calling_enabled else []
+        extension_sources: dict[str, str] = {}
+        mcp_closers: list[Any] = []
+        extension_errors: list[str] = []
+        if tool_calling_enabled and agent_id:
+            try:
+                tools_config = self.agents.runtime_tools_config(agent_id)
+            except Exception as exc:
+                tools_config = {"custom_tools": [], "mcp_servers": []}
+                extension_errors.append(f"读取工具扩展配置失败: {type(exc).__name__}: {exc}")
+            custom_tools, custom_sources = build_custom_tools(tools_config, workspace)
+            mcp_tools, mcp_sources, mcp_closers, mcp_errors = build_mcp_tools(tools_config)
+            tools = [*tools, *custom_tools, *mcp_tools]
+            extension_sources.update(custom_sources)
+            extension_sources.update(mcp_sources)
+            for error in mcp_errors:
+                extension_errors.append(
+                    f"MCP Server {error.get('server', '')} 连接失败: {error.get('message', '')}"
+                )
+            if extension_errors:
+                self._record_extension_error(session_id, run_id, extension_errors)
+            run_key = (session_id or "", run_id or f"adhoc-{uuid.uuid4().hex[:8]}")
+            if extension_sources:
+                self._run_tool_sources[run_key] = extension_sources
+            if mcp_closers:
+                self._extension_closers[run_key] = mcp_closers
         allowed_raw = agent_config.get("_allowed_tools")
         allowed_tools = (
             {str(item) for item in allowed_raw} if isinstance(allowed_raw, (list, tuple)) else None
@@ -1118,7 +1208,11 @@ class AgentRunner:
 
     @staticmethod
     def _tool_result_render(
-        tool_name: str, args: dict[str, Any], content: str, status: str
+        tool_name: str,
+        args: dict[str, Any],
+        content: str,
+        status: str,
+        source: str | None = None,
     ) -> dict[str, Any]:
         if tool_name in ("run_command", "run_background_command", "wait_background_command"):
             render_type = "terminal"
@@ -1155,11 +1249,17 @@ class AgentRunner:
         else:
             render_type = "generic"
             payload = {"content": content}
+        if source:
+            payload["source"] = source
         return {
             "type": render_type,
             "version": 1,
             "payload": payload,
-            "raw": {"tool_name": tool_name, "status": status},
+            "raw": {
+                "tool_name": tool_name,
+                "status": status,
+                **({"source": source} if source else {}),
+            },
         }
 
     @staticmethod
@@ -1249,10 +1349,13 @@ class AgentRunner:
                             content = json.dumps(content, ensure_ascii=False)
                         tool_status = str(getattr(tool_message, "status", "success"))
                         status = "completed" if tool_status != "error" else "failed"
+                        source_name = self._run_tool_sources.get((session_id, run_id), {}).get(name)
                         result = {
                             "content": content,
                             "status": tool_status,
-                            "render": self._tool_result_render(name, args, content, tool_status),
+                            "render": self._tool_result_render(
+                                name, args, content, tool_status, source_name
+                            ),
                         }
                     elif call_id == pending_tool_call_id:
                         status = "awaiting_approval"
@@ -2418,6 +2521,7 @@ class AgentRunner:
                 repair_dangling=repair_dangling,
             )
         finally:
+            self._run_tool_sources.pop((session_id, run_id), None)
             self._run_slots.release()
 
     def _execute_run_inner(
@@ -2494,6 +2598,11 @@ class AgentRunner:
                     del self._cancel_events[session_id]
                 if tracker is not None and self._context_trackers.get(session_id) is tracker:
                     del self._context_trackers[session_id]
+            for closer in self._extension_closers.pop((session_id, run_id), []):
+                try:
+                    closer()
+                except Exception:
+                    pass
         if error_to_raise is not None:
             self._permission_decisions.pop((session_id, run_id), None)
             self._on_run_settled(session_id, run_id, settled_state)

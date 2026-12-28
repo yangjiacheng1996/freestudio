@@ -29,6 +29,8 @@ export function EditAgentModal({
   const [saving, setSaving] = useState(false);
   const [name, setName] = useState(agent.name);
   const [templateLabel, setTemplateLabel] = useState("");
+  const [templateLatestVersion, setTemplateLatestVersion] = useState<string | null>(null);
+  const [templateUpdateAvailable, setTemplateUpdateAvailable] = useState(false);
   const [selectedModelPks, setSelectedModelPks] = useState<string[]>([]);
   const [defaultModelPk, setDefaultModelPk] = useState("");
   const [fallbackModelPks, setFallbackModelPks] = useState<string[]>([]);
@@ -75,6 +77,8 @@ export function EditAgentModal({
             ? `${detail.template_id}${detail.template_version ? ` · v${detail.template_version}` : ""}`
             : "自定义",
         );
+        setTemplateLatestVersion(detail.template_latest_version ?? null);
+        setTemplateUpdateAvailable(Boolean(detail.template_update_available));
         setSelectedModelPks(validSelected);
         setDefaultModelPk(
           detail.default_model_pk && validSelected.includes(detail.default_model_pk)
@@ -110,6 +114,26 @@ export function EditAgentModal({
       cancelled = true;
     };
   }, [agent.id, client]);
+
+  async function handleResetTemplate(): Promise<void> {
+    if (
+      !window.confirm(
+        "确认恢复模板默认配置？将恢复系统提示词、模板技能和模板自定义工具到最新版本。",
+      )
+    ) {
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      const detail = await client.resetAgentTemplate(agent.id);
+      await onSaved(detail);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setSaving(false);
+    }
+  }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
@@ -171,7 +195,19 @@ export function EditAgentModal({
           <div className="agent-source-info">
             <span>来源模板：</span>
             <strong>{templateLabel || "自定义"}</strong>
-            <small>模板只读，Agent 可覆盖模型与系统提示词配置</small>
+            <small>
+              {templateUpdateAvailable
+                ? `发现新模板版本 v${templateLatestVersion ?? "?"}，可恢复模板默认配置升级`
+                : "模板只读，Agent 可覆盖模型与系统提示词配置"}
+            </small>
+            <button
+              type="button"
+              className="secondary icon-button"
+              disabled={saving}
+              onClick={() => void handleResetTemplate()}
+            >
+              恢复模板默认配置
+            </button>
           </div>
 
           <AgentModelPicker
