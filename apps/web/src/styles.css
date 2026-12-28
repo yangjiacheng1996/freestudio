@@ -3624,3 +3624,131 @@ button.secondary.danger {
   font-size: 1rem;
   line-height: 1;
 }
+
+
+/* Knowledge base / RAG --------------------------------------------------- */
+.knowledge-layout {
+  display: grid;
+  grid-template-columns: minmax(240px, 300px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.knowledge-list-panel {
+  position: sticky;
+  top: 16px;
+  max-height: calc(100vh - 32px);
+  overflow: auto;
+}
+
+.knowledge-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.knowledge-kb-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+.knowledge-kb-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  text-align: left;
+}
+
+.knowledge-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.knowledge-detail-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.knowledge-detail-head h2 {
+  margin: 0 0 4px;
+}
+
+.knowledge-doc-list,
+.knowledge-search-results,
+.knowledge-chunk-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.knowledge-doc-card.active {
+  border-color: var(--accent, #4f7cff);
+}
+
+.knowledge-chunk,
+.knowledge-search-result,
+.rag-citation {
+  border: 1px solid var(--border, #d7dbe5);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: var(--surface-2, rgba(127, 127, 127, 0.05));
+}
+
+.knowledge-chunk header,
+.knowledge-search-result header,
+.rag-citation header {
+  font-size: 12px;
+  opacity: 0.8;
+  margin-bottom: 6px;
+}
+
+.knowledge-chunk pre,
+.knowledge-search-result pre,
+.rag-citation pre {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: inherit;
+  font-size: 13px;
+}
+
+.remote-consent-warning {
+  border: 1px solid #d98a00;
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: rgba(217, 138, 0, 0.12);
+}
+
+.knowledge-export-json {
+  width: 100%;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+}
+
+.tool-result-rag .rag-citations {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+@media (max-width: 900px) {
+  .knowledge-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .knowledge-list-panel {
+    position: static;
+    max-height: none;
+  }
+}

@@ -186,7 +186,7 @@ v0.1.0 目标是跑通三条验收场景：
 ## 9. 依赖与待评审决策
 
 建议在实现阶段引入并需人类批准的依赖：
-- Python runtime：FastAPI + uvicorn（HTTP/SSE 服务）；SQLite 使用标准库 `sqlite3`（后续记忆阶段加 sqlite-vec）；freechain==0.1.3；
+- Python runtime：FastAPI + uvicorn（HTTP/SSE 服务）；SQLite 使用标准库 `sqlite3`，RAG 索引启用 FTS5 与 sqlite-vec；
 - 前端：React/TypeScript/Vite 已有；状态管理采用 Zustand，样式采用 CSS 变量 + 原生 CSS/CSS Modules；
 - 浏览器自动化：基于 Electron 内置 Chromium 与 BrowserBridge 抽象，不额外打包第二份 Chromium；详见 `v0_1_browser_design.md`。
 
