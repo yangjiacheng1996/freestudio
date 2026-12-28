@@ -35,6 +35,7 @@ from .schemas import (
     ContextCompactOut,
     ContextUsageOut,
     DirectoryListingOut,
+    EventCursorOut,
     HealthOut,
     InteractionOut,
     InteractionReplyIn,
@@ -598,6 +599,20 @@ def create_app(
         session_id: str, agent_service: AgentServiceDep
     ) -> list[SubagentSessionOut]:
         return agent_service.list_child_sessions(session_id)
+
+    @app.get(
+        "/api/v1/sessions/{session_id}/event-cursor",
+        response_model=EventCursorOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def get_session_event_cursor(session_id: str, agent_service: AgentServiceDep) -> EventCursorOut:
+        agent_service.get_session_row(session_id)
+        with db.connection() as conn:
+            row = conn.execute(
+                "SELECT COALESCE(MAX(rowid), 0) AS cursor FROM events WHERE session_id=?",
+                (session_id,),
+            ).fetchone()
+        return EventCursorOut(cursor=int(row["cursor"]) if row is not None else 0)
 
     @app.patch(
         "/api/v1/sessions/{session_id}",
