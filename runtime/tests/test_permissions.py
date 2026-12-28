@@ -262,9 +262,7 @@ def test_standard_run_allows_write_and_audits_decision(tmp_path: Path) -> None:
         assert response.status_code == 200, response.text
         assert response.json()["status"] == "completed"
         assert (workspace / "direct.txt").read_text(encoding="utf-8") == "ok"
-        calls = client.get(
-            f"/api/v1/sessions/{session['id']}/tool-calls", headers=headers
-        ).json()
+        calls = client.get(f"/api/v1/sessions/{session['id']}/tool-calls", headers=headers).json()
         assert calls[0]["permission_action"] == "write"
         assert calls[0]["permission_effect"] == "allow"
         assert calls[0]["permission_resources"] == ["/direct.txt"]
@@ -386,9 +384,7 @@ def test_always_allow_saves_narrow_rule_only_for_matching_resource(tmp_path: Pat
         )
         assert third.status_code == 200, third.text
         assert third.json()["status"] == "interrupted"
-        assert third.json()["interaction"]["request"]["metadata"]["resources"] == [
-            "/notes/b.txt"
-        ]
+        assert third.json()["interaction"]["request"]["metadata"]["resources"] == ["/notes/b.txt"]
 
 
 def test_irreversible_delete_and_sensitive_file_never_offer_always(tmp_path: Path) -> None:
