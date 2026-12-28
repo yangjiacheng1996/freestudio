@@ -112,6 +112,20 @@ export function saveTimelinePreset(preset: TimelinePreset): void {
   }
 }
 
+
+export function timelineMessageVisible(
+  role: string,
+  preset: TimelinePreset,
+): boolean {
+  if (role === "notice") {
+    return timelinePreset(preset).categories.notices.visible;
+  }
+  if (role === "subagent_result") {
+    return timelinePreset(preset).categories.subagents.visible;
+  }
+  return true;
+}
+
 export function timelineCategoryForTool(toolName: string): TimelineCategory {
   if (
     toolName === "run_command" ||
