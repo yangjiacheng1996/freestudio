@@ -50,6 +50,7 @@ import {
   loadTimelinePreset,
   saveTimelinePreset,
   timelineCategoryForTool,
+  timelineMessageVisible,
   timelinePreset,
   TIMELINE_PRESETS,
   type TimelinePreset,
@@ -1452,9 +1453,7 @@ export function App(): ReactElement {
   ]
     .filter((item) => {
       if (item.kind === "message") {
-        return item.message.role === "notice"
-          ? activeTimelinePreset.categories.notices.visible
-          : true;
+        return timelineMessageVisible(item.message.role, timelinePresetId);
       }
       const category = timelineCategoryForTool(item.call.tool_name);
       return activeTimelinePreset.categories[category].visible;
@@ -2023,7 +2022,8 @@ export function App(): ReactElement {
                 onCancel={(reply) => void replyInteraction(interaction.id, reply)}
               />
             ))}
-            {!isSubagentSession ? (
+            {!isSubagentSession &&
+            activeTimelinePreset.categories.subagents.visible ? (
               <SubagentActivityBar
                 children={children}
                 onOpen={(sessionId) => void selectSession(sessionId)}
