@@ -13,6 +13,7 @@ import {
   type ProviderApiModel,
   type RuntimeConnection,
   type SessionApiModel,
+  type SessionModelInfoApiModel,
   type SessionRevertApiModel,
   type SubagentSessionApiModel,
   type TemplateApiModel,
@@ -65,6 +66,13 @@ interface AppState {
   toolCalls: ToolCallApiModel[];
   interactions: InteractionApiModel[];
   contextUsage: ContextUsageApiModel | null;
+  sessionModel: SessionModelInfoApiModel | null;
+  remoteConfirm: {
+    message: string;
+    content: string;
+    images: PromptImageInput[];
+    delivery: "queue" | "steer";
+  } | null;
   runActivity: RunActivityState | null;
   streamDraft: StreamDraftState | null;
   revert: SessionRevertApiModel | null;
@@ -85,6 +93,7 @@ interface AppState {
     modelPks: string[],
     defaultModelPk?: string | null,
     workspacePath?: string | null,
+    options?: { fallbackModelPks?: string[]; localOnly?: boolean },
   ): Promise<void>;
   refreshWorkspace(): Promise<void>;
   deleteAgent(agentId: string): Promise<void>;
@@ -93,7 +102,15 @@ interface AppState {
   deleteSession(sessionId: string): Promise<void>;
   selectSession(sessionId: string): Promise<void>;
   refreshSession(): Promise<void>;
-  sendPrompt(content: string, images?: PromptImageInput[]): Promise<boolean>;
+  refreshSessionModel(): Promise<void>;
+  setSessionModel(modelPk: string | null): Promise<void>;
+  sendPrompt(
+    content: string,
+    images?: PromptImageInput[],
+    options?: { delivery?: "queue" | "steer"; confirmRemote?: boolean },
+  ): Promise<"ok" | "queued" | "confirm_required" | "failed">;
+  confirmRemoteSend(): Promise<void>;
+  cancelRemoteConfirm(): void;
   cancelRun(): Promise<void>;
   compactContext(): Promise<ContextCompactApiModel | null>;
   stageRevert(messageId: string): Promise<SessionRevertApiModel | null>;
@@ -123,6 +140,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   toolCalls: [],
   interactions: [],
   contextUsage: null,
+  sessionModel: null,
+  remoteConfirm: null,
   runActivity: null,
   streamDraft: null,
   revert: null,
@@ -231,6 +250,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         toolCalls: [],
         interactions: [],
         contextUsage: null,
+        sessionModel: null,
+        remoteConfirm: null,
         runActivity: null,
         streamDraft: null,
         revert: null,
@@ -249,6 +270,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       toolCalls: [],
       interactions: [],
       contextUsage: null,
+      sessionModel: null,
+      remoteConfirm: null,
       runActivity: null,
       streamDraft: null,
       revert: null,
@@ -272,7 +295,14 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  async createAgent(name, templateId, modelPks, defaultModelPk, workspacePath) {
+  async createAgent(
+    name,
+    templateId,
+    modelPks,
+    defaultModelPk,
+    workspacePath,
+    options,
+  ) {
     const { client } = get();
     if (!client) {
       return;
@@ -283,6 +313,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         template_id: templateId,
         model_pks: modelPks,
         default_model_pk: defaultModelPk || null,
+        fallback_model_pks: options?.fallbackModelPks ?? [],
+        local_only: options?.localOnly ?? false,
         workspace_path: workspacePath || null,
       });
       await get().refreshAgents();
@@ -400,6 +432,8 @@ export const useAppStore = create<AppState>((set, get) => ({
           toolCalls: [],
           interactions: [],
           contextUsage: null,
+          sessionModel: null,
+          remoteConfirm: null,
           runActivity: null,
           streamDraft: null,
           revert: null,
@@ -502,6 +536,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       toolCalls: [],
       interactions: [],
       contextUsage: null,
+      sessionModel: null,
+      remoteConfirm: null,
       runActivity: null,
       streamDraft: null,
       revert: null,
@@ -622,6 +658,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           if (
             event.type === "session.updated" ||
             event.type === "message.user" ||
+            event.type === "message.injected" ||
             event.type === "interaction.resolved" ||
             event.type === "interaction.cancelled" ||
             event.type === "tool.call.started" ||
@@ -670,6 +707,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         revert,
         currentSession,
         children,
+        sessionModel,
       ] = await Promise.all([
         client.listMessages(activeSessionId),
         client.listToolCalls(activeSessionId),
@@ -679,6 +717,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         client.getSessionRevert(activeSessionId).catch(() => null),
         client.getSession(activeSessionId).catch(() => null),
         client.listChildSessions(activeSessionId).catch(() => []),
+        client.getSessionModel(activeSessionId).catch(() => null),
       ]);
       if (get().activeSessionId !== activeSessionId) {
         return;
@@ -691,6 +730,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         currentSession,
         children,
         contextUsage: contextUsage ?? get().contextUsage,
+        sessionModel: sessionModel ?? get().sessionModel,
         revert,
         error: null,
       });
@@ -699,23 +739,89 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  async sendPrompt(content, images) {
+  async refreshSessionModel() {
     const { client, activeSessionId } = get();
     if (!client || !activeSessionId) {
-      return false;
+      return;
+    }
+    try {
+      const sessionModel = await client.getSessionModel(activeSessionId);
+      if (get().activeSessionId === activeSessionId) {
+        set({ sessionModel });
+      }
+    } catch (error) {
+      set({ error: formatError(error) });
+    }
+  },
+
+  async setSessionModel(modelPk) {
+    const { client, activeSessionId } = get();
+    if (!client || !activeSessionId) {
+      return;
+    }
+    set({ error: null });
+    try {
+      await client.setSessionModel(activeSessionId, modelPk);
+      await get().refreshSession();
+    } catch (error) {
+      set({ error: formatError(error) });
+    }
+  },
+
+  async sendPrompt(content, images, options) {
+    const { client, activeSessionId } = get();
+    if (!client || !activeSessionId) {
+      return "failed";
     }
     set({ sending: true, error: null, runActivity: null, streamDraft: null });
     try {
-      await client.sendPrompt(activeSessionId, { content, images });
+      const result = await client.sendPrompt(activeSessionId, {
+        content,
+        images,
+        delivery: options?.delivery ?? "queue",
+        confirm_remote: options?.confirmRemote ?? false,
+      });
       await get().refreshSession();
       set({ streamDraft: null, runActivity: null });
-      return true;
+      return result.status === "queued" ? "queued" : "ok";
     } catch (error) {
+      if (error instanceof RuntimeApiError && error.code === "privacy.remote_confirmation_required") {
+        set({
+          remoteConfirm: {
+            message: error.message,
+            content,
+            images: images ?? [],
+            delivery: options?.delivery ?? "queue",
+          },
+          streamDraft: null,
+          runActivity: null,
+        });
+        return "confirm_required";
+      }
       set({ error: formatError(error), streamDraft: null, runActivity: null });
-      return false;
+      return "failed";
     } finally {
-      set({ sending: false });
+      set({ sending: false, streamDraft: null, runActivity: null });
     }
+  },
+
+  async confirmRemoteSend() {
+    const pending = get().remoteConfirm;
+    if (!pending) {
+      return;
+    }
+    set({ remoteConfirm: null });
+    const result = await get().sendPrompt(pending.content, pending.images, {
+      confirmRemote: true,
+      delivery: pending.delivery,
+    });
+    if (result === "failed") {
+      set({ remoteConfirm: pending });
+    }
+  },
+
+  cancelRemoteConfirm() {
+    set({ remoteConfirm: null });
   },
 
   async cancelRun() {
