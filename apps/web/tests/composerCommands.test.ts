@@ -4,6 +4,7 @@ import {
   filterSlashCommands,
   parseSlashCommand,
   sessionStatusLabel,
+  slashCommandDraft,
   slashCommandQuery,
 } from "../src/composerCommands";
 
@@ -27,6 +28,15 @@ describe("composer slash commands", () => {
     expect(filterSlashCommands("compact")[0]?.disabled).toBeUndefined();
     expect(filterSlashCommands("model")[0]?.disabled).toBe(true);
     expect(filterSlashCommands("zzz")).toEqual([]);
+  });
+
+  it("builds a draft that completes into the composer without executing", () => {
+    expect(slashCommandDraft("compact")).toBe("/compact ");
+    expect(slashCommandQuery(slashCommandDraft("compact"))).toBeNull();
+    expect(parseSlashCommand(slashCommandDraft("compact"))).toEqual({
+      name: "compact",
+      args: "",
+    });
   });
 
   it("parses sent slash commands without treating normal prompts as commands", () => {
