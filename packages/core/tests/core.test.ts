@@ -151,6 +151,61 @@ describe("core RuntimeClient", () => {
     expect(result.status).toBe("queued");
   });
 
+  it("calls agent extension and template endpoints", async () => {
+    const calls: Array<{ url: string; init?: RequestInit | undefined }> = [];
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url, init });
+      if (url.endsWith("/templates/code/fork")) {
+        return jsonResponse(
+          { id: "tpl_1", name: "Fork", version: "1.0.0", description: "d", config: {} },
+          201,
+          { "x-freestudio-instance": "instance-1" },
+        );
+      }
+      if (url.includes("/skills")) {
+        return jsonResponse(
+          { agent_id: "agt_1", skills_dir: "/tmp/skills", enabled: ["a"], skills: [], packs: [] },
+          200,
+          { "x-freestudio-instance": "instance-1" },
+        );
+      }
+      if (url.includes("/tools")) {
+        return jsonResponse(
+          {
+            agent_id: "agt_1",
+            config_path: "/tmp/tools.json",
+            builtin_tools: [],
+            custom_tools: [],
+            mcp_servers: [],
+          },
+          200,
+          { "x-freestudio-instance": "instance-1" },
+        );
+      }
+      return jsonResponse(
+        { ok: true, server: "demo", tools: ["demo_echo"], message: "ok", latency_ms: 1 },
+        200,
+        { "x-freestudio-instance": "instance-1" },
+      );
+    });
+    const client = new RuntimeClient(
+      { baseUrl: "http://127.0.0.1:20001", instanceId: "instance-1", token: "token-1" },
+      fetchMock as unknown as typeof fetch,
+    );
+    await client.forkTemplate("code", { name: "Fork" });
+    expect(calls[0]?.init?.method).toBe("POST");
+    await client.updateAgentSkills("agt_1", ["a"]);
+    expect(calls[1]?.init?.method).toBe("PUT");
+    expect(JSON.parse(String(calls[1]?.init?.body))).toEqual({ enabled: ["a"] });
+    await client.updateAgentTools("agt_1", { custom_tools: [], mcp_servers: [] });
+    expect(calls[2]?.init?.method).toBe("PUT");
+    const tested = await client.testAgentMcp("agt_1", "demo");
+    expect(tested.tools).toEqual(["demo_echo"]);
+    expect(calls[3]?.url).toBe(
+      "http://127.0.0.1:20001/api/v1/agents/agt_1/mcp/demo/test",
+    );
+  });
+
   it("maps runtime error payloads", async () => {
     const fetchMock = vi.fn(async () =>
       jsonResponse(
