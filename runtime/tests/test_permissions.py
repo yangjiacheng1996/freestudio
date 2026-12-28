@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from freechain.agents.middleware import PermissionAssessment, PermissionEngine, PermissionRule
 from freechain.chat_models import FakeChatModel
 from freechain.messages import AIMessage
+from freechain.tools.base import ToolCallRequest
 
 from freestudio_runtime.app import create_app
 from freestudio_runtime.instance import load_or_create_instance
@@ -158,6 +159,59 @@ def test_shell_analyzer_readonly_boundary_and_guardrails(tmp_path: Path) -> None
     assert _evaluate(workspace, bypass, boundary).effect == "ask"
     assert _evaluate(workspace, bypass, sensitive).effect == "ask"
     assert _evaluate(workspace, bypass, destructive).effect == "ask"
+
+
+def test_workspace_search_read_auto_allowed_and_dynamic_shell_fail_closed(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    standard = {"permission": {"preset": "standard", "rules": []}}
+    strict = {"permission": {"preset": "strict", "rules": []}}
+    analyzers = build_analyzers(workspace)
+
+    def assess(name: str, args: dict) -> PermissionAssessment:
+        return analyzers[name](
+            ToolCallRequest(tool_call={"id": "call_1", "name": name, "args": args}, state={})
+        )
+
+    for pattern in (".", "*", "**/*"):
+        grep = assess("grep_search", {"pattern": pattern, "path": "/"})
+        assert grep.known is True
+        assert grep.resources == ("/", f"pattern:{pattern}")
+        assert _evaluate(workspace, standard, grep).effect == "allow"
+        assert _evaluate(workspace, strict, grep).effect == "allow"
+        glob = assess("glob_search", {"pattern": pattern})
+        assert _evaluate(workspace, standard, glob).effect == "allow"
+        assert _evaluate(workspace, strict, glob).effect == "allow"
+
+    missing_pattern = assess("grep_search", {"path": "/"})
+    assert missing_pattern.known is False
+    missing_decision = _evaluate(workspace, standard, missing_pattern)
+    assert missing_decision.effect == "ask"
+    assert missing_decision.can_save is False
+
+    traversal_pattern = assess("glob_search", {"pattern": "../*"})
+    assert traversal_pattern.boundary is True
+    assert _evaluate(workspace, standard, traversal_pattern).effect == "ask"
+
+    for command in (
+        "python3 -c 'print(2**10)'",
+        'echo hello-from-subagent && python3 -c "print(2**10)"',
+        "bash -c 'rm -rf /'",
+        "node -e 'console.log(1)'",
+    ):
+        shell = analyze_shell_command(command, workspace)
+        assert shell.known is False
+        decision = _evaluate(workspace, standard, shell)
+        assert decision.effect == "ask"
+        assert decision.can_save is False
+
+    reversible_shell = analyze_shell_command("touch note.txt", workspace)
+    assert reversible_shell.known is True
+    reversible_decision = _evaluate(workspace, standard, reversible_shell)
+    assert reversible_decision.effect == "ask"
+    assert reversible_decision.can_save is True
 
 
 def test_always_not_offered_when_saved_rule_would_override_existing_deny() -> None:
