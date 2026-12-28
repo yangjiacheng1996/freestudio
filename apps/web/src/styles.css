@@ -3070,3 +3070,108 @@ button.secondary.danger {
   white-space: pre-wrap;
   word-break: break-word;
 }
+
+/* Section B: Skills, MCP, custom tools and templates */
+.extension-tabs {
+  display: flex;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.8rem;
+}
+
+.extension-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+}
+
+.extension-panel-head,
+.extension-card-head,
+.extension-tools-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.extension-panel-head {
+  justify-content: space-between;
+}
+
+.extension-tools-bar {
+  justify-content: space-between;
+  margin-bottom: 0.5rem;
+}
+
+.extension-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.extension-chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.extension-chip {
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  padding: 0.3rem 0.55rem;
+  background: color-mix(in srgb, var(--panel) 80%, var(--bg));
+}
+
+.extension-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  border: 1px solid var(--border);
+  border-radius: 0.55rem;
+  padding: 0.55rem 0.65rem;
+  background: color-mix(in srgb, var(--panel) 82%, var(--bg));
+}
+
+.extension-card-invalid {
+  border-color: color-mix(in srgb, var(--danger) 55%, var(--border));
+}
+
+.extension-card-head strong {
+  margin-right: auto;
+}
+
+.extension-badge,
+.tool-source-badge {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  padding: 0.05rem 0.45rem;
+  font-size: 0.7rem;
+  border: 1px solid var(--border);
+  color: var(--muted);
+  background: color-mix(in srgb, var(--panel) 70%, var(--bg));
+}
+
+.extension-state {
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+.extension-state.enabled {
+  color: #167a43;
+}
+
+.extension-form {
+  padding: 0.5rem 0 0.25rem;
+}
+
+.extension-template-info {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.tool-source-badge {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--border));
+}

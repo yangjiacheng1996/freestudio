@@ -4,6 +4,7 @@ import { SLASH_COMMANDS, filterSlashCommands } from "../src/composerCommands";
 import {
   TIMELINE_PRESETS,
   timelineCategoryForTool,
+  timelineMessageVisible,
   timelinePreset,
   type TimelineCategory,
 } from "../src/timelinePresets";
@@ -34,6 +35,14 @@ describe("timeline display presets", () => {
     expect(timelinePreset("compact").categories.thinking.visible).toBe(false);
     expect(timelinePreset("detailed").categories.thinking.visible).toBe(true);
     expect(timelinePreset("detailed").categories.thinking.defaultOpen).toBe(false);
+  });
+
+  it("hides subagent report cards and notices in text-only mode", () => {
+    expect(timelineMessageVisible("user", "text-only")).toBe(true);
+    expect(timelineMessageVisible("assistant", "text-only")).toBe(true);
+    expect(timelineMessageVisible("notice", "text-only")).toBe(false);
+    expect(timelineMessageVisible("subagent_result", "text-only")).toBe(false);
+    expect(timelineMessageVisible("subagent_result", "quiet")).toBe(true);
   });
 
   it("maps tool names to activity categories", () => {
