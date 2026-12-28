@@ -675,7 +675,7 @@ function SubagentToolCallCard({
       <div className="subagent-card-desc">{description}</div>
       {child?.status === "waiting_input" ? (
         <div className="subagent-card-alert">
-          子智能体正在等待审批或回答，请打开子会话处理。
+          子智能体正在等待审批或回答，请在主会话中处理（子会话不直接接收人工交互）。
         </div>
       ) : null}
       {summary ? (

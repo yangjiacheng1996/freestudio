@@ -1,9 +1,9 @@
 import type {
   AgentApiModel,
+  PermissionEffect,
+  PermissionPreset,
+  PermissionRuleApiModel,
   RuntimeClient,
-  ToolApprovalMode,
-  ToolPermissionItem,
-  ToolRiskLevel,
 } from "@freestudio/core";
 import { useEffect, useState, type FormEvent, type ReactElement } from "react";
 
@@ -12,29 +12,36 @@ interface ToolPermissionsPageProps {
   agent: AgentApiModel;
 }
 
-const MODE_OPTIONS: Array<{ value: ToolApprovalMode; label: string; description: string }> = [
+const PRESET_OPTIONS: Array<{
+  value: PermissionPreset;
+  label: string;
+  description: string;
+}> = [
+  {
+    value: "standard",
+    label: "标准（推荐）",
+    description:
+      "工作区内只读、可逆写入与可证明只读的 shell 命令自动允许；越界、不可逆、未知或无法解析的操作交给主会话人工审批。",
+  },
   {
     value: "strict",
-    label: "严格模式",
-    description: "只读工具直接执行；写入类和高风险工具每次都需要人工审批。",
-  },
-  {
-    value: "smart",
-    label: "Smart 模式",
-    description: "由模型判断写入类/高风险工具是否可自动执行，不确定或异常时交回人工审批。",
-  },
-  {
-    value: "loose",
-    label: "宽松模式",
-    description: "全部放开，所有工具自动批准；请仅在可信工作区中使用。",
+    label: "严格",
+    description:
+      "除只读（敏感文件除外）与内部规划/交互操作外，其余工具调用都需要主会话人工审批。",
   },
 ];
 
-const RISK_OPTIONS: Array<{ value: ToolRiskLevel; label: string }> = [
-  { value: "read", label: "只读 read" },
-  { value: "write", label: "写入 write" },
-  { value: "high", label: "高风险 high" },
+const EFFECT_OPTIONS: Array<{ value: PermissionEffect; label: string }> = [
+  { value: "allow", label: "allow 允许" },
+  { value: "ask", label: "ask 询问" },
+  { value: "deny", label: "deny 拒绝" },
 ];
+
+const EMPTY_RULE: PermissionRuleApiModel = {
+  action: "",
+  resource: "",
+  effect: "ask",
+};
 
 export function ToolPermissionsPage({
   client,
@@ -42,11 +49,9 @@ export function ToolPermissionsPage({
 }: ToolPermissionsPageProps): ReactElement {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [mode, setMode] = useState<ToolApprovalMode>("strict");
-  const [defaultRisk, setDefaultRisk] = useState<ToolRiskLevel>("high");
-  const [rememberChoices, setRememberChoices] = useState(true);
-  const [tools, setTools] = useState<ToolPermissionItem[]>([]);
-  const [riskLevels, setRiskLevels] = useState<Record<string, ToolRiskLevel>>({});
+  const [preset, setPreset] = useState<PermissionPreset>("standard");
+  const [rules, setRules] = useState<PermissionRuleApiModel[]>([]);
+  const [guardrails, setGuardrails] = useState<PermissionRuleApiModel[]>([]);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -61,13 +66,9 @@ export function ToolPermissionsPage({
         if (cancelled) {
           return;
         }
-        setMode(permissions.mode);
-        setDefaultRisk(permissions.default_risk);
-        setRememberChoices(permissions.remember_choices);
-        setTools(permissions.tools);
-        setRiskLevels(
-          Object.fromEntries(permissions.tools.map((tool) => [tool.name, tool.risk_level])),
-        );
+        setPreset(permissions.preset);
+        setRules(permissions.rules.map((rule) => ({ ...rule })));
+        setGuardrails(permissions.guardrails.map((rule) => ({ ...rule })));
       } catch (caught) {
         if (!cancelled) {
           setError(caught instanceof Error ? caught.message : String(caught));
@@ -83,25 +84,61 @@ export function ToolPermissionsPage({
     };
   }, [agent.id, client]);
 
+  function addRule(): void {
+    setRules((current) => [...current, { ...EMPTY_RULE }]);
+  }
+
+  function updateRule(index: number, patch: Partial<PermissionRuleApiModel>): void {
+    setRules((current) =>
+      current.map((rule, ruleIndex) => (ruleIndex === index ? { ...rule, ...patch } : rule)),
+    );
+  }
+
+  function removeRule(index: number): void {
+    setRules((current) => current.filter((_rule, ruleIndex) => ruleIndex !== index));
+  }
+
+  function moveRule(index: number, direction: -1 | 1): void {
+    setRules((current) => {
+      const target = index + direction;
+      if (target < 0 || target >= current.length) {
+        return current;
+      }
+      const next = [...current];
+      const item = next[index];
+      const swap = next[target];
+      if (!item || !swap) {
+        return current;
+      }
+      next[index] = swap;
+      next[target] = item;
+      return next;
+    });
+  }
+
   async function handleSave(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
     setSaving(true);
     setMessage(null);
     setError(null);
+    const cleaned = rules.map((rule) => ({
+      action: rule.action.trim(),
+      resource: rule.resource.trim(),
+      effect: rule.effect,
+    }));
+    if (cleaned.some((rule) => !rule.action || !rule.resource)) {
+      setError("每条规则的 action 与 resource 都不能为空");
+      setSaving(false);
+      return;
+    }
     try {
       const permissions = await client.updateToolPermissions(agent.id, {
-        mode,
-        default_risk: defaultRisk,
-        remember_choices: rememberChoices,
-        risk_levels: riskLevels,
+        preset,
+        rules: cleaned,
       });
-      setMode(permissions.mode);
-      setDefaultRisk(permissions.default_risk);
-      setRememberChoices(permissions.remember_choices);
-      setTools(permissions.tools);
-      setRiskLevels(
-        Object.fromEntries(permissions.tools.map((tool) => [tool.name, tool.risk_level])),
-      );
+      setPreset(permissions.preset);
+      setRules(permissions.rules.map((rule) => ({ ...rule })));
+      setGuardrails(permissions.guardrails.map((rule) => ({ ...rule })));
       setMessage("工具权限已保存");
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
@@ -114,26 +151,34 @@ export function ToolPermissionsPage({
     <div className="settings-page permissions-page">
       <h2>工具权限</h2>
       <p className="hint">
-        当前 Agent：<strong>{agent.name}</strong>。工具权限按 Agent 持久化，内置工具不可关闭，但可以调整风险等级与审批模式。
+        当前 Agent：<strong>{agent.name}</strong>
+        。权限按本次工具调用的实际行为与资源（action + resource + effect）判定，不再按工具名静态分级；内置工具不可关闭，策略按 Agent 持久化。
       </p>
       {loading ? (
         <p className="hint">正在加载工具权限...</p>
       ) : (
-        <form className="settings-form permissions-form" onSubmit={(event) => void handleSave(event)}>
+        <form
+          className="settings-form permissions-form"
+          onSubmit={(event) => void handleSave(event)}
+        >
           <section className="settings-panel">
-            <h3>审批模式</h3>
+            <h3>预设</h3>
             <div className="permission-mode-list">
-              {MODE_OPTIONS.map((option) => (
+              {PRESET_OPTIONS.map((option) => (
                 <label
                   key={option.value}
-                  className={mode === option.value ? "permission-mode-card active" : "permission-mode-card"}
+                  className={
+                    preset === option.value
+                      ? "permission-mode-card active"
+                      : "permission-mode-card"
+                  }
                 >
                   <input
                     type="radio"
-                    name="permission-mode"
+                    name="permission-preset"
                     value={option.value}
-                    checked={mode === option.value}
-                    onChange={() => setMode(option.value)}
+                    checked={preset === option.value}
+                    onChange={() => setPreset(option.value)}
                   />
                   <span>
                     <strong>{option.label}</strong>
@@ -142,52 +187,103 @@ export function ToolPermissionsPage({
                 </label>
               ))}
             </div>
-            <div className="inline-options">
-              <label className="checkbox-option">
-                <input
-                  type="checkbox"
-                  checked={rememberChoices}
-                  onChange={(event) => setRememberChoices(event.target.checked)}
-                />
-                <span>记住本次会话的审批选择（approve_session / reject_session）</span>
-              </label>
-            </div>
-            <label className="permission-default-risk">
-              未配置工具的默认风险等级
-              <select
-                value={defaultRisk}
-                onChange={(event) => setDefaultRisk(event.target.value as ToolRiskLevel)}
-              >
-                {RISK_OPTIONS.map((risk) => (
-                  <option key={risk.value} value={risk.value}>
-                    {risk.label}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <p className="hint">
+              不可逆操作（删除、移动等）始终需要主会话人工审批，不提供“始终允许”；子智能体继承父会话的预设与规则。
+            </p>
           </section>
 
           <section className="settings-panel">
-            <h3>工具风险等级</h3>
-            <div className="permission-tool-list">
-              {tools.map((tool) => (
-                <div className="permission-tool-row" key={tool.name}>
-                  <span className="permission-tool-name">{tool.name}</span>
-                  <select
-                    value={riskLevels[tool.name] ?? tool.risk_level}
-                    onChange={(event) =>
-                      setRiskLevels((current) => ({
-                        ...current,
-                        [tool.name]: event.target.value as ToolRiskLevel,
-                      }))
-                    }
-                  >
-                    {RISK_OPTIONS.map((risk) => (
-                      <option key={risk.value} value={risk.value}>
-                        {risk.label}
-                      </option>
-                    ))}
-                  </select>
+            <h3>例外规则</h3>
+            <p className="hint">
+              规则按从上到下声明顺序评估，后面的匹配规则优先（last-match-wins）；未匹配或无法解析时默认询问。审批中选择“始终允许”只会保存本次 action + resource 的窄规则，且不能覆盖硬红线。
+            </p>
+            <div className="permission-rule-list">
+              {rules.length === 0 ? (
+                <p className="hint">暂无例外规则，仅使用所选预设。</p>
+              ) : (
+                rules.map((rule, index) => (
+                  <div className="permission-rule-row" key={`rule-${index}`}>
+                    <span className="permission-rule-order">{index + 1}</span>
+                    <input
+                      type="text"
+                      placeholder="action，如 shell / read / write"
+                      value={rule.action}
+                      onChange={(event) => updateRule(index, { action: event.target.value })}
+                      aria-label={`规则 ${index + 1} 的 action`}
+                    />
+                    <input
+                      type="text"
+                      placeholder="resource，如 readonly:* / /workspace/*"
+                      value={rule.resource}
+                      onChange={(event) => updateRule(index, { resource: event.target.value })}
+                      aria-label={`规则 ${index + 1} 的 resource`}
+                    />
+                    <select
+                      value={rule.effect}
+                      onChange={(event) =>
+                        updateRule(index, { effect: event.target.value as PermissionEffect })
+                      }
+                      aria-label={`规则 ${index + 1} 的 effect`}
+                    >
+                      {EFFECT_OPTIONS.map((effect) => (
+                        <option key={effect.value} value={effect.value}>
+                          {effect.label}
+                        </option>
+                      ))}
+                    </select>
+                    <div className="permission-rule-actions">
+                      <button
+                        type="button"
+                        className="icon-button"
+                        onClick={() => moveRule(index, -1)}
+                        disabled={index === 0}
+                        aria-label={`上移规则 ${index + 1}`}
+                      >
+                        ↑
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-button"
+                        onClick={() => moveRule(index, 1)}
+                        disabled={index === rules.length - 1}
+                        aria-label={`下移规则 ${index + 1}`}
+                      >
+                        ↓
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-button danger"
+                        onClick={() => removeRule(index)}
+                        aria-label={`删除规则 ${index + 1}`}
+                      >
+                        删除
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+            <div>
+              <button type="button" className="secondary" onClick={addRule}>
+                添加例外规则
+              </button>
+            </div>
+          </section>
+
+          <section className="settings-panel">
+            <h3>内置硬红线（只读）</h3>
+            <p className="hint">
+              硬红线最后执行且只能收紧，预设、例外规则与已保存的“始终允许”规则都不能绕过。
+            </p>
+            <div className="permission-guardrail-list">
+              {guardrails.map((rule) => (
+                <div
+                  className="permission-guardrail-row"
+                  key={`${rule.action}-${rule.resource}-${rule.effect}`}
+                >
+                  <span className="permission-tool-name">{rule.action}</span>
+                  <span className="permission-guardrail-resource">{rule.resource}</span>
+                  <span className="badge">{rule.effect}</span>
                 </div>
               ))}
             </div>

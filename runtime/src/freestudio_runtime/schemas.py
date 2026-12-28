@@ -262,33 +262,33 @@ class ToolCallOut(ApiModel):
     run_id: str
     tool_name: str
     args: dict[str, Any]
-    risk_level: str
-    approval_mode: str
+    permission_action: str | None = None
+    permission_resources: list[str] = Field(default_factory=list)
+    permission_effect: str | None = None
+    permission_source: str | None = None
+    permission_reason: str | None = None
     status: str
     result: Any | None = None
     started_at: str | None = None
     finished_at: str | None = None
 
 
-class ToolPermissionItem(ApiModel):
-    name: str
-    risk_level: Literal["read", "write", "high"]
-    configurable: bool = True
+class PermissionRuleOut(ApiModel):
+    action: str = Field(min_length=1, max_length=256)
+    resource: str = Field(min_length=1, max_length=1024)
+    effect: Literal["allow", "ask", "deny"]
 
 
 class ToolPermissionsOut(ApiModel):
     agent_id: str
-    mode: Literal["strict", "smart", "loose"]
-    default_risk: Literal["read", "write", "high"]
-    remember_choices: bool
-    tools: list[ToolPermissionItem]
+    preset: Literal["standard", "strict"]
+    rules: list[PermissionRuleOut]
+    guardrails: list[PermissionRuleOut]
 
 
 class ToolPermissionsUpdate(ApiModel):
-    mode: Literal["strict", "smart", "loose"]
-    default_risk: Literal["read", "write", "high"] = "high"
-    remember_choices: bool = True
-    risk_levels: dict[str, Literal["read", "write", "high"]] = Field(default_factory=dict)
+    preset: Literal["standard", "strict"]
+    rules: list[PermissionRuleOut] = Field(default_factory=list, max_length=200)
 
 
 class SessionCreate(ApiModel):
@@ -342,6 +342,9 @@ class InteractionOut(ApiModel):
     response: dict[str, Any] | None = None
     created_at: str
     resolved_at: str | None = None
+    origin_session_id: str | None = None
+    origin_subagent_type: str | None = None
+    origin_subagent_title: str | None = None
 
 
 class InteractionReplyIn(ApiModel):

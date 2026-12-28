@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import threading
 import unicodedata
 import uuid
 from datetime import UTC, datetime
@@ -14,6 +15,11 @@ from typing import Any
 from .config import StoragePaths
 from .db import Database
 from .errors import ApiError
+from .permissions import (
+    normalize_rule_list,
+    permission_config_from_agent,
+    saved_rule_blocked_by_deny,
+)
 from .schemas import (
     AgentCreate,
     AgentDetailOut,
@@ -21,11 +27,11 @@ from .schemas import (
     AgentUpdate,
     DirectoryEntryOut,
     DirectoryListingOut,
+    PermissionRuleOut,
     SessionCreate,
     SessionOut,
     SubagentSessionOut,
     TemplateOut,
-    ToolPermissionItem,
     ToolPermissionsOut,
     ToolPermissionsUpdate,
     WorkspaceOut,
@@ -44,7 +50,7 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
     {
         "id": "code",
         "name": "code",
-        "version": "1.0.0",
+        "version": "1.1.0",
         "config": {
             "description": "编程智能体（默认，核心编码闭环）",
             "system_prompt": (
@@ -66,30 +72,16 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
                 "write_todos",
                 "ask_user_question",
             ],
-            "tool_permission": {
-                "mode": "strict",
-                "default_risk": "high",
-                "risk_levels": {
-                    "ls": "read",
-                    "read_file": "read",
-                    "glob_search": "read",
-                    "grep_search": "read",
-                    "write_todos": "read",
-                    "ask_user_question": "read",
-                    "write_file": "write",
-                    "edit_file": "write",
-                    "delete_file": "high",
-                    "move_file": "high",
-                    "apply_patch": "high",
-                },
-                "remember_choices": True,
+            "permission": {
+                "preset": "standard",
+                "rules": [],
             },
         },
     },
     {
         "id": "general",
         "name": "general",
-        "version": "1.0.0",
+        "version": "1.1.0",
         "config": {
             "description": "非专一用途通用智能体",
             "system_prompt": (
@@ -98,23 +90,16 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
             ),
             "skills": [],
             "tools": ["ls", "read_file", "write_todos", "ask_user_question"],
-            "tool_permission": {
-                "mode": "strict",
-                "default_risk": "high",
-                "risk_levels": {
-                    "ls": "read",
-                    "read_file": "read",
-                    "write_todos": "read",
-                    "ask_user_question": "read",
-                },
-                "remember_choices": True,
+            "permission": {
+                "preset": "standard",
+                "rules": [],
             },
         },
     },
     {
         "id": "office",
         "name": "office",
-        "version": "1.0.0",
+        "version": "1.1.0",
         "config": {
             "description": "办公智能体（docx/xlsx/pptx 等办公任务）",
             "system_prompt": (
@@ -123,24 +108,16 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
             ),
             "skills": [],
             "tools": ["ls", "read_file", "write_file", "write_todos", "ask_user_question"],
-            "tool_permission": {
-                "mode": "strict",
-                "default_risk": "high",
-                "risk_levels": {
-                    "ls": "read",
-                    "read_file": "read",
-                    "write_todos": "read",
-                    "ask_user_question": "read",
-                    "write_file": "write",
-                },
-                "remember_choices": True,
+            "permission": {
+                "preset": "standard",
+                "rules": [],
             },
         },
     },
     {
         "id": "research",
         "name": "research",
-        "version": "1.0.0",
+        "version": "1.1.0",
         "config": {
             "description": "科研、计算与论文相关智能体",
             "system_prompt": (
@@ -149,17 +126,9 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
             ),
             "skills": [],
             "tools": ["ls", "read_file", "write_file", "write_todos", "ask_user_question"],
-            "tool_permission": {
-                "mode": "strict",
-                "default_risk": "high",
-                "risk_levels": {
-                    "ls": "read",
-                    "read_file": "read",
-                    "write_todos": "read",
-                    "ask_user_question": "read",
-                    "write_file": "write",
-                },
-                "remember_choices": True,
+            "permission": {
+                "preset": "standard",
+                "rules": [],
             },
         },
     },
@@ -181,37 +150,20 @@ _COMMON_TEMPLATE_TOOLS = (
     "subagent",
 )
 
-_COMMON_TEMPLATE_RISK_LEVELS = {
-    "run_command": "high",
-    "run_background_command": "high",
-    "wait_background_command": "high",
-    "browser_snapshot": "read",
-    "web_fetch": "read",
-    "web_search": "read",
-    "browser_open": "write",
-    "browser_click": "write",
-    "browser_type": "write",
-    "browser_scroll": "write",
-    "browser_screenshot": "write",
-    "subagent": "read",
-}
-
 for _template in BUILTIN_TEMPLATES:
     _config = _template["config"]
     _tools = _config.setdefault("tools", [])
     for _tool_name in _COMMON_TEMPLATE_TOOLS:
         if _tool_name not in _tools:
             _tools.append(_tool_name)
-    _permission = _config.setdefault("tool_permission", {})
-    _risk_levels = _permission.setdefault("risk_levels", {})
-    for _tool_name, _risk in _COMMON_TEMPLATE_RISK_LEVELS.items():
-        _risk_levels[_tool_name] = _risk
+    _config.setdefault("permission", {"preset": "standard", "rules": []})
 
 
 class AgentService:
     def __init__(self, db: Database, paths: StoragePaths) -> None:
         self.db = db
         self.paths = paths
+        self._permission_lock = threading.RLock()
 
     # -- templates ----------------------------------------------------------
 
@@ -410,105 +362,73 @@ class AgentService:
         data = json.loads(row["config_json"])
         return data if isinstance(data, dict) else {}
 
-    def _knowledge_tool_permissions(
-        self, row: Any, config: dict[str, Any]
-    ) -> tuple[str, str, bool, dict[str, str], list[str]]:
-        with self.db.connection() as conn:
-            template_config = self._template_config(conn, row["template_id"])
-        template_permission = template_config.get("tool_permission")
-        if not isinstance(template_permission, dict):
-            template_permission = {}
-        permission = config.get("tool_permission")
-        if not isinstance(permission, dict):
-            permission = {}
-        mode = str(permission.get("mode") or template_permission.get("mode") or "strict")
-        if mode not in ("strict", "smart", "loose"):
-            mode = "strict"
-        default_risk = str(
-            permission.get("default_risk") or template_permission.get("default_risk") or "high"
-        )
-        if default_risk not in ("read", "write", "high"):
-            default_risk = "high"
-        remember_choices = bool(
-            permission.get(
-                "remember_choices",
-                template_permission.get("remember_choices", True),
-            )
-        )
-        risk_levels: dict[str, str] = {}
-        for source in (template_permission, permission):
-            raw_levels = source.get("risk_levels")
-            if isinstance(raw_levels, dict):
-                for name, level in raw_levels.items():
-                    if isinstance(name, str) and level in ("read", "write", "high"):
-                        risk_levels[name] = str(level)
-        names: list[str] = []
-        for source in (
-            template_config.get("tools"),
-            config.get("tools"),
-            list(risk_levels.keys()),
-        ):
-            if isinstance(source, list):
-                for name in source:
-                    if isinstance(name, str) and name not in names:
-                        names.append(name)
-        return mode, default_risk, remember_choices, risk_levels, names
+    def _agent_config_path(self, row: Any) -> Path:
+        return self.paths.root / str(row["config_path"]) / "agent.json"
 
-    def get_tool_permissions(self, agent_id: str) -> ToolPermissionsOut:
-        row = self.get_agent_row(agent_id)
-        config = self.read_agent_config(agent_id)
-        mode, default_risk, remember_choices, risk_levels, names = self._knowledge_tool_permissions(
-            row, config
-        )
-        tools = [
-            ToolPermissionItem(
-                name=name,
-                risk_level=risk_levels.get(name, default_risk),  # type: ignore[arg-type]
-                configurable=True,
-            )
-            for name in names
-        ]
+    @staticmethod
+    def _permission_out(agent_id: str, config: dict[str, Any]) -> ToolPermissionsOut:
+        cfg = permission_config_from_agent(config)
         return ToolPermissionsOut(
             agent_id=agent_id,
-            mode=mode,  # type: ignore[arg-type]
-            default_risk=default_risk,  # type: ignore[arg-type]
-            remember_choices=remember_choices,
-            tools=tools,
+            preset=cfg["preset"],
+            rules=[PermissionRuleOut(**item) for item in cfg["rules"]],
+            guardrails=[PermissionRuleOut(**item) for item in cfg["guardrails"]],
         )
+
+    def get_tool_permissions(self, agent_id: str) -> ToolPermissionsOut:
+        self.get_agent_row(agent_id)
+        config = self.read_agent_config(agent_id)
+        return self._permission_out(agent_id, config)
 
     def update_tool_permissions(
         self, agent_id: str, payload: ToolPermissionsUpdate
     ) -> ToolPermissionsOut:
         row = self.get_agent_row(agent_id)
-        config = self.read_agent_config(agent_id)
-        _mode, _default_risk, _remember, _risk_levels, names = self._knowledge_tool_permissions(
-            row, config
-        )
-        unknown = [name for name in payload.risk_levels if name not in names]
-        if unknown:
-            raise ApiError(
-                code="validation",
-                message=f"未知工具: {', '.join(sorted(unknown))}",
-                status_code=422,
-            )
-        permission = config.get("tool_permission")
-        if not isinstance(permission, dict):
-            permission = {}
-        existing_levels = permission.get("risk_levels")
-        levels = dict(existing_levels) if isinstance(existing_levels, dict) else {}
-        levels.update(payload.risk_levels)
-        permission.update(
-            {
-                "mode": payload.mode,
-                "default_risk": payload.default_risk,
-                "remember_choices": payload.remember_choices,
-                "risk_levels": levels,
+        try:
+            rules = normalize_rule_list([rule.model_dump() for rule in payload.rules])
+        except ValueError as exc:
+            raise ApiError(code="validation", message=str(exc), status_code=422) from exc
+        with self._permission_lock:
+            config = self.read_agent_config(agent_id)
+            config["permission"] = {
+                "preset": payload.preset,
+                "rules": rules,
             }
-        )
-        config["tool_permission"] = permission
-        path = self.paths.root / str(row["config_path"]) / "agent.json"
-        path.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
-        return self.get_tool_permissions(agent_id)
+            config.pop("tool_permission", None)
+            self._agent_config_path(row).write_text(
+                json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+        return self._permission_out(agent_id, config)
+
+    def append_permission_rules(
+        self, agent_id: str, rules: list[dict[str, str]]
+    ) -> ToolPermissionsOut:
+        """Append narrow ``allow`` rules saved by the human approval flow."""
+        row = self.get_agent_row(agent_id)
+        normalized = normalize_rule_list(rules)
+        for rule in normalized:
+            if rule["effect"] != "allow" or rule["resource"] == "*":
+                raise ValueError("saved permission rules must be narrow allow rules")
+        with self._permission_lock:
+            config = self.read_agent_config(agent_id)
+            cfg = permission_config_from_agent(config)
+            existing = list(cfg["rules"])
+            for rule in normalized:
+                if saved_rule_blocked_by_deny(rule["action"], rule["resource"], existing):
+                    raise ValueError("saved permission rule is blocked by an existing deny rule")
+                if rule not in existing:
+                    existing.append(rule)
+            if len(existing) > 200:
+                raise ValueError("permission rules cannot exceed 200 entries")
+            config["permission"] = {
+                "preset": cfg["preset"],
+                "rules": existing,
+            }
+            config.pop("tool_permission", None)
+            self._agent_config_path(row).write_text(
+                json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+        return self._permission_out(agent_id, config)
 
     def update_agent(self, agent_id: str, payload: AgentUpdate) -> AgentDetailOut:
         row = self.get_agent_row(agent_id)

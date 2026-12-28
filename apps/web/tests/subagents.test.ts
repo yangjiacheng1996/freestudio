@@ -31,8 +31,11 @@ const call: ToolCallApiModel = {
   run_id: "run_1",
   tool_name: "subagent",
   args: { agent: "explore", description: "探索代码", prompt: "查找文件" },
-  risk_level: "read",
-  approval_mode: "strict",
+  permission_action: "subagent",
+  permission_resources: ["explore"],
+  permission_effect: "allow",
+  permission_source: "preset",
+  permission_reason: "preset allows subagent delegation",
   status: "completed",
   result: {
     content: JSON.stringify({
