@@ -30,18 +30,23 @@ from .schemas import (
     AgentDetailOut,
     AgentOut,
     AgentToolsOut,
-    AgentToolsUpdateIn,
     AgentUpdate,
     ClipboardWriteIn,
     ClipboardWriteOut,
     ContextCompactIn,
     ContextCompactOut,
     ContextUsageOut,
+    CustomToolFileIn,
+    CustomToolTrustIn,
     DirectoryListingOut,
     EventCursorOut,
     HealthOut,
     InteractionOut,
     InteractionReplyIn,
+    McpConfigOut,
+    McpConfigUpdateIn,
+    McpServerStatusOut,
+    McpServerToggleIn,
     McpTestOut,
     MessageOut,
     ModelCreate,
@@ -592,17 +597,85 @@ def create_app(
     def get_agent_tools(agent_id: str, agent_service: AgentServiceDep) -> AgentToolsOut:
         return agent_service.get_agent_tools(agent_id)
 
-    @app.put(
-        "/api/v1/agents/{agent_id}/tools",
+    @app.post(
+        "/api/v1/agents/{agent_id}/tools/files",
+        response_model=AgentToolsOut,
+        status_code=status.HTTP_201_CREATED,
+        dependencies=[Depends(_require_auth)],
+    )
+    def upsert_agent_tool_file(
+        agent_id: str,
+        payload: CustomToolFileIn,
+        agent_service: AgentServiceDep,
+    ) -> AgentToolsOut:
+        return agent_service.upsert_agent_tool_file(agent_id, payload)
+
+    @app.delete(
+        "/api/v1/agents/{agent_id}/tools/files/{file_name}",
         response_model=AgentToolsOut,
         dependencies=[Depends(_require_auth)],
     )
-    def update_agent_tools(
+    def delete_agent_tool_file(
         agent_id: str,
-        payload: AgentToolsUpdateIn,
+        file_name: str,
         agent_service: AgentServiceDep,
     ) -> AgentToolsOut:
-        return agent_service.update_agent_tools(agent_id, payload)
+        return agent_service.delete_agent_tool_file(agent_id, file_name)
+
+    @app.put(
+        "/api/v1/agents/{agent_id}/tools/trust",
+        response_model=AgentToolsOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def update_agent_tool_trust(
+        agent_id: str,
+        payload: CustomToolTrustIn,
+        agent_service: AgentServiceDep,
+    ) -> AgentToolsOut:
+        return agent_service.update_agent_tool_trust(agent_id, payload)
+
+    @app.get(
+        "/api/v1/agents/{agent_id}/mcp",
+        response_model=McpConfigOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def get_agent_mcp(agent_id: str, agent_service: AgentServiceDep) -> McpConfigOut:
+        return agent_service.get_agent_mcp(agent_id)
+
+    @app.put(
+        "/api/v1/agents/{agent_id}/mcp",
+        response_model=McpConfigOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def update_agent_mcp(
+        agent_id: str,
+        payload: McpConfigUpdateIn,
+        agent_service: AgentServiceDep,
+    ) -> McpConfigOut:
+        return agent_service.update_agent_mcp(agent_id, payload)
+
+    @app.get(
+        "/api/v1/agents/{agent_id}/mcp/status",
+        response_model=list[McpServerStatusOut],
+        dependencies=[Depends(_require_auth)],
+    )
+    def get_agent_mcp_statuses(
+        agent_id: str, agent_service: AgentServiceDep
+    ) -> list[McpServerStatusOut]:
+        return agent_service.get_agent_mcp_statuses(agent_id)
+
+    @app.patch(
+        "/api/v1/agents/{agent_id}/mcp/{server_name}",
+        response_model=McpConfigOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def set_agent_mcp_enabled(
+        agent_id: str,
+        server_name: str,
+        payload: McpServerToggleIn,
+        agent_service: AgentServiceDep,
+    ) -> McpConfigOut:
+        return agent_service.set_agent_mcp_enabled(agent_id, server_name, payload)
 
     @app.post(
         "/api/v1/agents/{agent_id}/mcp/{server_name}/test",

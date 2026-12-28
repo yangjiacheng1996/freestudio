@@ -19,26 +19,25 @@ from .db import Database
 from .errors import ApiError
 from .extensions import (
     BUILTIN_SKILL_DEFINITIONS,
-    BUILTIN_TOOL_NAMES,
-    TEMPLATE_CUSTOM_TOOLS,
-    decrypt_custom_tools,
-    decrypt_mcp_servers,
-    default_tools_config,
+    BUILTIN_TOOL_FILES,
+    agent_tools_dir,
     delete_skill,
+    delete_tool_file,
     enabled_skill_names,
-    encrypt_custom_tools,
-    encrypt_mcp_servers,
-    ensure_tools_config,
-    mask_custom_tools,
-    mask_mcp_servers,
-    read_tools_config,
+    ensure_mcp_config,
+    get_mcp_config_content,
+    get_mcp_statuses,
+    load_runtime_mcp_servers,
+    materialize_template_tool_files,
+    mcp_config_path,
+    save_mcp_config_content,
+    scan_agent_custom_tools,
     scan_agent_skills,
+    set_mcp_server_enabled,
     test_mcp_server,
-    tools_config_path,
-    validate_custom_tool,
-    validate_mcp_server,
+    validate_tool_file_name,
     write_skill_file,
-    write_tools_config,
+    write_tool_file,
 )
 from .permissions import (
     normalize_rule_list,
@@ -51,12 +50,17 @@ from .schemas import (
     AgentDetailOut,
     AgentOut,
     AgentToolsOut,
-    AgentToolsUpdateIn,
     AgentUpdate,
-    CustomToolIn,
+    CustomToolDefinitionOut,
+    CustomToolFileIn,
+    CustomToolFileOut,
+    CustomToolTrustIn,
     DirectoryEntryOut,
     DirectoryListingOut,
-    McpServerIn,
+    McpConfigOut,
+    McpConfigUpdateIn,
+    McpServerStatusOut,
+    McpServerToggleIn,
     McpTestOut,
     PermissionRuleOut,
     SessionCreate,
@@ -194,7 +198,7 @@ _COMMON_TEMPLATE_TOOLS = (
 _TEMPLATE_EXTRAS: dict[str, dict[str, Any]] = {
     "code": {
         "skills": ["code-workspace-guide"],
-        "custom_tools": ["format_json"],
+        "custom_tools": ["format_json.py"],
         "model": {
             "recommended": "OpenAI-compatible tool-calling model",
             "required_capabilities": ["tool_calling", "streaming"],
@@ -203,7 +207,7 @@ _TEMPLATE_EXTRAS: dict[str, dict[str, Any]] = {
     },
     "general": {
         "skills": ["general-structured-task"],
-        "custom_tools": ["text_stats"],
+        "custom_tools": ["text_stats.py"],
         "model": {
             "recommended": "OpenAI-compatible tool-calling model",
             "required_capabilities": ["tool_calling", "streaming"],
@@ -212,7 +216,7 @@ _TEMPLATE_EXTRAS: dict[str, dict[str, Any]] = {
     },
     "office": {
         "skills": ["office-document-workflow"],
-        "custom_tools": ["text_stats"],
+        "custom_tools": ["text_stats.py"],
         "model": {
             "recommended": "OpenAI-compatible tool-calling model",
             "required_capabilities": ["tool_calling", "streaming"],
@@ -221,7 +225,7 @@ _TEMPLATE_EXTRAS: dict[str, dict[str, Any]] = {
     },
     "research": {
         "skills": ["research-source-check"],
-        "custom_tools": ["text_stats"],
+        "custom_tools": ["text_stats.py"],
         "model": {
             "recommended": "OpenAI-compatible tool-calling model",
             "required_capabilities": ["tool_calling", "streaming"],
@@ -244,9 +248,12 @@ for _template in BUILTIN_TEMPLATES:
     _config["skill_definitions"] = {
         _skill: copy.deepcopy(BUILTIN_SKILL_DEFINITIONS[_skill]) for _skill in _skill_names
     }
-    _config["custom_tools"] = [
-        copy.deepcopy(TEMPLATE_CUSTOM_TOOLS[_tool]) for _tool in _extra["custom_tools"]
-    ]
+    _config["custom_tools"] = list(_extra["custom_tools"])
+    _config["tool_files"] = {
+        _tool: BUILTIN_TOOL_FILES[_tool]
+        for _tool in _extra["custom_tools"]
+        if _tool in BUILTIN_TOOL_FILES
+    }
 
 
 class AgentService:
@@ -796,8 +803,10 @@ class AgentService:
         agent_dir = self.agent_dir(agent_id)
         workspace_dir = agent_dir / "default_workspace"
         skills_dir = agent_dir / "skills"
+        tools_dir = agent_dir / "tools"
         workspace_dir.mkdir(parents=True, exist_ok=True)
         skills_dir.mkdir(parents=True, exist_ok=True)
+        agent_tools_dir(agent_dir)
         config = dict(template_config)
         config.update(
             {
@@ -812,15 +821,13 @@ class AgentService:
                 "default_model_pk": payload.default_model_pk or None,
                 "fallback_model_pks": fallback_model_pks,
                 "local_only": payload.local_only,
+                "trusted_tools": [],
                 "system_prompt_history": [],
             }
         )
         self._materialize_template_skills(skills_dir, template_config, str(template["id"]))
-        tools_config = default_tools_config()
-        template_custom_tools = template_config.get("custom_tools")
-        if isinstance(template_custom_tools, list):
-            tools_config["custom_tools"] = copy.deepcopy(template_custom_tools)
-        write_tools_config(agent_dir, tools_config)
+        materialize_template_tool_files(tools_dir, template_config)
+        ensure_mcp_config(agent_dir, self.cipher)
         config_path = f"agents/{agent_id}"
         (agent_dir / "agent.json").write_text(
             json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8"
@@ -930,11 +937,16 @@ class AgentService:
         source_skills = source_dir / "skills"
         if source_skills.is_dir():
             shutil.copytree(source_skills, target_dir / "skills", dirs_exist_ok=True)
-        source_tools = tools_config_path(source_dir)
-        if source_tools.is_file():
-            shutil.copy2(source_tools, tools_config_path(target_dir))
+        source_tools = source_dir / "tools"
+        if source_tools.is_dir():
+            shutil.copytree(source_tools, target_dir / "tools", dirs_exist_ok=True)
         else:
-            write_tools_config(target_dir, default_tools_config())
+            agent_tools_dir(target_dir)
+        source_mcp = mcp_config_path(source_dir)
+        if source_mcp.is_file():
+            shutil.copy2(source_mcp, mcp_config_path(target_dir))
+        else:
+            ensure_mcp_config(target_dir, self.cipher)
         config = copy.deepcopy(source_config)
         config.update(
             {
@@ -1116,88 +1128,179 @@ class AgentService:
             )
         return self.get_agent_skills(agent_id)
 
-    def runtime_tools_config(self, agent_id: str) -> dict[str, Any]:
-        config = read_tools_config(self.agent_dir(agent_id))
-        config["custom_tools"] = decrypt_custom_tools(self.cipher, config.get("custom_tools", []))
-        config["mcp_servers"] = decrypt_mcp_servers(self.cipher, config.get("mcp_servers", []))
-        return config
+    def runtime_mcp_servers(
+        self, agent_id: str
+    ) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+        return load_runtime_mcp_servers(self.agent_dir(agent_id), self.cipher)
 
-    def get_agent_tools(self, agent_id: str) -> AgentToolsOut:
+    def runtime_trusted_tools(self, agent_id: str) -> list[str]:
+        config = self.read_agent_config(agent_id)
+        raw = config.get("trusted_tools")
+        return [str(item) for item in raw] if isinstance(raw, list) else []
+
+    def get_agent_mcp(self, agent_id: str) -> McpConfigOut:
         self.get_agent_row(agent_id)
         agent_dir = self.agent_dir(agent_id)
-        raw = ensure_tools_config(agent_dir)
-        custom_plain = decrypt_custom_tools(self.cipher, raw.get("custom_tools", []))
-        servers_plain = decrypt_mcp_servers(self.cipher, raw.get("mcp_servers", []))
-        return AgentToolsOut(
+        ensure_mcp_config(agent_dir, self.cipher)
+        return McpConfigOut(
             agent_id=agent_id,
-            config_path=str(tools_config_path(agent_dir)),
-            builtin_tools=list(BUILTIN_TOOL_NAMES),
-            custom_tools=[
-                CustomToolIn.model_validate(item) for item in mask_custom_tools(custom_plain)
-            ],
-            mcp_servers=[
-                McpServerIn.model_validate(item) for item in mask_mcp_servers(servers_plain)
-            ],
+            config_path=str(mcp_config_path(agent_dir)),
+            content=get_mcp_config_content(agent_dir, self.cipher),
         )
 
-    def update_agent_tools(self, agent_id: str, payload: AgentToolsUpdateIn) -> AgentToolsOut:
+    def update_agent_mcp(self, agent_id: str, payload: McpConfigUpdateIn) -> McpConfigOut:
+        self.get_agent_row(agent_id)
         agent_dir = self.agent_dir(agent_id)
-        existing_raw = ensure_tools_config(agent_dir)
-        existing_custom = decrypt_custom_tools(self.cipher, existing_raw.get("custom_tools", []))
-        existing_servers = decrypt_mcp_servers(self.cipher, existing_raw.get("mcp_servers", []))
-        reserved = set(BUILTIN_TOOL_NAMES)
-        custom_items: list[dict[str, Any]] = []
-        seen_tools: set[str] = set()
-        for item in payload.custom_tools:
-            data = item.model_dump()
-            if item.name in seen_tools:
-                raise ApiError(
-                    code="validation", message=f"自定义工具名称重复: {item.name}", status_code=422
-                )
-            seen_tools.add(item.name)
-            try:
-                validate_custom_tool(data, reserved_names=reserved)
-            except ValueError as exc:
-                raise ApiError(code="validation", message=str(exc), status_code=422) from exc
-            custom_items.append(data)
-        server_items: list[dict[str, Any]] = []
-        seen_servers: set[str] = set()
-        for item in payload.mcp_servers:
-            data = item.model_dump()
-            if item.name in seen_servers:
-                raise ApiError(
-                    code="validation", message=f"MCP Server 名称重复: {item.name}", status_code=422
-                )
-            seen_servers.add(item.name)
-            try:
-                validate_mcp_server(data)
-            except ValueError as exc:
-                raise ApiError(code="validation", message=str(exc), status_code=422) from exc
-            server_items.append(data)
-        config = {
-            "schemaVersion": 1,
-            "custom_tools": encrypt_custom_tools(self.cipher, custom_items, existing_custom),
-            "mcp_servers": encrypt_mcp_servers(self.cipher, server_items, existing_servers),
-        }
-        write_tools_config(agent_dir, config)
-        return self.get_agent_tools(agent_id)
+        try:
+            content = save_mcp_config_content(agent_dir, self.cipher, payload.content)
+        except ValueError as exc:
+            raise ApiError(code="validation", message=str(exc), status_code=422) from exc
+        return McpConfigOut(
+            agent_id=agent_id,
+            config_path=str(mcp_config_path(agent_dir)),
+            content=content,
+        )
+
+    def set_agent_mcp_enabled(
+        self, agent_id: str, server_name: str, payload: McpServerToggleIn
+    ) -> McpConfigOut:
+        self.get_agent_row(agent_id)
+        agent_dir = self.agent_dir(agent_id)
+        try:
+            content = set_mcp_server_enabled(agent_dir, self.cipher, server_name, payload.enabled)
+        except KeyError as exc:
+            raise ApiError(code="not_found", message="MCP Server 不存在", status_code=404) from exc
+        except ValueError as exc:
+            raise ApiError(code="validation", message=str(exc), status_code=422) from exc
+        return McpConfigOut(
+            agent_id=agent_id,
+            config_path=str(mcp_config_path(agent_dir)),
+            content=content,
+        )
+
+    def get_agent_mcp_statuses(self, agent_id: str) -> list[McpServerStatusOut]:
+        self.get_agent_row(agent_id)
+        agent_dir = self.agent_dir(agent_id)
+        ensure_mcp_config(agent_dir, self.cipher)
+        statuses = get_mcp_statuses(agent_dir, self.cipher)
+        return [McpServerStatusOut.model_validate(item) for item in statuses]
 
     def test_agent_mcp(self, agent_id: str, server_name: str) -> McpTestOut:
         self.get_agent_row(agent_id)
-        raw = read_tools_config(self.agent_dir(agent_id))
-        servers = decrypt_mcp_servers(self.cipher, raw.get("mcp_servers", []))
-        target = next(
-            (
-                item
-                for item in servers
-                if isinstance(item, dict) and item.get("name") == server_name
-            ),
-            None,
-        )
+        agent_dir = self.agent_dir(agent_id)
+        servers, errors = load_runtime_mcp_servers(agent_dir, self.cipher)
+        target = next((item for item in servers if item.get("name") == server_name), None)
         if target is None:
+            matching_error = next(
+                (item for item in errors if item.get("server") == server_name), None
+            )
+            if matching_error is not None:
+                return McpTestOut(
+                    ok=False,
+                    server=server_name,
+                    tools=[],
+                    message=matching_error.get("message", "MCP 配置无效"),
+                    latency_ms=0,
+                )
             raise ApiError(code="not_found", message="MCP Server 不存在", status_code=404)
         result = test_mcp_server(target)
         return McpTestOut(**result)
+
+    def get_agent_tools(self, agent_id: str) -> AgentToolsOut:
+        self.get_agent_row(agent_id)
+        config = self.read_agent_config(agent_id)
+        tools_dir = agent_tools_dir(self.agent_dir(agent_id))
+        raw_trusted = config.get("trusted_tools")
+        trusted_config = (
+            [str(item) for item in raw_trusted] if isinstance(raw_trusted, list) else []
+        )
+        scan = scan_agent_custom_tools(tools_dir, trusted_config)
+        return AgentToolsOut(
+            agent_id=agent_id,
+            tools_dir=str(tools_dir),
+            trusted_tools=[item.name for item in scan.tools if item.name in set(trusted_config)],
+            valid=scan.valid,
+            errors=scan.errors,
+            files=[
+                CustomToolFileOut(
+                    path=record.path,
+                    content=record.content,
+                    valid=record.valid,
+                    error=record.error,
+                    tool_names=record.tool_names,
+                )
+                for record in scan.files
+            ],
+            tools=[
+                CustomToolDefinitionOut(
+                    name=item.name,
+                    description=item.description,
+                    file=item.file,
+                    parameters=item.parameters,
+                    trusted=item.trusted,
+                )
+                for item in scan.tools
+            ],
+        )
+
+    def upsert_agent_tool_file(self, agent_id: str, payload: CustomToolFileIn) -> AgentToolsOut:
+        self.get_agent_row(agent_id)
+        tools_dir = agent_tools_dir(self.agent_dir(agent_id))
+        try:
+            validate_tool_file_name(payload.path)
+            write_tool_file(tools_dir, payload.path, payload.content)
+        except ValueError as exc:
+            raise ApiError(code="validation", message=str(exc), status_code=422) from exc
+        return self.get_agent_tools(agent_id)
+
+    def delete_agent_tool_file(self, agent_id: str, file_name: str) -> AgentToolsOut:
+        row = self.get_agent_row(agent_id)
+        tools_dir = agent_tools_dir(self.agent_dir(agent_id))
+        try:
+            removed = delete_tool_file(tools_dir, file_name)
+        except ValueError as exc:
+            raise ApiError(code="validation", message=str(exc), status_code=422) from exc
+        if not removed:
+            raise ApiError(code="not_found", message="工具文件不存在", status_code=404)
+        config = self.read_agent_config(agent_id)
+        raw = config.get("trusted_tools")
+        if isinstance(raw, list):
+            # Remove stale trusted names that no longer belong to a discovered tool.
+            scan = scan_agent_custom_tools(tools_dir, [str(item) for item in raw])
+            valid_names = {item.name for item in scan.tools}
+            config["trusted_tools"] = [str(item) for item in raw if str(item) in valid_names]
+            self._agent_config_path(row).write_text(
+                json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+        return self.get_agent_tools(agent_id)
+
+    def update_agent_tool_trust(self, agent_id: str, payload: CustomToolTrustIn) -> AgentToolsOut:
+        row = self.get_agent_row(agent_id)
+        tools_dir = agent_tools_dir(self.agent_dir(agent_id))
+        scan = scan_agent_custom_tools(tools_dir, None)
+        valid_names = {item.name for item in scan.tools}
+        trusted: list[str] = []
+        for name in payload.trusted:
+            if name in valid_names and name not in trusted:
+                trusted.append(name)
+        with self._permission_lock:
+            config = self.read_agent_config(agent_id)
+            config["trusted_tools"] = trusted
+            self._agent_config_path(row).write_text(
+                json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+        return self.get_agent_tools(agent_id)
+
+    def validate_agent_tools_ready(self, agent_id: str) -> None:
+        tools_dir = agent_tools_dir(self.agent_dir(agent_id))
+        scan = scan_agent_custom_tools(tools_dir, self.runtime_trusted_tools(agent_id))
+        if not scan.valid:
+            raise ApiError(
+                code="tool.custom_tools_invalid",
+                message="自定义工具存在异常，已阻止 Agent 启动",
+                hint="\n".join(scan.errors) or "请检查 tools/ 目录中的 Python 工具文件",
+                status_code=422,
+            )
 
     def reset_agent_template(self, agent_id: str) -> AgentDetailOut:
         row = self.get_agent_row(agent_id)
@@ -1239,12 +1342,7 @@ class AgentService:
         self._materialize_template_skills(
             self.skills_dir(agent_id), template_config, str(template["id"])
         )
-        tools_config = ensure_tools_config(self.agent_dir(agent_id))
-        template_custom_tools = template_config.get("custom_tools")
-        tools_config["custom_tools"] = (
-            copy.deepcopy(template_custom_tools) if isinstance(template_custom_tools, list) else []
-        )
-        write_tools_config(self.agent_dir(agent_id), tools_config)
+        materialize_template_tool_files(agent_tools_dir(self.agent_dir(agent_id)), template_config)
         self._agent_config_path(row).write_text(
             json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8"
         )

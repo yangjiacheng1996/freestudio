@@ -153,6 +153,15 @@ describe("core RuntimeClient", () => {
 
   it("calls agent extension and template endpoints", async () => {
     const calls: Array<{ url: string; init?: RequestInit | undefined }> = [];
+    const toolsPayload = {
+      agent_id: "agt_1",
+      tools_dir: "/tmp/tools",
+      trusted_tools: [],
+      valid: true,
+      errors: [],
+      files: [],
+      tools: [],
+    };
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       calls.push({ url, init });
       if (url.endsWith("/templates/code/fork")) {
@@ -169,24 +178,29 @@ describe("core RuntimeClient", () => {
           { "x-freestudio-instance": "instance-1" },
         );
       }
-      if (url.includes("/tools")) {
+      if (url.includes("/mcp/status")) {
+        return jsonResponse([], 200, { "x-freestudio-instance": "instance-1" });
+      }
+      if (url.includes("/mcp/demo/test")) {
         return jsonResponse(
-          {
-            agent_id: "agt_1",
-            config_path: "/tmp/tools.json",
-            builtin_tools: [],
-            custom_tools: [],
-            mcp_servers: [],
-          },
+          { ok: true, server: "demo", tools: ["demo_echo"], message: "ok", latency_ms: 1 },
           200,
           { "x-freestudio-instance": "instance-1" },
         );
       }
-      return jsonResponse(
-        { ok: true, server: "demo", tools: ["demo_echo"], message: "ok", latency_ms: 1 },
-        200,
-        { "x-freestudio-instance": "instance-1" },
-      );
+      if (url.includes("/mcp")) {
+        return jsonResponse(
+          { agent_id: "agt_1", config_path: "/tmp/mcp.json", content: "{}" },
+          200,
+          { "x-freestudio-instance": "instance-1" },
+        );
+      }
+      if (url.includes("/tools")) {
+        return jsonResponse(toolsPayload, 200, {
+          "x-freestudio-instance": "instance-1",
+        });
+      }
+      throw new Error(`unexpected url ${url}`);
     });
     const client = new RuntimeClient(
       { baseUrl: "http://127.0.0.1:20001", instanceId: "instance-1", token: "token-1" },
@@ -197,13 +211,30 @@ describe("core RuntimeClient", () => {
     await client.updateAgentSkills("agt_1", ["a"]);
     expect(calls[1]?.init?.method).toBe("PUT");
     expect(JSON.parse(String(calls[1]?.init?.body))).toEqual({ enabled: ["a"] });
-    await client.updateAgentTools("agt_1", { custom_tools: [], mcp_servers: [] });
-    expect(calls[2]?.init?.method).toBe("PUT");
+    const mcp = await client.getAgentMcp("agt_1");
+    expect(mcp.config_path).toBe("/tmp/mcp.json");
+    await client.updateAgentMcp("agt_1", '{"mcpServers":{}}');
+    expect(calls[3]?.init?.method).toBe("PUT");
+    expect(JSON.parse(String(calls[3]?.init?.body))).toEqual({
+      content: '{"mcpServers":{}}',
+    });
+    await client.getAgentMcpStatuses("agt_1");
+    expect(calls[4]?.url).toBe("http://127.0.0.1:20001/api/v1/agents/agt_1/mcp/status");
+    await client.setAgentMcpServerEnabled("agt_1", "demo", false);
+    expect(calls[5]?.init?.method).toBe("PATCH");
+    expect(JSON.parse(String(calls[5]?.init?.body))).toEqual({ enabled: false });
     const tested = await client.testAgentMcp("agt_1", "demo");
     expect(tested.tools).toEqual(["demo_echo"]);
-    expect(calls[3]?.url).toBe(
+    expect(calls[6]?.url).toBe(
       "http://127.0.0.1:20001/api/v1/agents/agt_1/mcp/demo/test",
     );
+    await client.getAgentTools("agt_1");
+    await client.upsertAgentToolFile("agt_1", { path: "a.py", content: "@tool\ndef a(): pass" });
+    expect(calls[8]?.init?.method).toBe("POST");
+    await client.deleteAgentToolFile("agt_1", "a.py");
+    expect(calls[9]?.init?.method).toBe("DELETE");
+    await client.updateAgentToolTrust("agt_1", ["a"]);
+    expect(calls[10]?.init?.method).toBe("PUT");
   });
 
   it("maps runtime error payloads", async () => {
