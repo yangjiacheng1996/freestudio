@@ -3504,3 +3504,26 @@ button.secondary.danger {
   margin: 0;
   line-height: 1.55;
 }
+
+/* Agent edit modal tabs and embedded agent-scoped pages */
+.modal-card-xwide {
+  width: min(74rem, 100%);
+}
+
+.agent-edit-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+  margin-bottom: 0.85rem;
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.agent-edit-embedded .settings-page {
+  max-width: none;
+  padding: 0;
+}
+
+.agent-edit-embedded .settings-panel {
+  background: color-mix(in srgb, var(--panel) 78%, var(--bg));
+}

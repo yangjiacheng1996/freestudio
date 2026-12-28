@@ -17,6 +17,7 @@ export interface ExtensionsPageProps {
   agent: AgentApiModel;
   section: ExtensionSection;
   onSectionChange: (section: ExtensionSection) => void;
+  embedded?: boolean;
 }
 
 export type ExtensionSection = "skills" | "mcp" | "custom" | "templates";
@@ -1085,10 +1086,11 @@ export function ExtensionsPage({
   agent,
   section,
   onSectionChange,
+  embedded = false,
 }: ExtensionsPageProps): ReactElement {
   return (
     <div className="settings-page extensions-page">
-      <h2>工具扩展 · {agent.name}</h2>
+      {embedded ? null : <h2>工具扩展 · {agent.name}</h2>}
       <div className="extension-tabs" role="tablist" aria-label="工具扩展分类">
         {(
           [
