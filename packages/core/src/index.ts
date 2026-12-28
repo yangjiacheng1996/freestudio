@@ -78,6 +78,8 @@ export interface TemplateApiModel {
   version: string;
   description: string;
   config: Record<string, unknown>;
+  kind?: "builtin" | "custom";
+  source_template_id?: string | null;
 }
 
 export interface AgentApiModel {
@@ -104,6 +106,8 @@ export interface AgentDetailApiModel extends AgentApiModel {
   local_only?: boolean;
   system_prompt: string;
   template_system_prompt: string;
+  template_latest_version?: string | null;
+  template_update_available?: boolean;
   system_prompt_history?: SystemPromptVersionApiModel[];
   workspace_kind: "default" | "external";
   workspace_path: string;
@@ -118,6 +122,96 @@ export interface UpdateAgentInput {
   fallback_model_pks?: string[];
   local_only?: boolean;
   system_prompt?: string;
+}
+
+
+export interface SkillApiModel {
+  name: string;
+  description: string;
+  pack: string;
+  path: string;
+  enabled: boolean;
+  valid: boolean;
+  error: string | null;
+}
+
+export interface SkillPackApiModel {
+  name: string;
+  skills: string[];
+  enabled: number;
+  total: number;
+}
+
+export interface AgentSkillsApiModel {
+  agent_id: string;
+  skills_dir: string;
+  enabled: string[];
+  skills: SkillApiModel[];
+  packs: SkillPackApiModel[];
+}
+
+export interface SkillUpsertInput {
+  name: string;
+  description: string;
+  body: string;
+  pack?: string;
+  enabled?: boolean;
+}
+
+export type McpTransport = "stdio" | "http";
+
+export interface McpServerApiModel {
+  name: string;
+  description: string;
+  transport: McpTransport;
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+  cwd: string | null;
+  url: string;
+  headers: Record<string, string>;
+  timeout: number;
+  enabled: boolean;
+}
+
+export interface CustomToolHttpApiModel {
+  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+  url: string;
+  headers: Record<string, string>;
+  timeout: number;
+}
+
+export interface CustomToolPythonApiModel {
+  function: string;
+  code: string;
+  timeout: number;
+}
+
+export interface CustomToolApiModel {
+  name: string;
+  description: string;
+  kind: "http" | "python";
+  enabled: boolean;
+  trusted: boolean;
+  input_schema: Record<string, unknown>;
+  http: CustomToolHttpApiModel | null;
+  python: CustomToolPythonApiModel | null;
+}
+
+export interface AgentToolsApiModel {
+  agent_id: string;
+  config_path: string;
+  builtin_tools: string[];
+  custom_tools: CustomToolApiModel[];
+  mcp_servers: McpServerApiModel[];
+}
+
+export interface McpTestApiModel {
+  ok: boolean;
+  server: string;
+  tools: string[];
+  message: string;
+  latency_ms: number;
 }
 
 export interface WorkspaceApiModel {
@@ -546,6 +640,27 @@ export class RuntimeClient {
     return this.request<TemplateApiModel[]>("/templates");
   }
 
+  async forkTemplate(templateId: string, input: { name: string; description?: string }): Promise<TemplateApiModel> {
+    return this.request<TemplateApiModel>(`/templates/${templateId}/fork`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async updateTemplate(
+    templateId: string,
+    input: { name?: string; description?: string; config?: Record<string, unknown> },
+  ): Promise<TemplateApiModel> {
+    return this.request<TemplateApiModel>(`/templates/${templateId}`, {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async deleteTemplate(templateId: string): Promise<void> {
+    await this.request<void>(`/templates/${templateId}`, { method: "DELETE" });
+  }
+
   async listAgents(): Promise<AgentApiModel[]> {
     return this.request<AgentApiModel[]>("/agents");
   }
@@ -569,6 +684,65 @@ export class RuntimeClient {
 
   async getAgentDetail(agentId: string): Promise<AgentDetailApiModel> {
     return this.request<AgentDetailApiModel>(`/agents/${agentId}/config`);
+  }
+
+  async cloneAgent(agentId: string, name: string): Promise<AgentApiModel> {
+    return this.request<AgentApiModel>(`/agents/${agentId}/clone`, {
+      method: "POST",
+      body: JSON.stringify({ name }),
+    });
+  }
+
+  async resetAgentTemplate(agentId: string): Promise<AgentDetailApiModel> {
+    return this.request<AgentDetailApiModel>(`/agents/${agentId}/reset-template`, {
+      method: "POST",
+    });
+  }
+
+  async getAgentSkills(agentId: string): Promise<AgentSkillsApiModel> {
+    return this.request<AgentSkillsApiModel>(`/agents/${agentId}/skills`);
+  }
+
+  async updateAgentSkills(agentId: string, enabled: string[]): Promise<AgentSkillsApiModel> {
+    return this.request<AgentSkillsApiModel>(`/agents/${agentId}/skills`, {
+      method: "PUT",
+      body: JSON.stringify({ enabled }),
+    });
+  }
+
+  async upsertAgentSkill(agentId: string, input: SkillUpsertInput): Promise<AgentSkillsApiModel> {
+    return this.request<AgentSkillsApiModel>(`/agents/${agentId}/skills`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async deleteAgentSkill(agentId: string, skillName: string): Promise<AgentSkillsApiModel> {
+    return this.request<AgentSkillsApiModel>(
+      `/agents/${agentId}/skills/${encodeURIComponent(skillName)}`,
+      { method: "DELETE" },
+    );
+  }
+
+  async getAgentTools(agentId: string): Promise<AgentToolsApiModel> {
+    return this.request<AgentToolsApiModel>(`/agents/${agentId}/tools`);
+  }
+
+  async updateAgentTools(
+    agentId: string,
+    input: { custom_tools: CustomToolApiModel[]; mcp_servers: McpServerApiModel[] },
+  ): Promise<AgentToolsApiModel> {
+    return this.request<AgentToolsApiModel>(`/agents/${agentId}/tools`, {
+      method: "PUT",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async testAgentMcp(agentId: string, serverName: string): Promise<McpTestApiModel> {
+    return this.request<McpTestApiModel>(
+      `/agents/${agentId}/mcp/${encodeURIComponent(serverName)}/test`,
+      { method: "POST" },
+    );
   }
 
   async updateAgent(agentId: string, input: UpdateAgentInput): Promise<AgentDetailApiModel> {
