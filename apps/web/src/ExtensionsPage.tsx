@@ -9,6 +9,7 @@ import type {
 } from "@freestudio/core";
 import { useEffect, useState, type FormEvent, type ReactElement } from "react";
 
+import { Modal } from "./Modal";
 import { useAppStore } from "./store";
 
 export interface ExtensionsPageProps {
@@ -22,6 +23,36 @@ export type ExtensionSection = "skills" | "mcp" | "custom" | "templates";
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function ConfirmDialog({
+  title,
+  message,
+  confirmLabel = "确认删除",
+  onConfirm,
+  onCancel,
+}: {
+  title: string;
+  message: string;
+  confirmLabel?: string;
+  onConfirm: () => void;
+  onCancel: () => void;
+}): ReactElement {
+  return (
+    <Modal title={title} onClose={onCancel}>
+      <div className="confirm-dialog">
+        <p>{message}</p>
+        <div className="modal-actions">
+          <button type="button" className="danger" onClick={onConfirm}>
+            {confirmLabel}
+          </button>
+          <button type="button" className="secondary" onClick={onCancel}>
+            取消
+          </button>
+        </div>
+      </div>
+    </Modal>
+  );
 }
 
 const DEFAULT_TOOL_CODE = `from freechain.tools import tool
@@ -47,6 +78,7 @@ function SkillsSection({
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [body, setBody] = useState("");
+  const [pendingDelete, setPendingDelete] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -120,9 +152,6 @@ function SkillsSection({
   }
 
   async function handleDelete(skillName: string): Promise<void> {
-    if (!window.confirm(`确认删除技能 ${skillName}？该操作只影响当前 Agent。`)) {
-      return;
-    }
     setMessage(null);
     setError(null);
     try {
@@ -169,8 +198,8 @@ function SkillsSection({
                 </label>
                 <button
                   type="button"
-                  className="secondary danger icon-button"
-                  onClick={() => void handleDelete(skill.name)}
+                  className="secondary danger icon-button extension-delete-button"
+                  onClick={() => setPendingDelete(skill.name)}
                 >
                   删除
                 </button>
@@ -223,6 +252,18 @@ function SkillsSection({
           </div>
         </form>
       </section>
+      {pendingDelete ? (
+        <ConfirmDialog
+          title="删除技能"
+          message={`确认删除技能 ${pendingDelete}？该操作只影响当前 Agent，且不会影响其他技能。`}
+          onCancel={() => setPendingDelete(null)}
+          onConfirm={() => {
+            const target = pendingDelete;
+            setPendingDelete(null);
+            void handleDelete(target);
+          }}
+        />
+      ) : null}
     </div>
   );
 }
@@ -498,6 +539,7 @@ function CustomToolsSection({
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [pendingDeletePath, setPendingDeletePath] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -546,9 +588,6 @@ function CustomToolsSection({
   }
 
   async function handleDelete(path: string): Promise<void> {
-    if (!window.confirm(`确认删除自定义工具文件 ${path}？`)) {
-      return;
-    }
     setBusy(true);
     setMessage(null);
     setError(null);
@@ -637,7 +676,7 @@ function CustomToolsSection({
               onSave={() =>
                 void saveFile(file.path, drafts[file.path] ?? file.content)
               }
-              onDelete={() => void handleDelete(file.path)}
+              onDelete={() => setPendingDeletePath(file.path)}
             />
           ))}
           {data.files.length === 0 ? (
@@ -706,6 +745,18 @@ function CustomToolsSection({
           </div>
         </form>
       </section>
+      {pendingDeletePath ? (
+        <ConfirmDialog
+          title="删除自定义工具文件"
+          message={`确认删除自定义工具文件 ${pendingDeletePath}？删除后其中的 @tool 工具将不再可用。`}
+          onCancel={() => setPendingDeletePath(null)}
+          onConfirm={() => {
+            const target = pendingDeletePath;
+            setPendingDeletePath(null);
+            void handleDelete(target);
+          }}
+        />
+      ) : null}
     </div>
   );
 }
@@ -730,6 +781,9 @@ function TemplatesSection({
   const [forkName, setForkName] = useState("");
   const [cloneName, setCloneName] = useState("");
   const [editingTemplateId, setEditingTemplateId] = useState<string | null>(null);
+  const [pendingDeleteTemplate, setPendingDeleteTemplate] = useState<TemplateApiModel | null>(
+    null,
+  );
   const [editName, setEditName] = useState("");
   const [editDescription, setEditDescription] = useState("");
   const [editPrompt, setEditPrompt] = useState("");
@@ -809,9 +863,6 @@ function TemplatesSection({
   }
 
   async function handleDeleteTemplate(template: TemplateApiModel): Promise<void> {
-    if (!window.confirm(`确认删除自定义模板 ${template.name}？`)) {
-      return;
-    }
     setMessage(null);
     setError(null);
     try {
@@ -962,7 +1013,7 @@ function TemplatesSection({
                     <button
                       type="button"
                       className="secondary danger icon-button"
-                      onClick={() => void handleDeleteTemplate(template)}
+                      onClick={() => setPendingDeleteTemplate(template)}
                     >
                       删除
                     </button>
@@ -1013,6 +1064,18 @@ function TemplatesSection({
           ))}
         </div>
       </section>
+      {pendingDeleteTemplate ? (
+        <ConfirmDialog
+          title="删除自定义模板"
+          message={`确认删除自定义模板 ${pendingDeleteTemplate.name}？已基于该模板创建的 Agent 不会受影响。`}
+          onCancel={() => setPendingDeleteTemplate(null)}
+          onConfirm={() => {
+            const target = pendingDeleteTemplate;
+            setPendingDeleteTemplate(null);
+            void handleDeleteTemplate(target);
+          }}
+        />
+      ) : null}
     </div>
   );
 }
