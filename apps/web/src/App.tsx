@@ -1,30 +1,343 @@
-import type { ToolCallApiModel } from "@freestudio/core";
+import type {
+  ContextUsageApiModel,
+  MessageApiModel,
+  RuntimeClient,
+  SubagentSessionApiModel,
+  ToolCallApiModel,
+} from "@freestudio/core";
 import {
   useEffect,
+  useRef,
   useState,
+  type ChangeEvent as ReactChangeEvent,
+  type ClipboardEvent as ReactClipboardEvent,
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactElement,
+  type ReactNode,
 } from "react";
 
 import { AlertModal } from "./AlertModal";
+import {
+  filterSlashCommands,
+  parseSlashCommand,
+  sessionStatusLabel,
+  slashCommandDraft,
+  slashCommandQuery,
+  SLASH_COMMANDS,
+} from "./composerCommands";
+import { resizeComposerTextarea } from "./composerTextarea";
 import { CreateAgentModal } from "./CreateAgentModal";
 import { DeleteAgentModal } from "./DeleteAgentModal";
-import { EditAgentModal } from "./EditAgentModal";
+import { EditAgentModal, type AgentEditTab } from "./EditAgentModal";
+import type { ExtensionSection } from "./ExtensionsPage";
 import { InitializationScreen } from "./InitializationScreen";
 import { InteractionForm } from "./InteractionForm";
+import { Markdown } from "./Markdown";
 import { Modal } from "./Modal";
 import { ProviderLogo } from "./ProviderLogo";
 import { RenameSessionModal } from "./RenameSessionModal";
 import { SettingsPage } from "./SettingsPage";
-import { ToolPermissionsPage } from "./ToolPermissionsPage";
+import {
+  matchSubagentChild,
+  subagentAgentType,
+  subagentDescription,
+  subagentPrompt,
+  subagentStatusInfo,
+  type SubagentStatusInfo,
+} from "./subagents";
+import {
+  loadTimelinePreset,
+  saveTimelinePreset,
+  timelineCategoryForTool,
+  timelineMessageVisible,
+  timelinePreset,
+  TIMELINE_PRESETS,
+  type TimelinePreset,
+} from "./timelinePresets";
+import { ToolResultView } from "./ToolResultView";
+import { parseToolResult } from "./toolResultContract";
 import { useAppStore } from "./store";
 
 const SIDEBAR_WIDTH_STORAGE_KEY = "freestudio.sidebarWidth";
 const SIDEBAR_DEFAULT_WIDTH = 288;
 const SIDEBAR_MIN_WIDTH = 220;
 const SIDEBAR_MAX_WIDTH = 520;
+const MAX_ATTACHED_IMAGES = 4;
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const ACCEPTED_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+
+interface PendingImage {
+  id: string;
+  data_url: string;
+  filename: string;
+  mime_type: string;
+}
+
+function readImageFile(file: File): Promise<PendingImage> {
+  return new Promise((resolve, reject) => {
+    if (!ACCEPTED_IMAGE_TYPES.has(file.type)) {
+      reject(new Error(`不支持的图片格式：${file.name}（仅支持 PNG/JPEG/WebP/GIF）`));
+      return;
+    }
+    if (file.size > MAX_IMAGE_BYTES) {
+      reject(new Error(`图片过大：${file.name}（单张不能超过 5MB）`));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error(`读取图片失败：${file.name}`));
+    reader.onload = () => {
+      if (typeof reader.result !== "string") {
+        reject(new Error(`读取图片失败：${file.name}`));
+        return;
+      }
+      resolve({
+        id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        data_url: reader.result,
+        filename: file.name,
+        mime_type: file.type,
+      });
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function legacyCopyText(text: string): boolean {
+  try {
+    const textarea = document.createElement("textarea");
+    textarea.value = text;
+    textarea.setAttribute("readonly", "");
+    textarea.style.position = "fixed";
+    textarea.style.top = "0";
+    textarea.style.left = "-9999px";
+    textarea.style.opacity = "0";
+    const previousFocus = document.activeElement;
+    document.body.appendChild(textarea);
+    textarea.focus({ preventScroll: true });
+    textarea.select();
+    textarea.setSelectionRange(0, textarea.value.length);
+    let handled = false;
+    const onCopy = (event: ClipboardEvent): void => {
+      if (!event.clipboardData) {
+        return;
+      }
+      event.clipboardData.setData("text/plain", text);
+      event.preventDefault();
+      handled = true;
+    };
+    document.addEventListener("copy", onCopy, true);
+    let copied = false;
+    try {
+      copied = document.execCommand("copy");
+    } finally {
+      document.removeEventListener("copy", onCopy, true);
+      document.body.removeChild(textarea);
+      if (previousFocus instanceof HTMLElement) {
+        previousFocus.focus({ preventScroll: true });
+      }
+    }
+    return copied || handled;
+  } catch {
+    return false;
+  }
+}
+
+async function writeClipboardText(
+  text: string,
+  client: RuntimeClient | null,
+): Promise<boolean> {
+  if (window.freestudio?.writeClipboard) {
+    try {
+      if (await window.freestudio.writeClipboard(text)) {
+        return true;
+      }
+    } catch {
+      // Fall through to browser clipboard implementations.
+    }
+  }
+  // Run the synchronous path first so it still has the click's user activation.
+  if (legacyCopyText(text)) {
+    return true;
+  }
+  if (client) {
+    try {
+      if (await client.writeClipboard(text)) {
+        return true;
+      }
+    } catch {
+      // Runtime clipboard bridge is only available on loopback connections.
+    }
+  }
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+function formatTokenCount(value: number): string {
+  if (value >= 1_000_000) {
+    return `${(value / 1_000_000).toFixed(1)}m`;
+  }
+  if (value >= 10_000) {
+    return `${Math.round(value / 1000)}k`;
+  }
+  if (value >= 1000) {
+    return `${(value / 1000).toFixed(1)}k`;
+  }
+  return String(value);
+}
+
+const CONTEXT_BREAKDOWN_META: Array<{ key: string; label: string; colorClass: string }> = [
+  { key: "system", label: "系统提示词", colorClass: "system" },
+  { key: "tools", label: "工具定义", colorClass: "tools" },
+  { key: "user", label: "用户消息", colorClass: "user" },
+  { key: "assistant", label: "助手回复", colorClass: "assistant" },
+  { key: "tool_outputs", label: "工具输出", colorClass: "tool-outputs" },
+  { key: "summary", label: "历史摘要", colorClass: "summary" },
+  { key: "other", label: "其他", colorClass: "other" },
+];
+
+function ContextRingButton({ usage }: { usage: ContextUsageApiModel }): ReactElement {
+  const [open, setOpen] = useState(false);
+  const wrapperRef = useRef<HTMLDivElement | null>(null);
+  const radius = 7;
+  const circumference = 2 * Math.PI * radius;
+  const percent = Math.min(100, Math.max(0, usage.percent));
+  const dashOffset = circumference * (1 - percent / 100);
+  const label = formatTokenCount(usage.used_tokens);
+  const title = `上下文用量：${usage.used_tokens} / ${usage.context_length} tokens (${usage.percent}%)\n数据来源：${usage.estimated ? "近似估算" : "Provider usage"}\n点击查看上下文成分占比`;
+
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    function handlePointerDown(event: PointerEvent): void {
+      if (!wrapperRef.current?.contains(event.target as Node)) {
+        setOpen(false);
+      }
+    }
+    function handleKeyDown(event: KeyboardEvent): void {
+      if (event.key === "Escape") {
+        setOpen(false);
+      }
+    }
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [open]);
+
+  const breakdown = usage.breakdown ?? {};
+  const breakdownTotal = Object.values(breakdown).reduce(
+    (sum, value) => sum + (typeof value === "number" ? value : 0),
+    0,
+  );
+  const breakdownItems = CONTEXT_BREAKDOWN_META.filter((item) => (breakdown[item.key] ?? 0) > 0);
+
+  return (
+    <div className="context-ring-wrapper" ref={wrapperRef}>
+      <button
+        type="button"
+        className={`context-ring-button context-ring-${usage.level}`}
+        title={title}
+        aria-label={`上下文用量 ${label}，${usage.percent}%，点击查看成分占比`}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+      >
+        <svg
+          className="context-ring"
+          width="18"
+          height="18"
+          viewBox="0 0 18 18"
+          aria-hidden="true"
+        >
+          <circle
+            className="context-ring-track"
+            cx="9"
+            cy="9"
+            r={radius}
+            fill="none"
+            strokeWidth="2"
+          />
+          <circle
+            className="context-ring-progress"
+            cx="9"
+            cy="9"
+            r={radius}
+            fill="none"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeDasharray={circumference}
+            strokeDashoffset={dashOffset}
+            transform="rotate(-90 9 9)"
+          />
+        </svg>
+        <span className="context-ring-label">{label}</span>
+      </button>
+      {open ? (
+        <div className="context-breakdown-popover" role="dialog" aria-label="上下文成分占比">
+          <div className="context-breakdown-header">
+            <strong>上下文占用</strong>
+            <span>
+              {formatTokenCount(usage.used_tokens)} / {formatTokenCount(usage.context_length)} ·{" "}
+              {usage.percent}%
+            </span>
+          </div>
+          <div className="context-breakdown-meta">
+            来源：{usage.estimated ? "近似估算" : "Provider usage"}
+            {usage.compactions > 0 ? ` · 已压缩 ${usage.compactions} 次` : ""}
+            {" · "}压缩阈值 {formatTokenCount(usage.compact_tokens)}
+          </div>
+          <div className="context-breakdown-list">
+            {breakdownItems.length === 0 ? (
+              <p className="hint">暂无上下文成分数据</p>
+            ) : (
+              breakdownItems.map((item) => {
+                const tokens = breakdown[item.key] ?? 0;
+                const share =
+                  breakdownTotal > 0
+                    ? Math.round((tokens / breakdownTotal) * 1000) / 10
+                    : 0;
+                return (
+                  <div className="context-breakdown-row" key={item.key}>
+                    <div className="context-breakdown-row-head">
+                      <span
+                        className={`context-breakdown-dot context-breakdown-${item.colorClass}`}
+                        aria-hidden="true"
+                      />
+                      <span>{item.label}</span>
+                      <span className="context-breakdown-tokens">
+                        {formatTokenCount(tokens)} · {share}%
+                      </span>
+                    </div>
+                    <div className="context-breakdown-track" aria-hidden="true">
+                      <span
+                        className={`context-breakdown-fill context-breakdown-${item.colorClass}`}
+                        style={{ width: `${Math.min(100, share)}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+          <p className="context-breakdown-hint">
+            上下文压缩不会由点击此图标触发；如需压缩，请使用 /compact 命令。
+          </p>
+        </div>
+      ) : null}
+    </div>
+  );
+}
 
 function clampSidebarWidth(width: number): number {
   return Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, Math.round(width)));
@@ -102,15 +415,217 @@ function formatToolResult(result: unknown): string {
   return JSON.stringify(result, null, 2);
 }
 
-function ToolCallCard({ call }: { call: ToolCallApiModel }): ReactElement {
+function IconActionButton({
+  tooltip,
+  onClick,
+  disabled = false,
+  children,
+}: {
+  tooltip: string;
+  onClick: () => void;
+  disabled?: boolean;
+  children: ReactNode;
+}): ReactElement {
+  return (
+    <button
+      type="button"
+      className="message-action-button"
+      aria-label={tooltip}
+      data-tooltip={tooltip}
+      disabled={disabled}
+      onClick={onClick}
+    >
+      {children}
+    </button>
+  );
+}
+
+function EditActionIcon(): ReactElement {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.4"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M11.2 2.8l2 2L5.4 12.6l-2.6.6.6-2.6 7.8-7.8z" />
+      <path d="M9.8 4.2l2 2" />
+    </svg>
+  );
+}
+
+function UndoActionIcon(): ReactElement {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.4"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M5.5 3.8L2.5 6.8l3 3" />
+      <path d="M2.8 6.8h6.4a3.8 3.8 0 1 1 0 7.6H6.5" />
+    </svg>
+  );
+}
+
+function CopyRawButton({
+  text,
+  tooltip,
+  align,
+  client,
+  extraActions,
+}: {
+  text: string;
+  tooltip: string;
+  align: "left" | "right";
+  client: RuntimeClient | null;
+  extraActions?: ReactNode;
+}): ReactElement {
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
+  const [manualOpen, setManualOpen] = useState(false);
+  const manualTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const currentTooltip =
+    copyState === "copied" ? "已复制" : copyState === "failed" ? "复制失败" : tooltip;
+
+  useEffect(() => {
+    if (!manualOpen) {
+      return;
+    }
+    const textarea = manualTextareaRef.current;
+    if (textarea) {
+      textarea.focus();
+      textarea.select();
+    }
+  }, [manualOpen]);
+
+  async function copyText(): Promise<void> {
+    const copied = await writeClipboardText(text, client);
+    setCopyState(copied ? "copied" : "failed");
+    if (!copied) {
+      setManualOpen(true);
+    }
+    window.setTimeout(() => setCopyState("idle"), copied ? 1500 : 1800);
+  }
+
+  function selectManualText(): void {
+    const textarea = manualTextareaRef.current;
+    if (textarea) {
+      textarea.focus();
+      textarea.select();
+    }
+  }
+
+  return (
+    <>
+      <div className={`message-actions message-actions-${align}`}>
+        <button
+          type="button"
+          className={`message-action-button${copyState === "failed" ? " failed" : ""}`}
+          aria-label={currentTooltip}
+          data-tooltip={currentTooltip}
+          onClick={() => void copyText()}
+        >
+          {copyState === "copied" ? (
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M3 8.5l3 3 7-7" />
+            </svg>
+          ) : (
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.4"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <rect x="5.5" y="5.5" width="8" height="8" rx="1.2" />
+              <path d="M10.5 3.5V3a1 1 0 0 0-1-1H3a1 1 0 0 0-1 1v6.5a1 1 0 0 0 1 1h.5" />
+            </svg>
+          )}
+        </button>
+        {extraActions}
+      </div>
+      {manualOpen ? (
+        <Modal
+          title={tooltip}
+          onClose={() => {
+            setManualOpen(false);
+          }}
+        >
+          <div className="manual-copy">
+            <p className="hint">
+              当前浏览器禁止网页自动写入剪贴板，内容已全选，请按 Ctrl+C（macOS 为 Cmd+C）复制。
+            </p>
+            <textarea
+              ref={manualTextareaRef}
+              className="manual-copy-textarea"
+              readOnly
+              rows={12}
+              value={text}
+              aria-label={tooltip}
+            />
+            <div className="modal-actions">
+              <button type="button" onClick={() => selectManualText()}>
+                全选
+              </button>
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => setManualOpen(false)}
+              >
+                关闭
+              </button>
+            </div>
+          </div>
+        </Modal>
+      ) : null}
+    </>
+  );
+}
+
+function ToolCallCard({
+  call,
+  defaultOpen = false,
+}: {
+  call: ToolCallApiModel;
+  defaultOpen?: boolean;
+}): ReactElement {
   const category = toolCategory(call.tool_name);
   const statusLabel = TOOL_STATUS_LABELS[call.status] ?? call.status;
   const resultText = formatToolResult(call.result);
+  const parsedResult = parseToolResult(call.result);
+  const source =
+    parsedResult.render && typeof parsedResult.render.payload["source"] === "string"
+      ? parsedResult.render.payload["source"]
+      : "";
   return (
-    <details className={`tool-call-card tool-status-${call.status}`}>
+    <details className={`tool-call-card tool-status-${call.status}`} open={defaultOpen}>
       <summary>
         <span className={`tool-category tool-category-${category}`}>{category}</span>
         <strong>{call.tool_name}</strong>
+        {source ? <span className="tool-source-badge">{source}</span> : null}
         <span className={`tool-status tool-status-${call.status}`}>{statusLabel}</span>
       </summary>
       <div className="tool-call-body">
@@ -118,14 +633,202 @@ function ToolCallCard({ call }: { call: ToolCallApiModel }): ReactElement {
           <span className="tool-call-label">参数</span>
           <pre>{JSON.stringify(call.args, null, 2)}</pre>
         </div>
-        {resultText ? (
-          <div>
-            <span className="tool-call-label">结果</span>
-            <pre>{resultText}</pre>
-          </div>
-        ) : null}
+        <ToolResultView result={call.result} fallbackContent={resultText} />
       </div>
     </details>
+  );
+}
+
+function subagentFallbackStatus(call: ToolCallApiModel): SubagentStatusInfo {
+  if (call.status === "completed") {
+    return { label: "已完成", tone: "completed" };
+  }
+  if (call.status === "failed" || call.status === "rejected") {
+    return { label: "失败", tone: "failed" };
+  }
+  if (call.status === "cancelled") {
+    return { label: "已取消", tone: "cancelled" };
+  }
+  if (call.status === "running") {
+    return { label: "运行中", tone: "running" };
+  }
+  if (call.status === "awaiting_approval") {
+    return { label: "等待审批", tone: "waiting" };
+  }
+  return { label: "准备中", tone: "idle" };
+}
+
+function SubagentToolCallCard({
+  call,
+  children,
+  onOpen,
+}: {
+  call: ToolCallApiModel;
+  children: SubagentSessionApiModel[];
+  onOpen: (sessionId: string) => void;
+}): ReactElement {
+  const child = matchSubagentChild(call, children);
+  const statusInfo = child ? subagentStatusInfo(child) : subagentFallbackStatus(call);
+  const description = subagentDescription(call, child);
+  const agentType = subagentAgentType(call, child);
+  const prompt = subagentPrompt(call);
+  const resultText = formatToolResult(call.result);
+  const summary = child?.summary?.trim() ?? "";
+  const errorText =
+    child?.last_run_error ?? (call.status === "failed" ? resultText : "");
+  return (
+    <section
+      className={`subagent-card subagent-card-${statusInfo.tone}`}
+      data-tool-call-id={call.id}
+      aria-label={`子智能体任务 ${description}`}
+    >
+      <div className="subagent-card-head">
+        <span className="tool-category tool-category-subagents">subagents</span>
+        <strong>子智能体 · {agentType}</strong>
+        <span className={`subagent-status subagent-status-${statusInfo.tone}`}>
+          {statusInfo.tone === "running" || statusInfo.tone === "waiting" ? (
+            <span className="activity-spinner" aria-hidden="true" />
+          ) : null}
+          {statusInfo.label}
+        </span>
+      </div>
+      <div className="subagent-card-desc">{description}</div>
+      {child?.status === "waiting_input" ? (
+        <div className="subagent-card-alert">
+          子智能体正在等待审批或回答，请在主会话中处理（子会话不直接接收人工交互）。
+        </div>
+      ) : null}
+      {summary ? (
+        <div className="subagent-card-summary markdown-message">
+          <Markdown content={summary} />
+        </div>
+      ) : null}
+      {errorText ? <div className="subagent-card-error">{errorText}</div> : null}
+      {prompt ? (
+        <details className="subagent-card-details">
+          <summary>任务提示词</summary>
+          <pre>{prompt}</pre>
+        </details>
+      ) : null}
+      {!child && resultText ? (
+        <details className="subagent-card-details">
+          <summary>工具结果</summary>
+          <pre>{resultText}</pre>
+        </details>
+      ) : null}
+      <div className="subagent-card-actions">
+        {child ? (
+          <button
+            type="button"
+            className="secondary"
+            onClick={() => onOpen(child.id)}
+          >
+            打开子会话
+          </button>
+        ) : null}
+        {child ? <span className="subagent-card-id">{child.id}</span> : null}
+      </div>
+    </section>
+  );
+}
+
+function SubagentReportCard({
+  message,
+  onOpen,
+}: {
+  message: MessageApiModel;
+  onOpen: (sessionId: string) => void;
+}): ReactElement {
+  const content = message.content as MessageApiModel["content"] & {
+    child_session_id?: string;
+    agent?: string;
+    description?: string;
+    state?: string;
+  };
+  const tone =
+    content.state === "failed"
+      ? "failed"
+      : content.state === "cancelled"
+        ? "cancelled"
+        : "completed";
+  const label =
+    tone === "failed" ? "失败" : tone === "cancelled" ? "已取消" : "已完成";
+  return (
+    <section
+      className={`subagent-report-message subagent-report-${tone}`}
+      aria-label="子智能体回报"
+    >
+      <div className="subagent-card-head">
+        <span className="tool-category tool-category-subagents">subagents</span>
+        <strong>子智能体回报 · {content.agent ?? "subagent"}</strong>
+        <span className={`subagent-status subagent-status-${tone}`}>{label}</span>
+      </div>
+      {content.description ? (
+        <div className="subagent-card-desc">{content.description}</div>
+      ) : null}
+      <div className="subagent-report-body markdown-message">
+        <Markdown content={content.text ?? ""} />
+      </div>
+      {content.child_session_id ? (
+        <div className="subagent-card-actions">
+          <button
+            type="button"
+            className="secondary"
+            onClick={() => onOpen(content.child_session_id ?? "")}
+          >
+            查看子会话
+          </button>
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+function SubagentActivityBar({
+  children,
+  onOpen,
+}: {
+  children: SubagentSessionApiModel[];
+  onOpen: (sessionId: string) => void;
+}): ReactElement | null {
+  const active = children.filter(
+    (child) =>
+      child.status === "running" ||
+      child.status === "waiting_input" ||
+      child.status === "error" ||
+      child.last_run_status === "failed",
+  );
+  if (active.length === 0) {
+    return null;
+  }
+  return (
+    <div className="subagent-activity-bar" role="status" aria-label="子智能体活动">
+      <span className="subagent-activity-title">子智能体</span>
+      <div className="subagent-activity-list">
+        {active.map((child) => {
+          const info = subagentStatusInfo(child);
+          return (
+            <button
+              key={child.id}
+              type="button"
+              className={`subagent-activity-item subagent-activity-${info.tone}`}
+              title={`打开子会话：${displaySessionTitle(child.title)}`}
+              onClick={() => onOpen(child.id)}
+            >
+              <span
+                className={`session-status-dot session-status-${child.status}`}
+                aria-hidden="true"
+              />
+              <strong>{child.subagent_type ?? "subagent"}</strong>
+              <span className="subagent-activity-desc">
+                {displaySessionTitle(child.title)}
+              </span>
+              <small>{info.label}</small>
+            </button>
+          );
+        })}
+      </div>
+    </div>
   );
 }
 
@@ -144,9 +847,20 @@ export function App(): ReactElement {
   const sessions = useAppStore((state) => state.sessions);
   const activeAgentId = useAppStore((state) => state.activeAgentId);
   const activeSessionId = useAppStore((state) => state.activeSessionId);
+  const currentSession = useAppStore((state) => state.currentSession);
+  const children = useAppStore((state) => state.children);
+  const workspace = useAppStore((state) => state.workspace);
+  const refreshWorkspace = useAppStore((state) => state.refreshWorkspace);
   const messages = useAppStore((state) => state.messages);
   const toolCalls = useAppStore((state) => state.toolCalls);
   const interactions = useAppStore((state) => state.interactions);
+  const contextUsage = useAppStore((state) => state.contextUsage);
+  const sessionModel = useAppStore((state) => state.sessionModel);
+  const remoteConfirm = useAppStore((state) => state.remoteConfirm);
+  const toolValidationAlert = useAppStore((state) => state.toolValidationAlert);
+  const runActivity = useAppStore((state) => state.runActivity);
+  const streamDraft = useAppStore((state) => state.streamDraft);
+  const revert = useAppStore((state) => state.revert);
   const sending = useAppStore((state) => state.sending);
   const stopping = useAppStore((state) => state.stopping);
   const connect = useAppStore((state) => state.connect);
@@ -159,24 +873,104 @@ export function App(): ReactElement {
   const deleteSession = useAppStore((state) => state.deleteSession);
   const selectSession = useAppStore((state) => state.selectSession);
   const sendPrompt = useAppStore((state) => state.sendPrompt);
+  const setSessionModel = useAppStore((state) => state.setSessionModel);
+  const confirmRemoteSend = useAppStore((state) => state.confirmRemoteSend);
+  const cancelRemoteConfirm = useAppStore((state) => state.cancelRemoteConfirm);
+  const clearToolValidationAlert = useAppStore((state) => state.clearToolValidationAlert);
   const cancelRun = useAppStore((state) => state.cancelRun);
+  const compactContext = useAppStore((state) => state.compactContext);
+  const stageRevert = useAppStore((state) => state.stageRevert);
+  const clearRevert = useAppStore((state) => state.clearRevert);
+  const commitRevert = useAppStore((state) => state.commitRevert);
   const replyInteraction = useAppStore((state) => state.replyInteraction);
 
   const [baseUrl, setBaseUrl] = useState("http://127.0.0.1:20001");
   const [instanceId, setInstanceId] = useState("");
   const [token, setToken] = useState("");
   const [prompt, setPrompt] = useState("");
+  const [pendingImages, setPendingImages] = useState<PendingImage[]>([]);
+  const [imageError, setImageError] = useState<string | null>(null);
+  const [plusMenuOpen, setPlusMenuOpen] = useState(false);
+  const [slashIndex, setSlashIndex] = useState(0);
+  const [delivery, setDelivery] = useState<"queue" | "steer">("queue");
+  const [timelinePresetId, setTimelinePresetId] = useState<TimelinePreset>(() =>
+    loadTimelinePreset(),
+  );
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const plusMenuRef = useRef<HTMLDivElement | null>(null);
   const [initPhase, setInitPhase] = useState("正在启动本地运行时并读取实例信息...");
   const [bootstrapAttempt, setBootstrapAttempt] = useState(0);
-  const [activeView, setActiveView] = useState<"agents" | "models" | "permissions">("agents");
+  const [activeView, setActiveView] = useState<"agents" | "models">("agents");
   const [showCreateAgent, setShowCreateAgent] = useState(false);
   const [editAgentId, setEditAgentId] = useState<string | null>(null);
+  const [editAgentInitialTab, setEditAgentInitialTab] = useState<AgentEditTab>("basic");
+  const [editAgentInitialExtensionSection, setEditAgentInitialExtensionSection] =
+    useState<ExtensionSection>("skills");
   const [deleteAgentId, setDeleteAgentId] = useState<string | null>(null);
   const [deletingAgent, setDeletingAgent] = useState(false);
   const [renameSessionId, setRenameSessionId] = useState<string | null>(null);
   const [deleteSessionId, setDeleteSessionId] = useState<string | null>(null);
   const [sidebarWidth, setSidebarWidth] = useState<number>(initialSidebarWidth);
+  const messageListRef = useRef<HTMLElement | null>(null);
+  const stickToBottomRef = useRef(true);
   const autoBootstrap = Boolean(window.freestudio?.getConnection) || import.meta.env.DEV;
+
+  const slashQuery = slashCommandQuery(prompt);
+  const slashMatches = filterSlashCommands(slashQuery);
+  const enabledSlashMatches = slashMatches.filter((command) => !command.disabled);
+  const showSlashMenu =
+    slashQuery !== null && slashMatches.length > 0 && interactions.length === 0;
+  const boundedSlashIndex =
+    enabledSlashMatches.length > 0 ? Math.min(slashIndex, enabledSlashMatches.length - 1) : 0;
+
+  useEffect(() => {
+    setSlashIndex(0);
+  }, [slashQuery]);
+
+  useEffect(() => {
+    if (!plusMenuOpen) {
+      return;
+    }
+    function handlePointerDown(event: PointerEvent): void {
+      if (!plusMenuRef.current?.contains(event.target as Node)) {
+        setPlusMenuOpen(false);
+      }
+    }
+    function handleKeyDown(event: KeyboardEvent): void {
+      if (event.key === "Escape") {
+        setPlusMenuOpen(false);
+      }
+    }
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [plusMenuOpen]);
+
+  useEffect(() => {
+    function handleImageShortcut(event: KeyboardEvent): void {
+      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "u") {
+        return;
+      }
+      if (
+        !activeSessionId ||
+        interactions.length > 0 ||
+        pendingImages.length >= MAX_ATTACHED_IMAGES
+      ) {
+        return;
+      }
+      if (document.querySelector(".modal-backdrop")) {
+        return;
+      }
+      event.preventDefault();
+      fileInputRef.current?.click();
+    }
+    window.addEventListener("keydown", handleImageShortcut);
+    return () => window.removeEventListener("keydown", handleImageShortcut);
+  }, [activeSessionId, sending, interactions.length, pendingImages.length]);
 
   useEffect(() => {
     try {
@@ -238,10 +1032,30 @@ export function App(): ReactElement {
           connection = await window.freestudio.getConnection();
         } else {
           const response = await fetch("/__freestudio/dev-connection", { cache: "no-store" });
+          const rawText = await response.text();
+          let payload: unknown;
+          try {
+            payload = JSON.parse(rawText);
+          } catch {
+            throw new Error(
+              response.ok
+                ? "本地开发连接接口返回了非 JSON 响应，请重启 Web 开发服务器后刷新页面"
+                : `无法读取本地运行时连接信息 (HTTP ${response.status})`,
+            );
+          }
           if (!response.ok) {
             throw new Error(`无法读取本地运行时连接信息 (HTTP ${response.status})`);
           }
-          connection = (await response.json()) as RuntimeConnectionInfo;
+          if (
+            !payload ||
+            typeof payload !== "object" ||
+            typeof (payload as RuntimeConnectionInfo).baseUrl !== "string" ||
+            typeof (payload as RuntimeConnectionInfo).instanceId !== "string" ||
+            typeof (payload as RuntimeConnectionInfo).token !== "string"
+          ) {
+            throw new Error("本地开发连接响应格式无效");
+          }
+          connection = payload as RuntimeConnectionInfo;
         }
         if (cancelled) {
           return;
@@ -261,6 +1075,54 @@ export function App(): ReactElement {
     };
   }, [autoBootstrap, connect, bootstrapAttempt]);
 
+  useEffect(() => {
+    stickToBottomRef.current = true;
+    setPendingImages([]);
+    setImageError(null);
+    setPlusMenuOpen(false);
+    setPrompt("");
+  }, [activeSessionId]);
+
+  useEffect(() => {
+    resizeComposerTextarea(textareaRef.current);
+  }, [activeSessionId, client, prompt]);
+
+  useEffect(() => {
+    const textarea = textareaRef.current;
+    if (!textarea) {
+      return;
+    }
+    const resize = (): void => resizeComposerTextarea(textarea);
+    const parent = textarea.parentElement;
+    const observer =
+      typeof ResizeObserver !== "undefined" && parent ? new ResizeObserver(resize) : null;
+    if (observer && parent) {
+      observer.observe(parent);
+    }
+    window.addEventListener("resize", resize);
+    resize();
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", resize);
+    };
+  }, [activeSessionId, client, sidebarWidth]);
+
+  useEffect(() => {
+    const list = messageListRef.current;
+    if (!list || !stickToBottomRef.current) {
+      return;
+    }
+    list.scrollTop = list.scrollHeight;
+  }, [
+    activeSessionId,
+    messages,
+    toolCalls,
+    interactions,
+    streamDraft?.text,
+    streamDraft?.reasoning,
+    runActivity?.phase,
+  ]);
+
   function handleManualConnect(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
     const currentToken = token;
@@ -268,14 +1130,259 @@ export function App(): ReactElement {
     void connect({ baseUrl, instanceId, token: currentToken });
   }
 
-  function handleSendPrompt(event: FormEvent<HTMLFormElement>): void {
-    event.preventDefault();
-    const content = prompt.trim();
-    if (!content) {
+  async function addImageFiles(files: File[]): Promise<void> {
+    setImageError(null);
+    const remaining = MAX_ATTACHED_IMAGES - pendingImages.length;
+    if (remaining <= 0) {
+      setImageError(`最多只能添加 ${MAX_ATTACHED_IMAGES} 张图片`);
       return;
     }
+    if (files.length > remaining) {
+      setImageError(`最多只能添加 ${MAX_ATTACHED_IMAGES} 张图片，已忽略超出部分`);
+    }
+    const selected = files.slice(0, remaining);
+    if (selected.length === 0) {
+      return;
+    }
+    try {
+      const loaded = await Promise.all(selected.map(readImageFile));
+      setPendingImages((current) => [...current, ...loaded].slice(0, MAX_ATTACHED_IMAGES));
+    } catch (caught) {
+      setImageError(caught instanceof Error ? caught.message : String(caught));
+    }
+  }
+
+  function handleImageInputChange(event: ReactChangeEvent<HTMLInputElement>): void {
+    const files = Array.from(event.target.files ?? []);
+    event.target.value = "";
+    void addImageFiles(files);
+  }
+
+  function handleComposerPaste(event: ReactClipboardEvent<HTMLTextAreaElement>): void {
+    const files = Array.from(event.clipboardData.files ?? []).filter((file) =>
+      file.type.startsWith("image/"),
+    );
+    if (files.length > 0) {
+      event.preventDefault();
+      void addImageFiles(files);
+    }
+  }
+
+  async function executeSlashCommand(commandName: string, args = ""): Promise<void> {
+    setPlusMenuOpen(false);
+    setSlashIndex(0);
+    setImageError(null);
+    if (commandName === "help") {
+      useAppStore.setState({
+        alertMessage: [
+          "可用斜杠命令：",
+          "/new  新建一个空白会话",
+          "/stop  停止当前运行中的任务",
+          "/compact  手动压缩当前会话上下文",
+          "/model [模型ID或名称]  查看或切换当前会话模型",
+          "/help  查看可用命令",
+        ].join("\n"),
+      });
+      return;
+    }
+    if (commandName === "model") {
+      const options = sessionModel?.options ?? [];
+      if (!args) {
+        useAppStore.setState({
+          alertMessage:
+            options.length === 0
+              ? "当前 Agent 没有可用模型。"
+              : [
+                  "可用模型：",
+                  ...options.map(
+                    (option) =>
+                      `${option.id === sessionModel?.model_pk ? "*" : " "} ${option.display_name}（${option.model_id} · ${option.provider_name} · ${option.is_local ? "本地" : "远程"}）`,
+                  ),
+                  "",
+                  "用法：/model 模型ID 或 /model 显示名称",
+                ].join("\n"),
+        });
+        return;
+      }
+      const normalized = args.toLowerCase();
+      const match =
+        options.find((option) => option.id === args) ??
+        options.find((option) => option.model_id.toLowerCase() === normalized) ??
+        options.find((option) => option.display_name.toLowerCase() === normalized);
+      if (!match) {
+        useAppStore.setState({ alertMessage: `未找到模型：${args}` });
+        return;
+      }
+      await setSessionModel(match.id);
+      return;
+    }
+    setPendingImages([]);
+    if (commandName === "new") {
+      await createSession();
+      return;
+    }
+    if (commandName === "stop") {
+      await cancelRun();
+      return;
+    }
+    if (commandName === "compact") {
+      await compactContext();
+    }
+  }
+
+  function fillSlashCommand(commandName: string): void {
+    setPrompt(slashCommandDraft(commandName));
+    setSlashIndex(0);
+    textareaRef.current?.focus();
+  }
+
+  async function handleEditResend(message: MessageApiModel): Promise<void> {
+    if (!activeSessionId || sending) {
+      return;
+    }
+    const staged = await stageRevert(message.id);
+    if (!staged) {
+      return;
+    }
+    setPrompt(staged.prompt_text ?? message.content.text ?? "");
+    const images = message.content.images ?? [];
+    setPendingImages(
+      images.length > 0
+        ? images.map((image, index) => ({
+            id: `revert-${Date.now()}-${index}`,
+            data_url: image.data_url,
+            filename: image.filename ?? `image-${index + 1}`,
+            mime_type: image.mime_type ?? "image/png",
+          }))
+        : [],
+    );
+    setImageError(null);
+    setPlusMenuOpen(false);
+    textareaRef.current?.focus();
+  }
+
+  async function handleUndoMessage(message: MessageApiModel): Promise<void> {
+    if (!activeSessionId || sending) {
+      return;
+    }
+    await stageRevert(message.id);
+  }
+
+  async function handleCommitRevert(): Promise<void> {
+    const ok = await commitRevert();
+    if (ok) {
+      setPrompt("");
+      setPendingImages([]);
+      setImageError(null);
+    }
+  }
+
+  async function handleCancelRevert(): Promise<void> {
+    await clearRevert();
+  }
+
+  function handleCancelRemoteConfirm(): void {
+    const pending = remoteConfirm;
+    cancelRemoteConfirm();
+    if (!pending) {
+      return;
+    }
+    setPrompt(pending.content);
+    setPendingImages(
+      pending.images.map((image, index) => ({
+        id: `remote-cancel-${Date.now()}-${index}`,
+        data_url: image.data_url,
+        filename: image.filename ?? `image-${index + 1}`,
+        mime_type: "image/png",
+      })),
+    );
+    setImageError(null);
+    textareaRef.current?.focus();
+  }
+
+  function handleComposerKeyDown(event: ReactKeyboardEvent<HTMLTextAreaElement>): void {
+    if (!showSlashMenu) {
+      return;
+    }
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      if (enabledSlashMatches.length === 0) {
+        return;
+      }
+      const step = event.key === "ArrowDown" ? 1 : -1;
+      setSlashIndex(
+        (boundedSlashIndex + step + enabledSlashMatches.length) % enabledSlashMatches.length,
+      );
+      return;
+    }
+    if (event.key === "Tab") {
+      const selected = enabledSlashMatches[boundedSlashIndex];
+      if (selected) {
+        event.preventDefault();
+        fillSlashCommand(selected.name);
+      }
+      return;
+    }
+    if (event.key === "Enter" && !event.shiftKey) {
+      const selected = enabledSlashMatches[boundedSlashIndex];
+      if (selected) {
+        event.preventDefault();
+        fillSlashCommand(selected.name);
+      }
+    }
+  }
+
+  async function handleSendPrompt(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    const content = prompt.trim();
+    const parsedSlashCommand = parseSlashCommand(content);
+    if (parsedSlashCommand && pendingImages.length === 0) {
+      const commandName = parsedSlashCommand.name;
+      if (!commandName) {
+        return;
+      }
+      const definition = SLASH_COMMANDS.find((command) => command.name === commandName);
+      if (!definition) {
+        setPrompt("");
+        useAppStore.setState({
+          alertMessage: `未知命令：/${commandName}\n输入 / 查看可用斜杠命令。`,
+        });
+        return;
+      }
+      if (definition.disabled) {
+        setPrompt("");
+        useAppStore.setState({
+          alertMessage: `/${commandName} 将在第二批功能中提供，当前尚未启用。`,
+        });
+        return;
+      }
+      if (runBusy && commandName !== "stop" && commandName !== "help" && commandName !== "model") {
+        useAppStore.setState({
+          alertMessage: "当前任务运行中，仅支持 /stop、/help、/model，或直接发送消息加入队列。",
+        });
+        return;
+      }
+      setPrompt("");
+      await executeSlashCommand(commandName, parsedSlashCommand.args);
+      return;
+    }
+    if (!content && pendingImages.length === 0) {
+      return;
+    }
+    const images = pendingImages.map((image) => ({
+      data_url: image.data_url,
+      filename: image.filename,
+    }));
+    const previousPrompt = prompt;
+    const previousImages = pendingImages;
     setPrompt("");
-    void sendPrompt(content);
+    setPendingImages([]);
+    setImageError(null);
+    const result = await sendPrompt(content, images, { delivery: runBusy ? delivery : "queue" });
+    if (result === "failed") {
+      setPrompt(previousPrompt);
+      setPendingImages(previousImages);
+    }
   }
 
   if (!client && autoBootstrap) {
@@ -330,12 +1437,18 @@ export function App(): ReactElement {
   }
 
   const activeAgent = agents.find((agent) => agent.id === activeAgentId);
-  const activeSession = sessions.find((session) => session.id === activeSessionId);
+  const activeSession =
+    currentSession?.id === activeSessionId
+      ? currentSession
+      : sessions.find((session) => session.id === activeSessionId);
+  const isSubagentSession = Boolean(activeSession?.parent_session_id);
+  const parentSessionId = activeSession?.parent_session_id ?? null;
   const editAgentTarget = agents.find((agent) => agent.id === editAgentId);
   const deleteAgentTarget = agents.find((agent) => agent.id === deleteAgentId);
   const renameTarget = sessions.find((session) => session.id === renameSessionId);
   const deleteTarget = sessions.find((session) => session.id === deleteSessionId);
   const sessionsDisabled = !activeAgentId;
+  const activeTimelinePreset = timelinePreset(timelinePresetId);
   const timelineItems = [
     ...messages.map((message, index) => ({
       kind: "message" as const,
@@ -349,14 +1462,39 @@ export function App(): ReactElement {
       order: index * 2 + 1,
       call,
     })),
-  ].sort((left, right) => {
-    const leftTime = Date.parse(left.at) || 0;
-    const rightTime = Date.parse(right.at) || 0;
-    if (leftTime !== rightTime) {
-      return leftTime - rightTime;
-    }
-    return left.order - right.order;
-  });
+  ]
+    .filter((item) => {
+      if (item.kind === "message") {
+        return timelineMessageVisible(item.message.role, timelinePresetId);
+      }
+      const category = timelineCategoryForTool(item.call.tool_name);
+      return activeTimelinePreset.categories[category].visible;
+    })
+    .sort((left, right) => {
+      const leftTime = Date.parse(left.at) || 0;
+      const rightTime = Date.parse(right.at) || 0;
+      if (leftTime !== rightTime) {
+        return leftTime - rightTime;
+      }
+      return left.order - right.order;
+    });
+
+  const activityLabel =
+    interactions.length > 0 || activeSession?.status === "waiting_input"
+      ? "等待输入"
+      : runActivity?.label ??
+        (sending || activeSession?.status === "running" ? "工作中" : null);
+  const activityDetail =
+    runActivity?.tool && activityLabel && !activityLabel.includes(runActivity.tool)
+      ? runActivity.tool
+      : null;
+  const activityPhase =
+    interactions.length > 0 || activeSession?.status === "waiting_input"
+      ? "waiting_input"
+      : runActivity?.phase ?? (sending || activeSession?.status === "running" ? "working" : "idle");
+  const runBusy = sending || activeSession?.status === "running";
+  const revertActionsDisabled =
+    runBusy || interactions.length > 0 || revert?.staged === true;
 
   return (
     <div
@@ -386,13 +1524,6 @@ export function App(): ReactElement {
             }}
           >
             模型管理
-          </button>
-          <button
-            type="button"
-            className={activeView === "permissions" ? "nav-button active" : "nav-button"}
-            onClick={() => setActiveView("permissions")}
-          >
-            工具权限
           </button>
           {window.freestudio?.openBrowser ? (
             <button
@@ -435,7 +1566,7 @@ export function App(): ReactElement {
           </section>
         ) : null}
 
-        {activeView === "agents" || activeView === "permissions" ? (
+        {activeView === "agents" ? (
           <>
             <section className="sidebar-section">
               <h2>智能体管理</h2>
@@ -455,7 +1586,11 @@ export function App(): ReactElement {
                         type="button"
                         className="icon-button"
                         title="编辑 Agent"
-                        onClick={() => setEditAgentId(agent.id)}
+                        onClick={() => {
+                          setEditAgentInitialTab("basic");
+                          setEditAgentInitialExtensionSection("skills");
+                          setEditAgentId(agent.id);
+                        }}
                       >
                         编辑
                       </button>
@@ -490,7 +1625,16 @@ export function App(): ReactElement {
                       onClick={() => void selectSession(session.id)}
                     >
                       <span>{displaySessionTitle(session.title)}</span>
-                      <small>{session.status}</small>
+                      <span
+                        className="session-status"
+                        title={sessionStatusLabel(session.status)}
+                        aria-label={`状态：${sessionStatusLabel(session.status)}`}
+                      >
+                        <span
+                          className={`session-status-dot session-status-${session.status}`}
+                          aria-hidden="true"
+                        />
+                      </span>
                     </button>
                     <div className="session-actions">
                       <button
@@ -549,99 +1693,697 @@ export function App(): ReactElement {
         <main className="settings-main">
           <SettingsPage client={client} />
         </main>
-      ) : activeView === "permissions" ? (
-        <main className="settings-main">
-          {activeAgent ? (
-            <ToolPermissionsPage client={client} agent={activeAgent} />
-          ) : (
-            <div className="settings-page">
-              <h2>工具权限</h2>
-              <p className="hint">请先在左侧选择或创建一个 Agent。</p>
-            </div>
-          )}
-        </main>
       ) : (
         <main className="chat-panel">
           <header className="chat-header">
-            <div>
-              <strong>{activeAgent?.name ?? "未选择 Agent"}</strong>
-              <span> / {activeSession ? displaySessionTitle(activeSession.title) : "未选择会话"}</span>
+            <div className="chat-header-title">
+              <div className="chat-header-title-line">
+                {isSubagentSession && parentSessionId ? (
+                  <button
+                    type="button"
+                    className="subagent-back-button"
+                    onClick={() => void selectSession(parentSessionId)}
+                    title="返回主会话"
+                  >
+                    ← 返回主会话
+                  </button>
+                ) : null}
+                <strong>{activeAgent?.name ?? "未选择 Agent"}</strong>
+                {isSubagentSession ? (
+                  <span className="subagent-session-badge">
+                    子会话 · {activeSession?.subagent_type ?? "subagent"}
+                  </span>
+                ) : null}
+                <span>
+                  {" "}
+                  /{" "}
+                  {activeSession
+                    ? displaySessionTitle(activeSession.title)
+                    : "未选择会话"}
+                </span>
+              </div>
+              {sessionModel ? (
+                <div className="session-model-row">
+                  <span
+                    className={`model-source-badge ${
+                      sessionModel.is_local ? "model-source-local" : "model-source-remote"
+                    }`}
+                  >
+                    {sessionModel.is_local ? "本地模型" : "远程模型"}
+                  </span>
+                  <select
+                    className="session-model-select"
+                    aria-label="当前会话模型"
+                    value={sessionModel.model_pk ?? ""}
+                    disabled={
+                      runBusy ||
+                      interactions.length > 0 ||
+                      isSubagentSession ||
+                      sessionModel.options.length === 0
+                    }
+                    onChange={(event) => void setSessionModel(event.target.value || null)}
+                  >
+                    {sessionModel.model_pk ? null : <option value="">未选择模型</option>}
+                    {sessionModel.options.map((option) => (
+                      <option key={option.id} value={option.id}>
+                        {option.display_name} · {option.provider_name}（
+                        {option.is_local ? "本地" : "远程"}）
+                      </option>
+                    ))}
+                  </select>
+                  {sessionModel.provider_name ? (
+                    <span className="hint">
+                      {sessionModel.provider_name}
+                      {sessionModel.local_only ? " · 仅允许本地模型" : ""}
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
+              {workspace ? (
+                <div className="workspace-indicator" title={workspace.path}>
+                  <span className="workspace-kind-badge">
+                    {workspace.kind === "external" ? "外部工作区" : "默认工作区"}
+                  </span>
+                  <span className="workspace-path-text">{workspace.path}</span>
+                </div>
+              ) : null}
             </div>
-            {error ? <span className="error">{error}</span> : null}
+            <div className="chat-header-status">
+              <label className="timeline-preset-control">
+                <span>时间轴</span>
+                <select
+                  aria-label="时间轴显示预设"
+                  value={timelinePresetId}
+                  title={activeTimelinePreset.description}
+                  onChange={(event) => {
+                    const next = event.target.value as TimelinePreset;
+                    setTimelinePresetId(next);
+                    saveTimelinePreset(next);
+                  }}
+                >
+                  {TIMELINE_PRESETS.map((preset) => (
+                    <option key={preset.id} value={preset.id} title={preset.description}>
+                      {preset.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {activityLabel ? (
+                <div
+                  className={`agent-activity agent-activity-${activityPhase}`}
+                  role="status"
+                  aria-live="polite"
+                >
+                  <span className="activity-spinner" aria-hidden="true" />
+                  <span>
+                    {activityLabel}
+                    {activityDetail ? ` · ${activityDetail}` : ""}
+                  </span>
+                </div>
+              ) : null}
+              {error ? <span className="error">{error}</span> : null}
+              {contextUsage ? <ContextRingButton usage={contextUsage} /> : null}
+            </div>
           </header>
 
-          <section className="message-list">
+          <section
+            className="message-list"
+            ref={messageListRef}
+            onScroll={(event) => {
+              const element = event.currentTarget;
+              stickToBottomRef.current =
+                element.scrollHeight - element.scrollTop - element.clientHeight < 80;
+            }}
+          >
             {timelineItems.length === 0 ? <p className="hint">发送一条消息开始对话。</p> : null}
             {timelineItems.map((item) =>
               item.kind === "message" ? (
-                <article key={`message-${item.message.id}`} className={`message ${item.message.role}`}>
-                  <div className="message-role">{item.message.role}</div>
-                  <div className="message-content">
-                    {item.message.content.text ?? JSON.stringify(item.message.content)}
+                item.message.role === "notice" ? (
+                  <div key={`message-${item.message.id}`} className="timeline-notice" role="status">
+                    <span className="timeline-notice-badge">上下文</span>
+                    <span>{item.message.content.text ?? "上下文已更新"}</span>
                   </div>
-                </article>
+                ) : item.message.role === "subagent_result" ? (
+                  <SubagentReportCard
+                    key={`message-${item.message.id}`}
+                    message={item.message}
+                    onOpen={(sessionId) => void selectSession(sessionId)}
+                  />
+                ) : (
+                  <div
+                    key={`message-${item.message.id}`}
+                    className={`message-block ${item.message.role}`}
+                  >
+                    <article className={`message ${item.message.role}`}>
+                      <div className="message-role">
+                        {item.message.role}
+                        {item.message.content.queued ? (
+                          <span className="queued-message-badge">
+                            排队中 · {item.message.content.delivery === "steer" ? "插队" : "等待"}
+                          </span>
+                        ) : null}
+                      </div>
+                      {item.message.role === "assistant" &&
+                      item.message.content.reasoning &&
+                      activeTimelinePreset.categories.thinking.visible ? (
+                        <details
+                          className="reasoning-block"
+                          key={`reasoning-${timelinePresetId}-${item.message.id}`}
+                          open={activeTimelinePreset.categories.thinking.defaultOpen}
+                        >
+                          <summary>思考过程</summary>
+                          <div className="reasoning-content">
+                            {item.message.content.reasoning}
+                          </div>
+                        </details>
+                      ) : null}
+                      {item.message.role === "assistant" ? (
+                        <div className="message-content markdown-message">
+                          <Markdown content={item.message.content.text ?? ""} />
+                        </div>
+                      ) : (
+                        <div className="message-content">
+                          {item.message.content.text ?? JSON.stringify(item.message.content)}
+                        </div>
+                      )}
+                      {item.message.content.images && item.message.content.images.length > 0 ? (
+                        <div className="message-images">
+                          {item.message.content.images.map((image, imageIndex) => (
+                            <img
+                              key={`${item.message.id}-img-${imageIndex}`}
+                              src={image.data_url}
+                              alt={image.filename ?? `图片 ${imageIndex + 1}`}
+                              title={image.filename ?? undefined}
+                            />
+                          ))}
+                        </div>
+                      ) : null}
+                    </article>
+                    {item.message.role === "assistant" &&
+                    (item.message.content.text ?? "").trim() ? (
+                      <CopyRawButton
+                        text={item.message.content.text ?? ""}
+                        tooltip="复制回答"
+                        align="left"
+                        client={client}
+                      />
+                    ) : null}
+                    {item.message.role === "user" &&
+                    ((item.message.content.text ?? "").trim() ||
+                      (item.message.content.images?.length ?? 0) > 0) ? (
+                      (item.message.content.text ?? "").trim() ? (
+                        <CopyRawButton
+                          text={item.message.content.text ?? ""}
+                          tooltip="复制提示词"
+                          align="right"
+                          client={client}
+                          extraActions={
+                            <>
+                              <IconActionButton
+                                tooltip="编辑并重发"
+                                disabled={revertActionsDisabled}
+                                onClick={() => void handleEditResend(item.message)}
+                              >
+                                <EditActionIcon />
+                              </IconActionButton>
+                              <IconActionButton
+                                tooltip="撤销到这里"
+                                disabled={revertActionsDisabled}
+                                onClick={() => void handleUndoMessage(item.message)}
+                              >
+                                <UndoActionIcon />
+                              </IconActionButton>
+                            </>
+                          }
+                        />
+                      ) : (
+                        <div className="message-actions message-actions-right">
+                          <IconActionButton
+                            tooltip="编辑并重发"
+                            disabled={revertActionsDisabled}
+                            onClick={() => void handleEditResend(item.message)}
+                          >
+                            <EditActionIcon />
+                          </IconActionButton>
+                          <IconActionButton
+                            tooltip="撤销到这里"
+                            disabled={revertActionsDisabled}
+                            onClick={() => void handleUndoMessage(item.message)}
+                          >
+                            <UndoActionIcon />
+                          </IconActionButton>
+                        </div>
+                      )
+                    ) : null}
+                  </div>
+                )
+              ) : item.call.tool_name === "subagent" ||
+                item.call.tool_name === "task" ? (
+                <SubagentToolCallCard
+                  key={`tool-${item.call.id}`}
+                  call={item.call}
+                  children={children}
+                  onOpen={(sessionId) => void selectSession(sessionId)}
+                />
               ) : (
-                <ToolCallCard key={`tool-${item.call.id}`} call={item.call} />
+                <ToolCallCard
+                  key={`tool-${timelinePresetId}-${item.call.id}`}
+                  call={item.call}
+                  defaultOpen={activeTimelinePreset.categories.tools.defaultOpen ||
+                    activeTimelinePreset.categories[
+                      timelineCategoryForTool(item.call.tool_name)
+                    ].defaultOpen}
+                />
               ),
             )}
+            {streamDraft && (streamDraft.text || streamDraft.reasoning) ? (
+              <div className="message-block assistant streaming-message">
+                <article className="message assistant">
+                  <div className="message-role">ASSISTANT · 流式</div>
+                  {streamDraft.reasoning ? (
+                    <details className="reasoning-block" open>
+                      <summary>思考中</summary>
+                      <div className="reasoning-content">{streamDraft.reasoning}</div>
+                    </details>
+                  ) : null}
+                  {streamDraft.text ? (
+                    <div className="message-content markdown-message">
+                      <Markdown content={streamDraft.text} />
+                      <span className="streaming-cursor" aria-hidden="true" />
+                    </div>
+                  ) : null}
+                </article>
+              </div>
+            ) : null}
           </section>
 
-          {interactions.map((interaction) => (
-            <InteractionForm
-              key={interaction.id}
-              interaction={interaction}
-              disabled={sending}
-              onSubmit={(reply) => void replyInteraction(interaction.id, reply)}
-              onCancel={(reply) => void replyInteraction(interaction.id, reply)}
-            />
-          ))}
+          <div className="chat-dock">
+            {revert?.staged ? (
+              <div className="revert-banner" role="status">
+                <div className="revert-banner-text">
+                  <strong>已暂存撤销</strong>
+                  <span className="revert-banner-preview" title={revert.prompt_text ?? ""}>
+                    将移除该提示词及其后的对话与工具记录：
+                    {revert.prompt_text ?? ""}
+                  </span>
+                </div>
+                <div className="revert-banner-actions">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPrompt(revert.prompt_text ?? "");
+                      setPendingImages([]);
+                      textareaRef.current?.focus();
+                    }}
+                  >
+                    编辑重发
+                  </button>
+                  <button type="button" onClick={() => void handleCommitRevert()}>
+                    确认撤销
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary"
+                    onClick={() => void handleCancelRevert()}
+                  >
+                    取消
+                  </button>
+                </div>
+              </div>
+            ) : null}
+            {interactions.map((interaction) => (
+              <InteractionForm
+                key={interaction.id}
+                interaction={interaction}
+                disabled={sending || activeSession?.status === "running"}
+                onSubmit={(reply) => void replyInteraction(interaction.id, reply)}
+                onCancel={(reply) => void replyInteraction(interaction.id, reply)}
+              />
+            ))}
+            {!isSubagentSession &&
+            activeTimelinePreset.categories.subagents.visible ? (
+              <SubagentActivityBar
+                children={children}
+                onOpen={(sessionId) => void selectSession(sessionId)}
+              />
+            ) : null}
 
-          <form className="composer" onSubmit={handleSendPrompt}>
-            <textarea
-              rows={3}
-              placeholder="输入消息..."
-              value={prompt}
-              onChange={(event) => setPrompt(event.target.value)}
-              disabled={!activeSessionId || sending}
-            />
-            <div className="composer-actions">
-              {sending ? (
-                <button
-                  type="button"
-                  className="secondary"
-                  disabled={stopping}
-                  onClick={() => void cancelRun()}
-                >
-                  {stopping ? "停止中..." : "停止"}
-                </button>
+            {isSubagentSession ? (
+              <div className="subagent-session-bar">
+                <div className="subagent-session-info">
+                  <span
+                    className={`session-status-dot session-status-${activeSession?.status ?? "idle"}`}
+                    aria-hidden="true"
+                  />
+                  <strong>
+                    子智能体会话 · {activeSession?.subagent_type ?? "subagent"}
+                  </strong>
+                  <span className="subagent-session-status">
+                    {subagentStatusInfo({
+                      status: activeSession?.status ?? "idle",
+                      last_run_status: null,
+                    }).label}
+                    {activeSession?.status === "waiting_input"
+                      ? " · 请在上方完成审批或回答"
+                      : ""}
+                  </span>
+                </div>
+                <div className="subagent-session-actions">
+                  {activeSession?.status === "running" ? (
+                    <button
+                      type="button"
+                      className="secondary"
+                      disabled={stopping}
+                      onClick={() => void cancelRun()}
+                    >
+                      {stopping ? "停止中..." : "停止子任务"}
+                    </button>
+                  ) : null}
+                  {parentSessionId ? (
+                    <button
+                      type="button"
+                      onClick={() => void selectSession(parentSessionId)}
+                    >
+                      返回主会话
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+            ) : (
+            <form
+              className="composer"
+              onSubmit={(event) => void handleSendPrompt(event)}
+              onDragOver={(event) => {
+                if (event.dataTransfer.types.includes("Files")) {
+                  event.preventDefault();
+                }
+              }}
+              onDrop={(event) => {
+                const files = Array.from(event.dataTransfer.files).filter((file) =>
+                  file.type.startsWith("image/"),
+                );
+                if (files.length > 0) {
+                  event.preventDefault();
+                  void addImageFiles(files);
+                }
+              }}
+            >
+              <div className="composer-main">
+                {pendingImages.length > 0 ? (
+                  <div className="composer-attachments">
+                    {pendingImages.map((image) => (
+                      <div className="composer-attachment" key={image.id}>
+                        <img src={image.data_url} alt={image.filename} title={image.filename} />
+                        <button
+                          type="button"
+                          className="attachment-remove"
+                          aria-label={`移除图片 ${image.filename}`}
+                          disabled={sending}
+                          onClick={() =>
+                            setPendingImages((current) =>
+                              current.filter((item) => item.id !== image.id),
+                            )
+                          }
+                        >
+                          ×
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+                <textarea
+                  ref={textareaRef}
+                  rows={1}
+                  aria-label="消息输入框"
+                  placeholder={
+                    interactions.length > 0
+                      ? "请先完成上方的审批或回答..."
+                      : runBusy
+                        ? delivery === "steer"
+                          ? "输入消息将插队到下个模型调用前（Ctrl+Enter 也可发送）..."
+                          : "输入消息将在当前任务完成后排队发送..."
+                        : "输入消息，输入 / 使用命令，或粘贴/拖入图片..."
+                  }
+                  value={prompt}
+                  onChange={(event) => setPrompt(event.target.value)}
+                  onKeyDown={handleComposerKeyDown}
+                  onPaste={handleComposerPaste}
+                  disabled={!activeSessionId || interactions.length > 0}
+                />
+                {imageError ? <p className="error">{imageError}</p> : null}
+              </div>
+              {showSlashMenu ? (
+                <div className="slash-menu" role="listbox" aria-label="斜杠命令">
+                  <div className="composer-menu-title">斜杠命令</div>
+                  {slashMatches.map((command) => {
+                    const enabledIndex = enabledSlashMatches.findIndex(
+                      (item) => item.name === command.name,
+                    );
+                    const selected = !command.disabled && enabledIndex === boundedSlashIndex;
+                    return (
+                      <button
+                        key={command.name}
+                        type="button"
+                        role="option"
+                        aria-selected={selected}
+                        className={selected ? "slash-command-row selected" : "slash-command-row"}
+                        disabled={command.disabled}
+                        onMouseEnter={() => {
+                          if (!command.disabled && enabledIndex >= 0) {
+                            setSlashIndex(enabledIndex);
+                          }
+                        }}
+                        onClick={() => {
+                          if (command.disabled) {
+                            return;
+                          }
+                          fillSlashCommand(command.name);
+                        }}
+                      >
+                        <span className="slash-command-name">/{command.name}</span>
+                        <span className="slash-command-desc">{command.description}</span>
+                        {command.hint ? (
+                          <span className="composer-menu-badge">{command.hint}</span>
+                        ) : null}
+                      </button>
+                    );
+                  })}
+                </div>
               ) : null}
-              <button type="submit" disabled={!activeSessionId || sending}>
-                {sending ? "执行中..." : "发送"}
-              </button>
-            </div>
-          </form>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                multiple
+                className="file-input-hidden"
+                aria-label="选择图片"
+                onChange={handleImageInputChange}
+              />
+              <div className="composer-toolbar">
+                <div className="plus-menu-wrapper" ref={plusMenuRef}>
+                  <button
+                    type="button"
+                    className="plus-button"
+                    aria-label="更多操作"
+                    aria-haspopup="menu"
+                    aria-expanded={plusMenuOpen}
+                    disabled={!activeSessionId || interactions.length > 0}
+                    onClick={() => setPlusMenuOpen((open) => !open)}
+                  >
+                    ＋
+                  </button>
+                  {plusMenuOpen ? (
+                    <div className="composer-menu plus-menu" role="menu">
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="composer-menu-item"
+                        disabled={
+                          !activeSessionId ||
+                          interactions.length > 0 ||
+                          pendingImages.length >= MAX_ATTACHED_IMAGES
+                        }
+                        title={`最多 ${MAX_ATTACHED_IMAGES} 张图片，单张不超过 5MB`}
+                        onClick={() => {
+                          setPlusMenuOpen(false);
+                          fileInputRef.current?.click();
+                        }}
+                      >
+                        <span>添加图片</span>
+                        <kbd>Ctrl U</kbd>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="composer-menu-item"
+                        disabled={!activeSessionId || interactions.length > 0}
+                        onClick={() => {
+                          setPlusMenuOpen(false);
+                          setSlashIndex(0);
+                          setPrompt("/");
+                          textareaRef.current?.focus();
+                        }}
+                      >
+                        <span>命令</span>
+                        <kbd>/</kbd>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="composer-menu-item"
+                        disabled
+                        title="工作区上下文引用将在后续版本支持"
+                      >
+                        <span>上下文</span>
+                        <span className="composer-menu-badge">后续</span>
+                        <kbd>@</kbd>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="composer-menu-item"
+                        disabled
+                        title="Shell 快捷命令将在后续版本支持"
+                      >
+                        <span>Shell 命令</span>
+                        <span className="composer-menu-badge">后续</span>
+                        <kbd>!</kbd>
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+                <div className="composer-toolbar-spacer" />
+                {runBusy ? (
+                  <>
+                    <select
+                      className="delivery-select"
+                      aria-label="运行中消息发送方式"
+                      value={delivery}
+                      onChange={(event) =>
+                        setDelivery(event.target.value === "steer" ? "steer" : "queue")
+                      }
+                    >
+                      <option value="queue">排队等待</option>
+                      <option value="steer">插队到下一步</option>
+                    </select>
+                    <button
+                      type="button"
+                      className="secondary"
+                      disabled={stopping}
+                      onClick={() => void cancelRun()}
+                    >
+                      {stopping ? "停止中..." : "停止"}
+                    </button>
+                  </>
+                ) : null}
+                <button
+                  type="submit"
+                  className="send-button"
+                  disabled={
+                    !activeSessionId ||
+                    interactions.length > 0 ||
+                    (!prompt.trim() && pendingImages.length === 0)
+                  }
+                >
+                  {runBusy ? (delivery === "steer" ? "插队发送" : "排队发送") : "发送"}
+                </button>
+              </div>
+            </form>
+            )}
+          </div>
         </main>
       )}
+
+      {toolValidationAlert ? (
+        <Modal title="自定义工具异常" onClose={clearToolValidationAlert}>
+          <div className="tool-validation-dialog">
+            <p>
+              Agent 的自定义工具目录（tools/）检查未通过，已阻止启动。请修复异常工具后再试。
+            </p>
+            <p className="error">{toolValidationAlert.message}</p>
+            {toolValidationAlert.details ? (
+              <pre className="tool-validation-details">{toolValidationAlert.details}</pre>
+            ) : null}
+            <div className="modal-actions">
+              <button
+                type="button"
+                onClick={() => {
+                  const targetAgentId = toolValidationAlert.agentId ?? activeAgentId;
+                  clearToolValidationAlert();
+                  if (targetAgentId) {
+                    setEditAgentInitialTab("extensions");
+                    setEditAgentInitialExtensionSection("custom");
+                    setEditAgentId(targetAgentId);
+                  }
+                }}
+              >
+                确定，前往处理
+              </button>
+            </div>
+          </div>
+        </Modal>
+      ) : null}
+
+      {remoteConfirm ? (
+        <Modal title="确认发送到远程模型" onClose={handleCancelRemoteConfirm}>
+          <div className="remote-confirm">
+            <p>{remoteConfirm.message}</p>
+            <p className="hint">
+              确认后将按当前 Agent 与供应商记住该选择，后续消息不会重复询问；可在编辑 Agent
+              时启用“仅允许本地模型”随时禁止外发。
+            </p>
+            {remoteConfirm.content ? (
+              <pre className="remote-confirm-preview">{remoteConfirm.content}</pre>
+            ) : null}
+            {remoteConfirm.images.length > 0 ? (
+              <p className="hint">将同时发送 {remoteConfirm.images.length} 张图片。</p>
+            ) : null}
+            <div className="modal-actions">
+              <button type="button" onClick={() => void confirmRemoteSend()}>
+                确认并发送
+              </button>
+              <button
+                type="button"
+                className="secondary"
+                onClick={handleCancelRemoteConfirm}
+              >
+                取消
+              </button>
+            </div>
+          </div>
+        </Modal>
+      ) : null}
 
       {showCreateAgent ? (
         <CreateAgentModal
           client={client}
           templates={templates}
           onCancel={() => setShowCreateAgent(false)}
-          onSubmit={(name, templateId, modelPks, defaultModelPk) => {
+          onSubmit={(name, templateId, modelPks, defaultModelPk, workspacePath, options) => {
             setShowCreateAgent(false);
-            void createAgent(name, templateId, modelPks, defaultModelPk);
+            void createAgent(
+              name,
+              templateId,
+              modelPks,
+              defaultModelPk,
+              workspacePath,
+              options,
+            );
           }}
         />
       ) : null}
 
       {editAgentTarget ? (
         <EditAgentModal
+          key={`${editAgentTarget.id}-${editAgentInitialTab}-${editAgentInitialExtensionSection}`}
           client={client}
           agent={editAgentTarget}
+          initialTab={editAgentInitialTab}
+          initialExtensionSection={editAgentInitialExtensionSection}
           onCancel={() => setEditAgentId(null)}
           onSaved={async () => {
             await refreshAgents();
+            await refreshWorkspace();
             setEditAgentId(null);
           }}
         />

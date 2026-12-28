@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 from pathlib import Path
@@ -285,7 +286,7 @@ def test_tool_call_persistence_and_timeline_api(tmp_path: Path) -> None:
 
 
 def test_tool_permissions_get_update_and_validation(tmp_path: Path) -> None:
-    app, headers, _home = _setup_runtime(tmp_path)
+    app, headers, home = _setup_runtime(tmp_path)
     with TestClient(app) as client:
         model_pk = _create_provider_and_model(client, headers)
         agent = client.post(
@@ -297,44 +298,65 @@ def test_tool_permissions_get_update_and_validation(tmp_path: Path) -> None:
         permissions = client.get(f"/api/v1/agents/{agent_id}/tool-permissions", headers=headers)
         assert permissions.status_code == 200, permissions.text
         data = permissions.json()
-        assert data["mode"] == "strict"
-        assert data["remember_choices"] is True
-        by_name = {item["name"]: item["risk_level"] for item in data["tools"]}
-        assert by_name["write_file"] == "write"
-        assert by_name["run_command"] == "high"
-        assert by_name["browser_snapshot"] == "read"
+        assert data["preset"] == "standard"
+        assert data["rules"] == []
+        guardrail_actions = {(item["action"], item["effect"]) for item in data["guardrails"]}
+        assert ("read", "ask") in guardrail_actions
+        assert ("shell", "ask") in guardrail_actions
 
+        rules = [
+            {"action": "shell", "resource": "rm:*", "effect": "deny"},
+            {"action": "write", "resource": "/generated/*", "effect": "allow"},
+        ]
         updated = client.put(
             f"/api/v1/agents/{agent_id}/tool-permissions",
             headers=headers,
-            json={
-                "mode": "smart",
-                "default_risk": "high",
-                "remember_choices": False,
-                "risk_levels": {"write_file": "high", "run_command": "read"},
-            },
+            json={"preset": "strict", "rules": rules},
         )
         assert updated.status_code == 200, updated.text
         updated_data = updated.json()
-        assert updated_data["mode"] == "smart"
-        assert updated_data["remember_choices"] is False
-        updated_by_name = {item["name"]: item["risk_level"] for item in updated_data["tools"]}
-        assert updated_by_name["write_file"] == "high"
-        assert updated_by_name["run_command"] == "read"
+        assert updated_data["preset"] == "strict"
+        assert updated_data["rules"] == rules
+        assert updated_data["guardrails"] == data["guardrails"]
 
-        unknown = client.put(
+        legacy_payload = client.put(
             f"/api/v1/agents/{agent_id}/tool-permissions",
             headers=headers,
-            json={"mode": "loose", "risk_levels": {"not_a_tool": "read"}},
+            json={
+                "mode": "loose",
+                "risk_levels": {"write_file": "read"},
+            },
         )
-        assert unknown.status_code == 422
-        assert "未知工具" in unknown.json()["error"]["message"]
+        assert legacy_payload.status_code == 422
+
+        bad_effect = client.put(
+            f"/api/v1/agents/{agent_id}/tool-permissions",
+            headers=headers,
+            json={
+                "preset": "standard",
+                "rules": [{"action": "read", "resource": "*", "effect": "maybe"}],
+            },
+        )
+        assert bad_effect.status_code == 422
 
         config = app.state.agents.read_agent_config(agent_id)
-        assert config["tool_permission"]["mode"] == "smart"
+        assert config["permission"]["preset"] == "strict"
+        assert config["permission"]["rules"] == rules
+        assert "tool_permission" not in config
         workspace = app.state.agents.active_workspace(agent_id)[1]
         graph, _provider, _model = app.state.runner.build_agent(config, workspace)
         assert graph is not None
+
+        # Legacy tool_permission configs migrate on read: strict -> strict,
+        # smart/loose -> standard; static risk_levels are ignored.
+        config_path = home / ".freestudio" / "agents" / agent_id / "agent.json"
+        legacy_config = dict(config)
+        legacy_config.pop("permission", None)
+        legacy_config["tool_permission"] = {"mode": "smart", "risk_levels": {"ls": "read"}}
+        config_path.write_text(json.dumps(legacy_config, ensure_ascii=False), encoding="utf-8")
+        migrated = client.get(f"/api/v1/agents/{agent_id}/tool-permissions", headers=headers).json()
+        assert migrated["preset"] == "standard"
+        assert migrated["rules"] == []
 
 
 def test_interrupt_endpoint_cancels_pending_approval(tmp_path: Path) -> None:
@@ -346,6 +368,12 @@ def test_interrupt_endpoint_cancels_pending_approval(tmp_path: Path) -> None:
             headers=headers,
             json={"name": "Cancel Approval", "template_id": "code", "model_pk": model_pk},
         ).json()
+        strict = client.put(
+            f"/api/v1/agents/{agent['id']}/tool-permissions",
+            headers=headers,
+            json={"preset": "strict", "rules": []},
+        )
+        assert strict.status_code == 200, strict.text
         session = client.post(
             f"/api/v1/agents/{agent['id']}/sessions",
             headers=headers,
@@ -374,6 +402,14 @@ def test_interrupt_endpoint_cancels_pending_approval(tmp_path: Path) -> None:
         )
         assert prompt.status_code == 200, prompt.text
         assert prompt.json()["status"] == "interrupted"
+
+        blocked = client.post(
+            f"/api/v1/sessions/{session['id']}/prompt",
+            headers=headers,
+            json={"content": "another prompt while approval pending"},
+        )
+        assert blocked.status_code == 409
+        assert blocked.json()["error"]["code"] == "conflict.pending_interaction"
 
         interrupted = client.post(f"/api/v1/sessions/{session['id']}/interrupt", headers=headers)
         assert interrupted.status_code == 200, interrupted.text
@@ -434,10 +470,10 @@ def test_active_run_cancellation_preserves_checkpoint(tmp_path: Path) -> None:
             def __init__(self) -> None:
                 super().__init__([AIMessage(content="slow done")])
 
-            def _generate(self, messages, **kwargs):  # type: ignore[no-untyped-def]
+            def _stream(self, messages, **kwargs):  # type: ignore[no-untyped-def]
                 started.set()
                 release.wait(timeout=10)
-                return super()._generate(messages, **kwargs)
+                yield from super()._stream(messages, **kwargs)
 
         slow_model = SlowFakeChatModel()
         app.state.runner.model_factory = lambda _config, _provider, _model: slow_model
@@ -479,6 +515,181 @@ def test_active_run_cancellation_preserves_checkpoint(tmp_path: Path) -> None:
                 "SELECT status FROM sessions WHERE id=?", (session["id"],)
             ).fetchone()
             assert session_row["status"] == "idle"
+
+
+def test_cancelled_dangling_tool_call_is_repaired_before_next_prompt(
+    tmp_path: Path,
+) -> None:
+    app, headers, _home = _setup_runtime(tmp_path)
+    with TestClient(app) as client:
+        model_pk = _create_provider_and_model(client, headers)
+        agent = client.post(
+            "/api/v1/agents",
+            headers=headers,
+            json={"name": "Repair Dangling", "template_id": "code", "model_pk": model_pk},
+        ).json()
+        session = client.post(
+            f"/api/v1/agents/{agent['id']}/sessions",
+            headers=headers,
+            json={"title": "Repair dangling"},
+        ).json()
+        started = threading.Event()
+        release = threading.Event()
+
+        class SlowToolCallModel(FakeChatModel):
+            def __init__(self) -> None:
+                super().__init__(
+                    [
+                        AIMessage(
+                            content="",
+                            tool_calls=[
+                                {
+                                    "id": "call_dangle",
+                                    "name": "ask_user_question",
+                                    "args": {
+                                        "questions": [{"id": "q", "label": "Q", "type": "text"}]
+                                    },
+                                }
+                            ],
+                        )
+                    ]
+                )
+
+            def _stream(self, messages, **kwargs):  # type: ignore[no-untyped-def]
+                started.set()
+                release.wait(timeout=10)
+                yield from super()._stream(messages, **kwargs)
+
+        first_model = SlowToolCallModel()
+        app.state.runner.model_factory = lambda _config, _provider, _model: first_model
+        holder: dict[str, Any] = {}
+
+        def run_first() -> None:
+            try:
+                holder["result"] = app.state.runner.run_prompt(session["id"], "ask me")
+            except BaseException as exc:  # noqa: BLE001
+                holder["error"] = exc
+
+        thread = threading.Thread(target=run_first)
+        thread.start()
+        assert started.wait(timeout=5)
+        cancelled = app.state.runner.request_cancel(session["id"])
+        assert cancelled.cancelled is True
+        release.set()
+        thread.join(timeout=10)
+        assert not thread.is_alive()
+        assert "error" not in holder, holder.get("error")
+        assert holder["result"].status == "cancelled"
+        # Simulate a cancelled run leaving an AI tool call without a tool result.
+        config = app.state.agents.read_agent_config(agent["id"])
+        workspace = app.state.agents.active_workspace(agent["id"])[1]
+        repair_graph, _provider, _model = app.state.runner.build_agent(config, workspace)
+        repair_graph.update_state(
+            {"configurable": {"thread_id": session["id"]}},
+            {
+                "messages": [
+                    AIMessage(
+                        content="",
+                        tool_calls=[
+                            {
+                                "id": "call_dangle",
+                                "name": "ask_user_question",
+                                "args": {"questions": [{"id": "q", "label": "Q", "type": "text"}]},
+                            }
+                        ],
+                    )
+                ]
+            },
+        )
+
+        second_model = FakeChatModel([AIMessage(content="recovered")])
+        app.state.runner.model_factory = lambda _config, _provider, _model: second_model
+        recovered = client.post(
+            f"/api/v1/sessions/{session['id']}/prompt",
+            headers=headers,
+            json={"content": "next prompt"},
+        )
+        assert recovered.status_code == 200, recovered.text
+        assert recovered.json()["content"] == "recovered"
+        first_messages = second_model.calls[0]["messages"]
+        tool_messages = [
+            message for message in first_messages if getattr(message, "type", None) == "tool"
+        ]
+        assert any(
+            getattr(message, "tool_call_id", None) == "call_dangle" for message in tool_messages
+        )
+
+
+def test_question_options_limited_to_four_and_custom_answer(tmp_path: Path) -> None:
+    app, headers, _home = _setup_runtime(tmp_path)
+    with TestClient(app) as client:
+        model_pk = _create_provider_and_model(client, headers)
+        agent = client.post(
+            "/api/v1/agents",
+            headers=headers,
+            json={"name": "Question UI", "template_id": "code", "model_pk": model_pk},
+        ).json()
+        session = client.post(
+            f"/api/v1/agents/{agent['id']}/sessions",
+            headers=headers,
+            json={"title": "Question UI"},
+        ).json()
+        fake_model = FakeChatModel(
+            [
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "id": "call_ask",
+                            "name": "ask_user_question",
+                            "args": {
+                                "questions": [
+                                    {
+                                        "id": "choice",
+                                        "label": "Pick one",
+                                        "type": "single_select",
+                                        "options": [
+                                            {"value": f"o{i}", "label": f"Option {i}"}
+                                            for i in range(6)
+                                        ],
+                                        "allow_custom": False,
+                                    }
+                                ]
+                            },
+                        }
+                    ],
+                ),
+                AIMessage(content="answered"),
+            ]
+        )
+        app.state.runner.model_factory = lambda _config, _provider, _model: fake_model
+        result = client.post(
+            f"/api/v1/sessions/{session['id']}/prompt",
+            headers=headers,
+            json={"content": "ask me a question"},
+        )
+        assert result.status_code == 200, result.text
+        interaction = result.json()["interaction"]
+        request = interaction["request"]
+        assert request["title"] == "需要你的回答"
+        question = request["questions"][0]
+        assert len(question["options"]) == 4
+        assert question["allow_custom"] is True
+        assert question["options"][0]["value"] == "o0"
+
+        replied = client.post(
+            f"/api/v1/interactions/{interaction['id']}/reply",
+            headers=headers,
+            json={
+                "version": 1,
+                "id": interaction["id"],
+                "cancelled": False,
+                "answers": {"choice": "我的自定义答案"},
+            },
+        )
+        assert replied.status_code == 200, replied.text
+        assert replied.json()["status"] == "completed"
+        assert replied.json()["content"] == "answered"
 
 
 def test_delete_agent_removes_agent_and_files(tmp_path: Path) -> None:

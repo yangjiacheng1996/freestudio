@@ -140,3 +140,33 @@ def test_auto_title_on_first_prompt(tmp_path: Path) -> None:
         refreshed = client.get(f"/api/v1/sessions/{session['id']}", headers=headers)
         assert refreshed.json()["title"] == "Fix file bug"
         assert len(refreshed.json()["title"]) <= 20
+
+
+def test_session_event_cursor_tracks_latest_event(tmp_path: Path) -> None:
+    app, headers = _setup(tmp_path)
+    with TestClient(app) as client:
+        agent_id = _create_agent(client, headers)
+        created = client.post(
+            f"/api/v1/agents/{agent_id}/sessions",
+            headers=headers,
+            json={"title": "Cursor"},
+        ).json()
+        session_id = created["id"]
+        initial = client.get(f"/api/v1/sessions/{session_id}/event-cursor", headers=headers)
+        assert initial.status_code == 200, initial.text
+        assert initial.json()["cursor"] == 0
+
+        fake_model = FakeChatModel([AIMessage(content="hello cursor")])
+        app.state.runner.model_factory = lambda _config, _provider, _model: fake_model
+        prompt = client.post(
+            f"/api/v1/sessions/{session_id}/prompt",
+            headers=headers,
+            json={"content": "hello"},
+        )
+        assert prompt.status_code == 200, prompt.text
+
+        cursor = client.get(f"/api/v1/sessions/{session_id}/event-cursor", headers=headers)
+        assert cursor.status_code == 200, cursor.text
+        assert cursor.json()["cursor"] > 0
+        missing = client.get("/api/v1/sessions/ses_missing/event-cursor", headers=headers)
+        assert missing.status_code == 404

@@ -78,6 +78,8 @@ export interface TemplateApiModel {
   version: string;
   description: string;
   config: Record<string, unknown>;
+  kind?: "builtin" | "custom";
+  source_template_id?: string | null;
 }
 
 export interface AgentApiModel {
@@ -92,42 +94,181 @@ export interface AgentApiModel {
   updated_at: string;
 }
 
+export interface SystemPromptVersionApiModel {
+  content: string;
+  saved_at: string;
+}
+
 export interface AgentDetailApiModel extends AgentApiModel {
   model_pks: string[];
   default_model_pk: string | null;
+  fallback_model_pks?: string[];
+  local_only?: boolean;
   system_prompt: string;
   template_system_prompt: string;
+  template_latest_version?: string | null;
+  template_update_available?: boolean;
+  system_prompt_history?: SystemPromptVersionApiModel[];
+  workspace_kind: "default" | "external";
+  workspace_path: string;
+  default_workspace_path: string;
+  workspace_shared_with: string[];
 }
 
 export interface UpdateAgentInput {
   name?: string;
   model_pks?: string[];
   default_model_pk?: string | null;
+  fallback_model_pks?: string[];
+  local_only?: boolean;
   system_prompt?: string;
 }
 
-export type ToolRiskLevel = "read" | "write" | "high";
-export type ToolApprovalMode = "strict" | "smart" | "loose";
 
-export interface ToolPermissionItem {
+export interface SkillApiModel {
   name: string;
-  risk_level: ToolRiskLevel;
-  configurable: boolean;
+  description: string;
+  path: string;
+  enabled: boolean;
+  valid: boolean;
+  error: string | null;
+}
+
+export interface AgentSkillsApiModel {
+  agent_id: string;
+  skills_dir: string;
+  enabled: string[];
+  skills: SkillApiModel[];
+}
+
+export interface SkillUpsertInput {
+  name: string;
+  description: string;
+  body: string;
+  enabled?: boolean;
+}
+
+export interface McpConfigApiModel {
+  agent_id: string;
+  config_path: string;
+  content: string;
+}
+
+export type McpServerStatusValue = "connected" | "disabled" | "error";
+
+export interface McpServerStatusApiModel {
+  name: string;
+  description: string;
+  transport: string;
+  enabled: boolean;
+  status: McpServerStatusValue;
+  tools: string[];
+  error: string | null;
+  latency_ms: number;
+}
+
+export interface CustomToolFileApiModel {
+  path: string;
+  content: string;
+  valid: boolean;
+  error: string | null;
+  tool_names: string[];
+}
+
+export interface CustomToolDefinitionApiModel {
+  name: string;
+  description: string;
+  file: string;
+  parameters: Record<string, unknown>;
+  trusted: boolean;
+}
+
+export interface AgentToolsApiModel {
+  agent_id: string;
+  tools_dir: string;
+  trusted_tools: string[];
+  valid: boolean;
+  errors: string[];
+  files: CustomToolFileApiModel[];
+  tools: CustomToolDefinitionApiModel[];
+}
+
+export interface McpTestApiModel {
+  ok: boolean;
+  server: string;
+  tools: string[];
+  message: string;
+  latency_ms: number;
+}
+
+export interface WorkspaceApiModel {
+  agent_id: string;
+  workspace_id: string;
+  kind: "default" | "external";
+  path: string;
+  default_path: string;
+  shared_with: string[];
+}
+
+export interface DirectoryEntryApiModel {
+  name: string;
+  path: string;
+}
+
+export interface DirectoryListingApiModel {
+  path: string;
+  parent: string | null;
+  home: string;
+  entries: DirectoryEntryApiModel[];
+}
+
+export type PermissionPreset = "standard" | "strict";
+export type PermissionEffect = "allow" | "ask" | "deny";
+
+export interface PermissionRuleApiModel {
+  action: string;
+  resource: string;
+  effect: PermissionEffect;
 }
 
 export interface ToolPermissionsApiModel {
   agent_id: string;
-  mode: ToolApprovalMode;
-  default_risk: ToolRiskLevel;
-  remember_choices: boolean;
-  tools: ToolPermissionItem[];
+  preset: PermissionPreset;
+  rules: PermissionRuleApiModel[];
+  guardrails: PermissionRuleApiModel[];
 }
 
 export interface UpdateToolPermissionsInput {
-  mode: ToolApprovalMode;
-  default_risk: ToolRiskLevel;
-  remember_choices: boolean;
-  risk_levels: Record<string, ToolRiskLevel>;
+  preset: PermissionPreset;
+  rules: PermissionRuleApiModel[];
+}
+
+export interface EventCursorApiModel {
+  cursor: number;
+}
+
+export interface SessionModelOptionApiModel {
+  id: string;
+  model_id: string;
+  display_name: string;
+  provider_id: string;
+  provider_name: string;
+  is_local: boolean;
+  context_length: number;
+  capabilities: Record<string, unknown>;
+}
+
+export interface SessionModelInfoApiModel {
+  session_id: string;
+  model_pk: string | null;
+  model_id: string | null;
+  display_name: string | null;
+  provider_id: string | null;
+  provider_name: string | null;
+  is_local: boolean;
+  local_only: boolean;
+  fallback_model_pks: string[];
+  options: SessionModelOptionApiModel[];
 }
 
 export interface SessionApiModel {
@@ -137,8 +278,23 @@ export interface SessionApiModel {
   title: string;
   status: string;
   parent_session_id: string | null;
+  subagent_type?: string | null;
+  parent_tool_call_id?: string | null;
+  model_pk?: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface SubagentSessionApiModel extends SessionApiModel {
+  summary: string;
+  last_run_status: string | null;
+  last_run_error: string | null;
+}
+
+export interface MessageImageApiModel {
+  data_url: string;
+  filename?: string | null;
+  mime_type?: string | null;
 }
 
 export interface MessageApiModel {
@@ -146,10 +302,61 @@ export interface MessageApiModel {
   session_id: string;
   run_id: string | null;
   role: string;
-  content: { type?: string; text?: string };
+  content: {
+    type?: string;
+    text?: string;
+    images?: MessageImageApiModel[];
+    reasoning?: string;
+    compaction?: Record<string, unknown>;
+    notice_kind?: string;
+    queued?: boolean;
+    delivery?: "queue" | "steer";
+  };
   status: string;
   created_at: string;
   seq: number;
+}
+
+export interface ContextUsageApiModel {
+  session_id: string;
+  model_pk: string | null;
+  model_id: string | null;
+  context_length: number;
+  usable_tokens: number;
+  used_tokens: number;
+  remaining_tokens: number;
+  percent: number;
+  estimated: boolean;
+  source: "provider" | "estimate";
+  warning_ratio: number;
+  compact_ratio: number;
+  warning_tokens: number;
+  compact_tokens: number;
+  level: "ok" | "warning" | "critical";
+  compactions: number;
+  breakdown?: Record<string, number>;
+  updated_at: string | null;
+}
+
+export interface ContextCompactApiModel {
+  compacted: boolean;
+  message: string;
+  context: ContextUsageApiModel;
+}
+
+export interface SessionRevertApiModel {
+  session_id: string;
+  staged: boolean;
+  target_message_id: string | null;
+  target_seq: number | null;
+  target_run_id: string | null;
+  prompt_text: string | null;
+  created_at: string | null;
+}
+
+export interface PromptImageInput {
+  data_url: string;
+  filename?: string | null;
 }
 
 export interface ToolCallApiModel {
@@ -157,8 +364,11 @@ export interface ToolCallApiModel {
   run_id: string;
   tool_name: string;
   args: Record<string, unknown>;
-  risk_level: string;
-  approval_mode: string;
+  permission_action?: string | null;
+  permission_resources?: string[];
+  permission_effect?: string | null;
+  permission_source?: string | null;
+  permission_reason?: string | null;
   status: string;
   result: unknown;
   started_at: string | null;
@@ -202,6 +412,9 @@ export interface InteractionApiModel {
   response: Record<string, unknown> | null;
   created_at: string;
   resolved_at: string | null;
+  origin_session_id?: string | null;
+  origin_subagent_type?: string | null;
+  origin_subagent_title?: string | null;
 }
 
 export interface InteractionReply {
@@ -215,7 +428,7 @@ export interface PromptResult {
   run_id: string;
   assistant_message_id: string | null;
   content: string;
-  status: "completed" | "interrupted" | "cancelled";
+  status: "completed" | "interrupted" | "cancelled" | "queued";
   interaction: InteractionApiModel | null;
 }
 
@@ -414,6 +627,27 @@ export class RuntimeClient {
     return this.request<TemplateApiModel[]>("/templates");
   }
 
+  async forkTemplate(templateId: string, input: { name: string; description?: string }): Promise<TemplateApiModel> {
+    return this.request<TemplateApiModel>(`/templates/${templateId}/fork`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async updateTemplate(
+    templateId: string,
+    input: { name?: string; description?: string; config?: Record<string, unknown> },
+  ): Promise<TemplateApiModel> {
+    return this.request<TemplateApiModel>(`/templates/${templateId}`, {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async deleteTemplate(templateId: string): Promise<void> {
+    await this.request<void>(`/templates/${templateId}`, { method: "DELETE" });
+  }
+
   async listAgents(): Promise<AgentApiModel[]> {
     return this.request<AgentApiModel[]>("/agents");
   }
@@ -424,7 +658,10 @@ export class RuntimeClient {
     model_pk?: string;
     model_pks?: string[];
     default_model_pk?: string | null;
+    fallback_model_pks?: string[];
+    local_only?: boolean;
     system_prompt?: string;
+    workspace_path?: string | null;
   }): Promise<AgentApiModel> {
     return this.request<AgentApiModel>("/agents", {
       method: "POST",
@@ -434,6 +671,111 @@ export class RuntimeClient {
 
   async getAgentDetail(agentId: string): Promise<AgentDetailApiModel> {
     return this.request<AgentDetailApiModel>(`/agents/${agentId}/config`);
+  }
+
+  async cloneAgent(agentId: string, name: string): Promise<AgentApiModel> {
+    return this.request<AgentApiModel>(`/agents/${agentId}/clone`, {
+      method: "POST",
+      body: JSON.stringify({ name }),
+    });
+  }
+
+  async resetAgentTemplate(agentId: string): Promise<AgentDetailApiModel> {
+    return this.request<AgentDetailApiModel>(`/agents/${agentId}/reset-template`, {
+      method: "POST",
+    });
+  }
+
+  async getAgentSkills(agentId: string): Promise<AgentSkillsApiModel> {
+    return this.request<AgentSkillsApiModel>(`/agents/${agentId}/skills`);
+  }
+
+  async updateAgentSkills(agentId: string, enabled: string[]): Promise<AgentSkillsApiModel> {
+    return this.request<AgentSkillsApiModel>(`/agents/${agentId}/skills`, {
+      method: "PUT",
+      body: JSON.stringify({ enabled }),
+    });
+  }
+
+  async upsertAgentSkill(agentId: string, input: SkillUpsertInput): Promise<AgentSkillsApiModel> {
+    return this.request<AgentSkillsApiModel>(`/agents/${agentId}/skills`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async deleteAgentSkill(agentId: string, skillName: string): Promise<AgentSkillsApiModel> {
+    return this.request<AgentSkillsApiModel>(
+      `/agents/${agentId}/skills/${encodeURIComponent(skillName)}`,
+      { method: "DELETE" },
+    );
+  }
+
+  async getAgentMcp(agentId: string): Promise<McpConfigApiModel> {
+    return this.request<McpConfigApiModel>(`/agents/${agentId}/mcp`);
+  }
+
+  async updateAgentMcp(agentId: string, content: string): Promise<McpConfigApiModel> {
+    return this.request<McpConfigApiModel>(`/agents/${agentId}/mcp`, {
+      method: "PUT",
+      body: JSON.stringify({ content }),
+    });
+  }
+
+  async setAgentMcpServerEnabled(
+    agentId: string,
+    serverName: string,
+    enabled: boolean,
+  ): Promise<McpConfigApiModel> {
+    return this.request<McpConfigApiModel>(
+      `/agents/${agentId}/mcp/${encodeURIComponent(serverName)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ enabled }),
+      },
+    );
+  }
+
+  async getAgentMcpStatuses(agentId: string): Promise<McpServerStatusApiModel[]> {
+    return this.request<McpServerStatusApiModel[]>(`/agents/${agentId}/mcp/status`);
+  }
+
+  async testAgentMcp(agentId: string, serverName: string): Promise<McpTestApiModel> {
+    return this.request<McpTestApiModel>(
+      `/agents/${agentId}/mcp/${encodeURIComponent(serverName)}/test`,
+      { method: "POST" },
+    );
+  }
+
+  async getAgentTools(agentId: string): Promise<AgentToolsApiModel> {
+    return this.request<AgentToolsApiModel>(`/agents/${agentId}/tools`);
+  }
+
+  async upsertAgentToolFile(
+    agentId: string,
+    input: { path: string; content: string },
+  ): Promise<AgentToolsApiModel> {
+    return this.request<AgentToolsApiModel>(`/agents/${agentId}/tools/files`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async deleteAgentToolFile(agentId: string, fileName: string): Promise<AgentToolsApiModel> {
+    return this.request<AgentToolsApiModel>(
+      `/agents/${agentId}/tools/files/${encodeURIComponent(fileName)}`,
+      { method: "DELETE" },
+    );
+  }
+
+  async updateAgentToolTrust(
+    agentId: string,
+    trusted: string[],
+  ): Promise<AgentToolsApiModel> {
+    return this.request<AgentToolsApiModel>(`/agents/${agentId}/tools/trust`, {
+      method: "PUT",
+      body: JSON.stringify({ trusted }),
+    });
   }
 
   async updateAgent(agentId: string, input: UpdateAgentInput): Promise<AgentDetailApiModel> {
@@ -461,8 +803,64 @@ export class RuntimeClient {
     await this.request<void>(`/agents/${agentId}`, { method: "DELETE" });
   }
 
+  async getAgentWorkspace(agentId: string): Promise<WorkspaceApiModel> {
+    return this.request<WorkspaceApiModel>(`/agents/${agentId}/workspace`);
+  }
+
+  async setAgentExternalWorkspace(
+    agentId: string,
+    path: string,
+  ): Promise<WorkspaceApiModel> {
+    return this.request<WorkspaceApiModel>(`/agents/${agentId}/workspace/external`, {
+      method: "POST",
+      body: JSON.stringify({ path }),
+    });
+  }
+
+  async resetAgentWorkspace(agentId: string): Promise<WorkspaceApiModel> {
+    return this.request<WorkspaceApiModel>(`/agents/${agentId}/workspace/reset`, {
+      method: "POST",
+    });
+  }
+
+  async listDirectories(path?: string): Promise<DirectoryListingApiModel> {
+    const query = path ? `?path=${encodeURIComponent(path)}` : "";
+    return this.request<DirectoryListingApiModel>(`/fs/directories${query}`);
+  }
+
+  async writeClipboard(text: string): Promise<boolean> {
+    const result = await this.request<{ ok: boolean }>("/clipboard", {
+      method: "POST",
+      body: JSON.stringify({ text }),
+    });
+    return Boolean(result.ok);
+  }
+
   async listSessions(agentId: string): Promise<SessionApiModel[]> {
     return this.request<SessionApiModel[]>(`/agents/${agentId}/sessions`);
+  }
+
+  async getSession(sessionId: string): Promise<SessionApiModel> {
+    return this.request<SessionApiModel>(`/sessions/${sessionId}`);
+  }
+
+  async listChildSessions(sessionId: string): Promise<SubagentSessionApiModel[]> {
+    return this.request<SubagentSessionApiModel[]>(`/sessions/${sessionId}/children`);
+  }
+
+  async getSessionEventCursor(sessionId: string): Promise<EventCursorApiModel> {
+    return this.request<EventCursorApiModel>(`/sessions/${sessionId}/event-cursor`);
+  }
+
+  async getSessionModel(sessionId: string): Promise<SessionModelInfoApiModel> {
+    return this.request<SessionModelInfoApiModel>(`/sessions/${sessionId}/model`);
+  }
+
+  async setSessionModel(sessionId: string, modelPk: string | null): Promise<SessionApiModel> {
+    return this.request<SessionApiModel>(`/sessions/${sessionId}/model`, {
+      method: "PATCH",
+      body: JSON.stringify({ model_pk: modelPk }),
+    });
   }
 
   async createSession(
@@ -504,6 +902,43 @@ export class RuntimeClient {
     );
   }
 
+  async getSessionContext(sessionId: string): Promise<ContextUsageApiModel> {
+    return this.request<ContextUsageApiModel>(`/sessions/${sessionId}/context`);
+  }
+
+  async compactSession(sessionId: string): Promise<ContextCompactApiModel> {
+    return this.request<ContextCompactApiModel>(`/sessions/${sessionId}/compact`, {
+      method: "POST",
+      body: JSON.stringify({ confirm: true }),
+    });
+  }
+
+  async getSessionRevert(sessionId: string): Promise<SessionRevertApiModel> {
+    return this.request<SessionRevertApiModel>(`/sessions/${sessionId}/revert`);
+  }
+
+  async stageSessionRevert(
+    sessionId: string,
+    messageId: string,
+  ): Promise<SessionRevertApiModel> {
+    return this.request<SessionRevertApiModel>(`/sessions/${sessionId}/revert/stage`, {
+      method: "POST",
+      body: JSON.stringify({ message_id: messageId }),
+    });
+  }
+
+  async clearSessionRevert(sessionId: string): Promise<SessionRevertApiModel> {
+    return this.request<SessionRevertApiModel>(`/sessions/${sessionId}/revert/clear`, {
+      method: "POST",
+    });
+  }
+
+  async commitSessionRevert(sessionId: string): Promise<SessionRevertApiModel> {
+    return this.request<SessionRevertApiModel>(`/sessions/${sessionId}/revert/commit`, {
+      method: "POST",
+    });
+  }
+
   async replyInteraction(interactionId: string, reply: InteractionReply): Promise<PromptResult> {
     return this.request<PromptResult>(`/interactions/${interactionId}/reply`, {
       method: "POST",
@@ -513,7 +948,12 @@ export class RuntimeClient {
 
   async sendPrompt(
     sessionId: string,
-    input: { content: string; delivery?: "queue" | "steer" },
+    input: {
+      content: string;
+      images?: PromptImageInput[] | undefined;
+      delivery?: "queue" | "steer";
+      confirm_remote?: boolean;
+    },
   ): Promise<PromptResult> {
     return this.request<PromptResult>(`/sessions/${sessionId}/prompt`, {
       method: "POST",

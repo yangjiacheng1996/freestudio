@@ -13,6 +13,10 @@ const api = Object.freeze({
     ipcRenderer.invoke("freestudio:get-connection") as Promise<RuntimeConnection>,
   openBrowser: (): Promise<boolean> =>
     ipcRenderer.invoke("freestudio:open-browser") as Promise<boolean>,
+  selectDirectory: (): Promise<string | null> =>
+    ipcRenderer.invoke("freestudio:select-directory") as Promise<string | null>,
+  writeClipboard: (text: string): Promise<boolean> =>
+    ipcRenderer.invoke("freestudio:write-clipboard", text) as Promise<boolean>,
 });
 
 contextBridge.exposeInMainWorld("freestudio", api);

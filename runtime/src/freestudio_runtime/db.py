@@ -8,7 +8,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 5
 
 
 class SchemaVersionError(RuntimeError):
@@ -193,7 +193,82 @@ CREATE INDEX IF NOT EXISTS idx_sessions_agent ON sessions(agent_id);
 CREATE INDEX IF NOT EXISTS idx_events_session_seq ON events(session_id, seq);
 CREATE INDEX IF NOT EXISTS idx_messages_session_seq ON messages(session_id, seq);
 CREATE INDEX IF NOT EXISTS idx_tool_calls_run ON tool_calls(run_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_parent ON sessions(parent_session_id);
 CREATE INDEX IF NOT EXISTS idx_interactions_session ON interactions(session_id);
+"""
+
+
+MIGRATION_V2 = """
+ALTER TABLE runs ADD COLUMN usage_json TEXT;
+ALTER TABLE runs ADD COLUMN reverted_at TEXT;
+ALTER TABLE runs ADD COLUMN revert_id TEXT;
+ALTER TABLE messages ADD COLUMN usage_json TEXT;
+ALTER TABLE messages ADD COLUMN reverted_at TEXT;
+ALTER TABLE messages ADD COLUMN revert_id TEXT;
+CREATE TABLE IF NOT EXISTS session_reverts (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  target_message_id TEXT NOT NULL,
+  target_seq INTEGER NOT NULL,
+  target_run_id TEXT,
+  prompt_text TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'staged'
+    CHECK (status IN ('staged', 'committed', 'cleared')),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_session_reverts_session
+  ON session_reverts(session_id, status);
+"""
+
+
+MIGRATION_V3 = """
+ALTER TABLE sessions ADD COLUMN subagent_type TEXT;
+ALTER TABLE sessions ADD COLUMN parent_tool_call_id TEXT;
+ALTER TABLE sessions ADD COLUMN model_pk TEXT;
+CREATE TABLE IF NOT EXISTS subagent_reports (
+  id TEXT PRIMARY KEY,
+  parent_session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  child_session_id TEXT NOT NULL,
+  parent_run_id TEXT,
+  tool_call_id TEXT,
+  agent TEXT NOT NULL,
+  description TEXT NOT NULL,
+  body TEXT NOT NULL,
+  state TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending'
+    CHECK (status IN ('pending', 'delivered', 'discarded')),
+  message_id TEXT,
+  created_at TEXT NOT NULL,
+  delivered_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_subagent_reports_parent
+  ON subagent_reports(parent_session_id, status);
+CREATE INDEX IF NOT EXISTS idx_sessions_parent ON sessions(parent_session_id);
+"""
+
+
+MIGRATION_V4 = """
+ALTER TABLE tool_calls ADD COLUMN permission_action TEXT;
+ALTER TABLE tool_calls ADD COLUMN permission_resources_json TEXT;
+ALTER TABLE tool_calls ADD COLUMN permission_effect TEXT;
+ALTER TABLE tool_calls ADD COLUMN permission_source TEXT;
+ALTER TABLE tool_calls ADD COLUMN permission_reason TEXT;
+"""
+
+
+MIGRATION_V5 = """
+CREATE TABLE IF NOT EXISTS workspace_snapshots (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  message_id TEXT NOT NULL,
+  git_commit TEXT NOT NULL,
+  workspace_path TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE(session_id, message_id)
+);
+CREATE INDEX IF NOT EXISTS idx_workspace_snapshots_session
+  ON workspace_snapshots(session_id);
 """
 
 
@@ -239,6 +314,25 @@ class Database:
                 )
             if current == 0:
                 conn.executescript(MIGRATION_V1)
+                current = 1
+            if current == 1:
+                conn.executescript(MIGRATION_V2)
+                current = 2
+            if current == 2:
+                conn.executescript(MIGRATION_V3)
+                current = 3
+            if current == 3:
+                conn.executescript(MIGRATION_V4)
+                current = 4
+            if current == 4:
+                conn.executescript(MIGRATION_V5)
+                current = 5
+            if current != SCHEMA_VERSION:
+                raise SchemaVersionError(
+                    f"无法从数据库 schemaVersion={current} 迁移到 {SCHEMA_VERSION}"
+                )
+            row = conn.execute("SELECT value FROM schema_meta WHERE key='schemaVersion'").fetchone()
+            if row is None or int(row["value"]) != SCHEMA_VERSION:
                 conn.execute(
                     "INSERT OR REPLACE INTO schema_meta(key, value, updated_at) "
                     "VALUES('schemaVersion', ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))",

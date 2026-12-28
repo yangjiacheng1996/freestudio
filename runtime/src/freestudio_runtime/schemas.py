@@ -2,13 +2,54 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
+import re
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+_IMAGE_DATA_URL_RE = re.compile(
+    r"^data:(image/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=\s]+)$",
+    re.IGNORECASE,
+)
+MAX_IMAGE_BYTES = 5 * 1024 * 1024
+MAX_PROMPT_IMAGES = 4
 
 
 class ApiModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+
+class PromptImage(ApiModel):
+    data_url: str = Field(min_length=1, max_length=10_000_000)
+    filename: str | None = Field(default=None, max_length=256)
+
+    @field_validator("data_url")
+    @classmethod
+    def validate_data_url(cls, value: str) -> str:
+        match = _IMAGE_DATA_URL_RE.match(value)
+        if match is None:
+            raise ValueError("图片必须是 PNG/JPEG/WebP/GIF 的 base64 data URL")
+        try:
+            decoded = base64.b64decode(re.sub(r"\s+", "", match.group(2)), validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise ValueError("图片 data URL 不是合法的 base64 数据") from exc
+        if not decoded:
+            raise ValueError("图片内容不能为空")
+        if len(decoded) > MAX_IMAGE_BYTES:
+            raise ValueError("单张图片不能超过 5MB")
+        return value
+
+    @property
+    def mime_type(self) -> str:
+        match = _IMAGE_DATA_URL_RE.match(self.data_url)
+        return match.group(1).lower() if match is not None else "image/png"
+
+    @property
+    def base64_data(self) -> str:
+        match = _IMAGE_DATA_URL_RE.match(self.data_url)
+        return re.sub(r"\s+", "", match.group(2)) if match is not None else ""
 
 
 class HealthOut(ApiModel):
@@ -141,6 +182,123 @@ class TemplateOut(ApiModel):
     version: str
     description: str
     config: dict[str, Any]
+    kind: str = "builtin"
+    source_template_id: str | None = None
+
+
+class TemplateForkIn(ApiModel):
+    name: str = Field(min_length=1, max_length=128)
+    description: str | None = Field(default=None, max_length=1024)
+
+
+class TemplateUpdateIn(ApiModel):
+    name: str | None = Field(default=None, min_length=1, max_length=128)
+    description: str | None = Field(default=None, max_length=1024)
+    config: dict[str, Any] | None = None
+
+
+class AgentCloneIn(ApiModel):
+    name: str = Field(min_length=1, max_length=128)
+
+
+class SkillOut(ApiModel):
+    name: str
+    description: str
+    path: str
+    enabled: bool
+    valid: bool = True
+    error: str | None = None
+
+
+class SkillsOut(ApiModel):
+    agent_id: str
+    skills_dir: str
+    enabled: list[str]
+    skills: list[SkillOut]
+
+
+class SkillsUpdateIn(ApiModel):
+    enabled: list[str] = Field(default_factory=list, max_length=200)
+
+
+class SkillUpsertIn(ApiModel):
+    name: str = Field(min_length=1, max_length=64)
+    description: str = Field(min_length=1, max_length=512)
+    body: str = Field(min_length=1, max_length=100_000)
+    enabled: bool = True
+
+
+class McpConfigOut(ApiModel):
+    agent_id: str
+    config_path: str
+    content: str
+
+
+class McpConfigUpdateIn(ApiModel):
+    content: str = Field(max_length=200_000)
+
+
+class McpServerToggleIn(ApiModel):
+    enabled: bool
+
+
+class McpServerStatusOut(ApiModel):
+    name: str
+    description: str = ""
+    transport: str = ""
+    enabled: bool
+    status: Literal["connected", "disabled", "error"]
+    tools: list[str] = Field(default_factory=list)
+    error: str | None = None
+    latency_ms: int = 0
+
+
+class CustomToolFileOut(ApiModel):
+    path: str
+    content: str
+    valid: bool = True
+    error: str | None = None
+    tool_names: list[str] = Field(default_factory=list)
+
+
+class CustomToolDefinitionOut(ApiModel):
+    name: str
+    description: str
+    file: str
+    parameters: dict[str, Any] = Field(default_factory=dict)
+    trusted: bool = False
+
+
+class AgentToolsOut(ApiModel):
+    agent_id: str
+    tools_dir: str
+    trusted_tools: list[str] = Field(default_factory=list)
+    valid: bool = True
+    errors: list[str] = Field(default_factory=list)
+    files: list[CustomToolFileOut] = Field(default_factory=list)
+    tools: list[CustomToolDefinitionOut] = Field(default_factory=list)
+
+
+class CustomToolFileIn(ApiModel):
+    path: str = Field(min_length=1, max_length=128)
+    content: str = Field(max_length=200_000)
+
+
+class CustomToolTrustIn(ApiModel):
+    trusted: list[str] = Field(default_factory=list, max_length=100)
+
+
+class McpTestOut(ApiModel):
+    ok: bool
+    server: str
+    tools: list[str] = Field(default_factory=list)
+    message: str = ""
+    latency_ms: int = 0
+
+
+class SystemPromptVersionOut(ApiModel):
+    content: str
+    saved_at: str
 
 
 class AgentCreate(ApiModel):
@@ -149,13 +307,18 @@ class AgentCreate(ApiModel):
     model_pk: str | None = None
     model_pks: list[str] = Field(default_factory=list)
     default_model_pk: str | None = None
+    fallback_model_pks: list[str] = Field(default_factory=list)
+    local_only: bool = False
     system_prompt: str | None = None
+    workspace_path: str | None = Field(default=None, max_length=4096)
 
 
 class AgentUpdate(ApiModel):
     name: str | None = Field(default=None, min_length=1, max_length=128)
     model_pks: list[str] | None = None
     default_model_pk: str | None = None
+    fallback_model_pks: list[str] | None = None
+    local_only: bool | None = None
     system_prompt: str | None = None
 
 
@@ -174,8 +337,50 @@ class AgentOut(ApiModel):
 class AgentDetailOut(AgentOut):
     model_pks: list[str]
     default_model_pk: str | None
+    fallback_model_pks: list[str] = Field(default_factory=list)
+    local_only: bool = False
     system_prompt: str
     template_system_prompt: str
+    template_latest_version: str | None = None
+    template_update_available: bool = False
+    system_prompt_history: list[SystemPromptVersionOut] = Field(default_factory=list)
+    workspace_kind: Literal["default", "external"] = "default"
+    workspace_path: str = ""
+    default_workspace_path: str = ""
+    workspace_shared_with: list[str] = Field(default_factory=list)
+
+
+class WorkspaceOut(ApiModel):
+    agent_id: str
+    workspace_id: str
+    kind: Literal["default", "external"]
+    path: str
+    default_path: str
+    shared_with: list[str] = Field(default_factory=list)
+
+
+class WorkspaceExternalIn(ApiModel):
+    path: str = Field(min_length=1, max_length=4096)
+
+
+class DirectoryEntryOut(ApiModel):
+    name: str
+    path: str
+
+
+class DirectoryListingOut(ApiModel):
+    path: str
+    parent: str | None
+    home: str
+    entries: list[DirectoryEntryOut]
+
+
+class ClipboardWriteIn(ApiModel):
+    text: str = Field(max_length=1_000_000)
+
+
+class ClipboardWriteOut(ApiModel):
+    ok: bool = True
 
 
 class ToolCallOut(ApiModel):
@@ -183,33 +388,33 @@ class ToolCallOut(ApiModel):
     run_id: str
     tool_name: str
     args: dict[str, Any]
-    risk_level: str
-    approval_mode: str
+    permission_action: str | None = None
+    permission_resources: list[str] = Field(default_factory=list)
+    permission_effect: str | None = None
+    permission_source: str | None = None
+    permission_reason: str | None = None
     status: str
     result: Any | None = None
     started_at: str | None = None
     finished_at: str | None = None
 
 
-class ToolPermissionItem(ApiModel):
-    name: str
-    risk_level: Literal["read", "write", "high"]
-    configurable: bool = True
+class PermissionRuleOut(ApiModel):
+    action: str = Field(min_length=1, max_length=256)
+    resource: str = Field(min_length=1, max_length=1024)
+    effect: Literal["allow", "ask", "deny"]
 
 
 class ToolPermissionsOut(ApiModel):
     agent_id: str
-    mode: Literal["strict", "smart", "loose"]
-    default_risk: Literal["read", "write", "high"]
-    remember_choices: bool
-    tools: list[ToolPermissionItem]
+    preset: Literal["standard", "strict"]
+    rules: list[PermissionRuleOut]
+    guardrails: list[PermissionRuleOut]
 
 
 class ToolPermissionsUpdate(ApiModel):
-    mode: Literal["strict", "smart", "loose"]
-    default_risk: Literal["read", "write", "high"] = "high"
-    remember_choices: bool = True
-    risk_levels: dict[str, Literal["read", "write", "high"]] = Field(default_factory=dict)
+    preset: Literal["standard", "strict"]
+    rules: list[PermissionRuleOut] = Field(default_factory=list, max_length=200)
 
 
 class SessionCreate(ApiModel):
@@ -220,6 +425,38 @@ class SessionUpdate(ApiModel):
     title: str = Field(min_length=1, max_length=200)
 
 
+class EventCursorOut(ApiModel):
+    cursor: int
+
+
+class SessionModelOptionOut(ApiModel):
+    id: str
+    model_id: str
+    display_name: str
+    provider_id: str
+    provider_name: str
+    is_local: bool
+    context_length: int
+    capabilities: dict[str, Any] = Field(default_factory=dict)
+
+
+class SessionModelInfoOut(ApiModel):
+    session_id: str
+    model_pk: str | None = None
+    model_id: str | None = None
+    display_name: str | None = None
+    provider_id: str | None = None
+    provider_name: str | None = None
+    is_local: bool = True
+    local_only: bool = False
+    fallback_model_pks: list[str] = Field(default_factory=list)
+    options: list[SessionModelOptionOut] = Field(default_factory=list)
+
+
+class SessionModelUpdateIn(ApiModel):
+    model_pk: str | None = None
+
+
 class SessionOut(ApiModel):
     id: str
     agent_id: str
@@ -227,13 +464,30 @@ class SessionOut(ApiModel):
     title: str
     status: str
     parent_session_id: str | None
+    subagent_type: str | None = None
+    parent_tool_call_id: str | None = None
+    model_pk: str | None = None
     created_at: str
     updated_at: str
 
 
+class SubagentSessionOut(SessionOut):
+    summary: str = ""
+    last_run_status: str | None = None
+    last_run_error: str | None = None
+
+
 class PromptIn(ApiModel):
-    content: str = Field(min_length=1)
+    content: str = Field(default="", max_length=200_000)
+    images: list[PromptImage] = Field(default_factory=list, max_length=MAX_PROMPT_IMAGES)
     delivery: Literal["queue", "steer"] = "queue"
+    confirm_remote: bool = False
+
+    @model_validator(mode="after")
+    def validate_non_empty(self) -> PromptIn:
+        if not self.content.strip() and not self.images:
+            raise ValueError("消息内容或图片不能为空")
+        return self
 
 
 class InteractionOut(ApiModel):
@@ -247,6 +501,9 @@ class InteractionOut(ApiModel):
     response: dict[str, Any] | None = None
     created_at: str
     resolved_at: str | None = None
+    origin_session_id: str | None = None
+    origin_subagent_type: str | None = None
+    origin_subagent_title: str | None = None
 
 
 class InteractionReplyIn(ApiModel):
@@ -260,7 +517,7 @@ class PromptOut(ApiModel):
     run_id: str
     assistant_message_id: str | None = None
     content: str = ""
-    status: Literal["completed", "interrupted", "cancelled"]
+    status: Literal["completed", "interrupted", "cancelled", "queued"]
     interaction: InteractionOut | None = None
 
 
@@ -280,3 +537,48 @@ class MessageOut(ApiModel):
     status: str
     created_at: str
     seq: int
+
+
+class ContextUsageOut(ApiModel):
+    session_id: str
+    model_pk: str | None = None
+    model_id: str | None = None
+    context_length: int
+    usable_tokens: int
+    used_tokens: int
+    remaining_tokens: int
+    percent: float
+    estimated: bool
+    source: Literal["provider", "estimate"]
+    warning_ratio: float
+    compact_ratio: float
+    warning_tokens: int
+    compact_tokens: int
+    level: Literal["ok", "warning", "critical"]
+    compactions: int = 0
+    breakdown: dict[str, int] = Field(default_factory=dict)
+    updated_at: str | None = None
+
+
+class ContextCompactIn(ApiModel):
+    confirm: bool = False
+
+
+class ContextCompactOut(ApiModel):
+    compacted: bool
+    message: str
+    context: ContextUsageOut
+
+
+class SessionRevertStageIn(ApiModel):
+    message_id: str = Field(min_length=1)
+
+
+class SessionRevertOut(ApiModel):
+    session_id: str
+    staged: bool = False
+    target_message_id: str | None = None
+    target_seq: int | None = None
+    target_run_id: str | None = None
+    prompt_text: str | None = None
+    created_at: str | None = None

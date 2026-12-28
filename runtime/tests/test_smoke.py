@@ -6,7 +6,8 @@ from freechain.agents.middleware import (
     AskUserQuestionMiddleware,
     FilesystemMiddleware,
     HumanInTheLoopMiddleware,
-    ToolPermissionPolicyMiddleware,
+    PermissionPolicyMiddleware,
+    PermissionRule,
     make_interaction_request,
 )
 
@@ -14,14 +15,15 @@ from freestudio_runtime import LOCKED_FREECHAIN_VERSION
 
 
 def test_locked_freechain_version() -> None:
-    assert LOCKED_FREECHAIN_VERSION == "0.1.3"
-    assert freechain.__version__ == "0.1.3"
+    assert LOCKED_FREECHAIN_VERSION == "0.1.4"
+    assert freechain.__version__ == "0.1.4"
 
 
 def test_required_middlewares_and_protocol_are_available() -> None:
     assert HumanInTheLoopMiddleware is not None
     assert FilesystemMiddleware is not None
-    assert ToolPermissionPolicyMiddleware is not None
+    assert PermissionPolicyMiddleware is not None
+    assert PermissionRule("read", "*", "allow").effect == "allow"
     assert AskUserQuestionMiddleware is not None
     assert INTERACTION_PROTOCOL_VERSION == 1
 

@@ -20,6 +20,8 @@ interface ProviderFormState {
   name: string;
   base_url: string;
   api_key: string;
+  headers: string;
+  extra_params: string;
   is_local: boolean;
   enabled: boolean;
 }
@@ -99,6 +101,8 @@ const EMPTY_PROVIDER: ProviderFormState = {
   name: "",
   base_url: "",
   api_key: "",
+  headers: "",
+  extra_params: "",
   is_local: false,
   enabled: true,
 };
@@ -124,6 +128,31 @@ const EMPTY_MODEL: ModelFormState = {
   vision: false,
   reasoning: true,
 };
+
+function parseJsonObject(
+  raw: string,
+  label: string,
+  requireStringValues = false,
+): Record<string, unknown> {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return {};
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    throw new Error(`${label} 必须是合法的 JSON 对象`);
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`${label} 必须是 JSON 对象`);
+  }
+  const record = parsed as Record<string, unknown>;
+  if (requireStringValues && Object.values(record).some((value) => typeof value !== "string")) {
+    throw new Error(`${label} 的值必须是字符串`);
+  }
+  return record;
+}
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -281,6 +310,10 @@ function ModelFields({
           />
         </label>
       </div>
+      <p className="hint">
+        上下文长度优先使用供应商返回的元数据；部分 OpenAI-compatible 接口不返回该信息，
+        会根据已知模型规格和供应商推断（例如 MiniMax M3/M4、DeepSeek-Flash 为 1M），也可手动修改。
+      </p>
       <div className="inline-options">
         {(
           [
@@ -457,7 +490,7 @@ function ModelAccordion({
         <strong>{model.display_name}</strong>
         <span className="model-id">{model.model_id}</span>
         <small>
-          context {model.context_length}
+          context {model.context_length.toLocaleString()}
           {vision ? " · 视觉" : ""}
         </small>
         <label className="model-toggle" onClick={(event) => event.stopPropagation()}>
@@ -652,6 +685,8 @@ export function SettingsPage({ client }: SettingsPageProps): ReactElement {
       name: preset.name,
       base_url: preset.baseUrl,
       api_key: "",
+      headers: "",
+      extra_params: "",
       is_local: preset.isLocal,
       enabled: true,
     });
@@ -674,6 +709,14 @@ export function SettingsPage({ client }: SettingsPageProps): ReactElement {
       name: provider.name,
       base_url: provider.base_url,
       api_key: "",
+      headers:
+        Object.keys(provider.headers ?? {}).length > 0
+          ? JSON.stringify(provider.headers, null, 2)
+          : "",
+      extra_params:
+        Object.keys(provider.extra_params ?? {}).length > 0
+          ? JSON.stringify(provider.extra_params, null, 2)
+          : "",
       is_local: provider.is_local,
       enabled: provider.enabled,
     });
@@ -686,9 +729,16 @@ export function SettingsPage({ client }: SettingsPageProps): ReactElement {
       return;
     }
     try {
+      const headers = parseJsonObject(providerForm.headers, "自定义请求头", true) as Record<
+        string,
+        string
+      >;
+      const extraParams = parseJsonObject(providerForm.extra_params, "额外请求参数");
       const payload = {
         name: providerForm.name.trim(),
         base_url: providerForm.base_url.trim(),
+        headers,
+        extra_params: extraParams,
         is_local: providerForm.is_local,
         enabled: providerForm.enabled,
         ...(providerForm.api_key.trim() ? { api_key: providerForm.api_key.trim() } : {}),
@@ -702,7 +752,7 @@ export function SettingsPage({ client }: SettingsPageProps): ReactElement {
         try {
           const discovered = await client.discoverModels(provider.id);
           await loadProviders(provider.id);
-          setMessage(`已自动获取 ${discovered.length} 个模型`);
+          setMessage(`已自动获取 ${discovered.length} 个模型（同步更新上下文长度等模型信息）`);
         } catch (error) {
           setMessage(`供应商已保存，但获取模型失败：${errorText(error)}`);
         }
@@ -724,7 +774,7 @@ export function SettingsPage({ client }: SettingsPageProps): ReactElement {
     try {
       const discovered = await client.discoverModels(providerId);
       await loadProviders(providerId);
-      setMessage(`已自动获取 ${discovered.length} 个模型`);
+      setMessage(`已自动获取 ${discovered.length} 个模型（同步更新上下文长度等模型信息）`);
     } catch (error) {
       setMessage(`获取模型失败：${errorText(error)}`);
     }
@@ -1020,6 +1070,39 @@ export function SettingsPage({ client }: SettingsPageProps): ReactElement {
                 <span>启用</span>
               </label>
             </div>
+            <details className="advanced-settings">
+              <summary>高级配置（自定义请求头与额外请求参数）</summary>
+              <p className="hint">
+                请求头填写 JSON 对象，值必须为字符串（例如 {"{\"X-Organization\": \"org-id\"}"}）；
+                额外请求参数会合并到每次请求体中（例如{" "}
+                {"{\"chat_template_kwargs\": {\"thinking\": true}}"}）。
+              </p>
+              <label>
+                自定义请求头（JSON）
+                <textarea
+                  rows={3}
+                  placeholder={'{\n  "X-Custom-Header": "value"\n}'}
+                  value={providerForm.headers}
+                  onChange={(event) =>
+                    setProviderForm((current) => ({ ...current, headers: event.target.value }))
+                  }
+                />
+              </label>
+              <label>
+                额外请求参数（JSON）
+                <textarea
+                  rows={3}
+                  placeholder={'{\n  "chat_template_kwargs": {"thinking": true}\n}'}
+                  value={providerForm.extra_params}
+                  onChange={(event) =>
+                    setProviderForm((current) => ({
+                      ...current,
+                      extra_params: event.target.value,
+                    }))
+                  }
+                />
+              </label>
+            </details>
             <div className="modal-actions">
               <button type="submit">{editingProviderId ? "保存供应商" : "添加供应商"}</button>
               {!editingProviderId ? (

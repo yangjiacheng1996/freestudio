@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "vite --force",
     "build": "tsc --noEmit && vite build",
     "lint": "oxlint --deny-warnings src tests",
     "typecheck": "tsc --noEmit",

@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from . import LOCKED_FREECHAIN_VERSION, __version__
 from .agents import AgentService
+from .clipboard import LocalClipboard
 from .config import StoragePaths, ensure_storage, pointer_path, update_runtime_endpoint
 from .credentials import CredentialCipher
 from .db import Database
@@ -24,13 +25,29 @@ from .instance import InstanceIdentity, load_or_create_instance
 from .providers import ProviderService
 from .runner import AgentRunner
 from .schemas import (
+    AgentCloneIn,
     AgentCreate,
     AgentDetailOut,
     AgentOut,
+    AgentToolsOut,
     AgentUpdate,
+    ClipboardWriteIn,
+    ClipboardWriteOut,
+    ContextCompactIn,
+    ContextCompactOut,
+    ContextUsageOut,
+    CustomToolFileIn,
+    CustomToolTrustIn,
+    DirectoryListingOut,
+    EventCursorOut,
     HealthOut,
     InteractionOut,
     InteractionReplyIn,
+    McpConfigOut,
+    McpConfigUpdateIn,
+    McpServerStatusOut,
+    McpServerToggleIn,
+    McpTestOut,
     MessageOut,
     ModelCreate,
     ModelOut,
@@ -45,13 +62,25 @@ from .schemas import (
     ReasoningEffortsOut,
     SessionCreate,
     SessionInterruptOut,
+    SessionModelInfoOut,
+    SessionModelUpdateIn,
     SessionOut,
+    SessionRevertOut,
+    SessionRevertStageIn,
     SessionUpdate,
+    SkillsOut,
+    SkillsUpdateIn,
+    SkillUpsertIn,
     StorageOut,
+    SubagentSessionOut,
+    TemplateForkIn,
     TemplateOut,
+    TemplateUpdateIn,
     ToolCallOut,
     ToolPermissionsOut,
     ToolPermissionsUpdate,
+    WorkspaceExternalIn,
+    WorkspaceOut,
 )
 from .security import (
     INSTANCE_HEADER,
@@ -110,15 +139,17 @@ def create_app(
     db.migrate()
     cipher = CredentialCipher(identity.token)
     providers = ProviderService(db, cipher)
-    agents = AgentService(db, paths)
+    agents = AgentService(db, paths, cipher)
     agents.seed_builtin_templates()
     runner = AgentRunner(db, paths, agents, providers)
     auth_guard = AuthGuard(instance_id=identity.instance_id, token=identity.token)
+    clipboard_service = LocalClipboard()
     pointer = pointer_path(home_dir)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         yield
+        clipboard_service.close()
         runner.close()
         db.close()
 
@@ -129,6 +160,7 @@ def create_app(
     app.state.providers = providers
     app.state.agents = agents
     app.state.runner = runner
+    app.state.clipboard = clipboard_service
     app.state.auth_guard = auth_guard
 
     @app.exception_handler(ApiError)
@@ -184,7 +216,7 @@ def create_app(
             response.headers["Access-Control-Expose-Headers"] = INSTANCE_HEADER
             if is_preflight:
                 response.headers["Access-Control-Allow-Methods"] = (
-                    "GET, POST, PATCH, DELETE, OPTIONS"
+                    "GET, POST, PUT, PATCH, DELETE, OPTIONS"
                 )
                 requested_headers = request.headers.get("access-control-request-headers")
                 response.headers["Access-Control-Allow-Headers"] = (
@@ -413,6 +445,40 @@ def create_app(
         return agent_service.list_templates()
 
     @app.post(
+        "/api/v1/templates/{template_id}/fork",
+        response_model=TemplateOut,
+        status_code=status.HTTP_201_CREATED,
+        dependencies=[Depends(_require_auth)],
+    )
+    def fork_template(
+        template_id: str,
+        payload: TemplateForkIn,
+        agent_service: AgentServiceDep,
+    ) -> TemplateOut:
+        return agent_service.fork_template(template_id, payload)
+
+    @app.patch(
+        "/api/v1/templates/{template_id}",
+        response_model=TemplateOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def update_template(
+        template_id: str,
+        payload: TemplateUpdateIn,
+        agent_service: AgentServiceDep,
+    ) -> TemplateOut:
+        return agent_service.update_template(template_id, payload)
+
+    @app.delete(
+        "/api/v1/templates/{template_id}",
+        status_code=status.HTTP_204_NO_CONTENT,
+        dependencies=[Depends(_require_auth)],
+    )
+    def delete_template(template_id: str, agent_service: AgentServiceDep) -> Response:
+        agent_service.delete_template(template_id)
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    @app.post(
         "/api/v1/agents",
         response_model=AgentOut,
         status_code=status.HTTP_201_CREATED,
@@ -437,6 +503,19 @@ def create_app(
     def get_agent(agent_id: str, agent_service: AgentServiceDep) -> AgentOut:
         return agent_service.get_agent(agent_id)
 
+    @app.post(
+        "/api/v1/agents/{agent_id}/clone",
+        response_model=AgentOut,
+        status_code=status.HTTP_201_CREATED,
+        dependencies=[Depends(_require_auth)],
+    )
+    def clone_agent(
+        agent_id: str,
+        payload: AgentCloneIn,
+        agent_service: AgentServiceDep,
+    ) -> AgentOut:
+        return agent_service.clone_agent(agent_id, payload)
+
     @app.get(
         "/api/v1/agents/{agent_id}/config",
         response_model=AgentDetailOut,
@@ -456,6 +535,220 @@ def create_app(
         agent_service: AgentServiceDep,
     ) -> AgentDetailOut:
         return agent_service.update_agent(agent_id, payload)
+
+    @app.post(
+        "/api/v1/agents/{agent_id}/reset-template",
+        response_model=AgentDetailOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def reset_agent_template(agent_id: str, agent_service: AgentServiceDep) -> AgentDetailOut:
+        return agent_service.reset_agent_template(agent_id)
+
+    @app.get(
+        "/api/v1/agents/{agent_id}/skills",
+        response_model=SkillsOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def get_agent_skills(agent_id: str, agent_service: AgentServiceDep) -> SkillsOut:
+        return agent_service.get_agent_skills(agent_id)
+
+    @app.put(
+        "/api/v1/agents/{agent_id}/skills",
+        response_model=SkillsOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def update_agent_skills(
+        agent_id: str,
+        payload: SkillsUpdateIn,
+        agent_service: AgentServiceDep,
+    ) -> SkillsOut:
+        return agent_service.update_agent_skills(agent_id, payload)
+
+    @app.post(
+        "/api/v1/agents/{agent_id}/skills",
+        response_model=SkillsOut,
+        status_code=status.HTTP_201_CREATED,
+        dependencies=[Depends(_require_auth)],
+    )
+    def upsert_agent_skill(
+        agent_id: str,
+        payload: SkillUpsertIn,
+        agent_service: AgentServiceDep,
+    ) -> SkillsOut:
+        return agent_service.upsert_agent_skill(agent_id, payload)
+
+    @app.delete(
+        "/api/v1/agents/{agent_id}/skills/{skill_name}",
+        response_model=SkillsOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def delete_agent_skill(
+        agent_id: str,
+        skill_name: str,
+        agent_service: AgentServiceDep,
+    ) -> SkillsOut:
+        return agent_service.delete_agent_skill(agent_id, skill_name)
+
+    @app.get(
+        "/api/v1/agents/{agent_id}/tools",
+        response_model=AgentToolsOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def get_agent_tools(agent_id: str, agent_service: AgentServiceDep) -> AgentToolsOut:
+        return agent_service.get_agent_tools(agent_id)
+
+    @app.post(
+        "/api/v1/agents/{agent_id}/tools/files",
+        response_model=AgentToolsOut,
+        status_code=status.HTTP_201_CREATED,
+        dependencies=[Depends(_require_auth)],
+    )
+    def upsert_agent_tool_file(
+        agent_id: str,
+        payload: CustomToolFileIn,
+        agent_service: AgentServiceDep,
+    ) -> AgentToolsOut:
+        return agent_service.upsert_agent_tool_file(agent_id, payload)
+
+    @app.delete(
+        "/api/v1/agents/{agent_id}/tools/files/{file_name}",
+        response_model=AgentToolsOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def delete_agent_tool_file(
+        agent_id: str,
+        file_name: str,
+        agent_service: AgentServiceDep,
+    ) -> AgentToolsOut:
+        return agent_service.delete_agent_tool_file(agent_id, file_name)
+
+    @app.put(
+        "/api/v1/agents/{agent_id}/tools/trust",
+        response_model=AgentToolsOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def update_agent_tool_trust(
+        agent_id: str,
+        payload: CustomToolTrustIn,
+        agent_service: AgentServiceDep,
+    ) -> AgentToolsOut:
+        return agent_service.update_agent_tool_trust(agent_id, payload)
+
+    @app.get(
+        "/api/v1/agents/{agent_id}/mcp",
+        response_model=McpConfigOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def get_agent_mcp(agent_id: str, agent_service: AgentServiceDep) -> McpConfigOut:
+        return agent_service.get_agent_mcp(agent_id)
+
+    @app.put(
+        "/api/v1/agents/{agent_id}/mcp",
+        response_model=McpConfigOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def update_agent_mcp(
+        agent_id: str,
+        payload: McpConfigUpdateIn,
+        agent_service: AgentServiceDep,
+    ) -> McpConfigOut:
+        return agent_service.update_agent_mcp(agent_id, payload)
+
+    @app.get(
+        "/api/v1/agents/{agent_id}/mcp/status",
+        response_model=list[McpServerStatusOut],
+        dependencies=[Depends(_require_auth)],
+    )
+    def get_agent_mcp_statuses(
+        agent_id: str, agent_service: AgentServiceDep
+    ) -> list[McpServerStatusOut]:
+        return agent_service.get_agent_mcp_statuses(agent_id)
+
+    @app.patch(
+        "/api/v1/agents/{agent_id}/mcp/{server_name}",
+        response_model=McpConfigOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def set_agent_mcp_enabled(
+        agent_id: str,
+        server_name: str,
+        payload: McpServerToggleIn,
+        agent_service: AgentServiceDep,
+    ) -> McpConfigOut:
+        return agent_service.set_agent_mcp_enabled(agent_id, server_name, payload)
+
+    @app.post(
+        "/api/v1/agents/{agent_id}/mcp/{server_name}/test",
+        response_model=McpTestOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def test_agent_mcp(
+        agent_id: str,
+        server_name: str,
+        agent_service: AgentServiceDep,
+    ) -> McpTestOut:
+        return agent_service.test_agent_mcp(agent_id, server_name)
+
+    @app.get(
+        "/api/v1/agents/{agent_id}/workspace",
+        response_model=WorkspaceOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def get_agent_workspace(agent_id: str, agent_service: AgentServiceDep) -> WorkspaceOut:
+        return agent_service.get_workspace(agent_id)
+
+    @app.post(
+        "/api/v1/agents/{agent_id}/workspace/external",
+        response_model=WorkspaceOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def set_agent_external_workspace(
+        agent_id: str,
+        payload: WorkspaceExternalIn,
+        agent_service: AgentServiceDep,
+    ) -> WorkspaceOut:
+        return agent_service.set_external_workspace(agent_id, payload.path)
+
+    @app.post(
+        "/api/v1/agents/{agent_id}/workspace/reset",
+        response_model=WorkspaceOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def reset_agent_workspace(agent_id: str, agent_service: AgentServiceDep) -> WorkspaceOut:
+        return agent_service.reset_workspace(agent_id)
+
+    @app.post(
+        "/api/v1/clipboard",
+        response_model=ClipboardWriteOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def write_local_clipboard(payload: ClipboardWriteIn, request: Request) -> ClipboardWriteOut:
+        client_host = request.client.host if request.client else ""
+        if client_host not in {"127.0.0.1", "::1", "localhost"}:
+            raise ApiError(
+                code="forbidden",
+                message="仅允许本机回环连接写入系统剪贴板",
+                status_code=403,
+            )
+        clipboard: LocalClipboard = request.app.state.clipboard
+        if not clipboard.write_text(payload.text):
+            raise ApiError(
+                code="clipboard.unavailable",
+                message="当前环境无法写入系统剪贴板",
+                status_code=503,
+            )
+        return ClipboardWriteOut()
+
+    @app.get(
+        "/api/v1/fs/directories",
+        response_model=DirectoryListingOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def list_directories(
+        agent_service: AgentServiceDep,
+        path: Annotated[str | None, Query()] = None,
+    ) -> DirectoryListingOut:
+        return agent_service.list_directories(path)
 
     @app.get(
         "/api/v1/agents/{agent_id}/tool-permissions",
@@ -513,6 +806,30 @@ def create_app(
     def get_session(session_id: str, agent_service: AgentServiceDep) -> SessionOut:
         return agent_service.get_session(session_id)
 
+    @app.get(
+        "/api/v1/sessions/{session_id}/children",
+        response_model=list[SubagentSessionOut],
+        dependencies=[Depends(_require_auth)],
+    )
+    def list_child_sessions(
+        session_id: str, agent_service: AgentServiceDep
+    ) -> list[SubagentSessionOut]:
+        return agent_service.list_child_sessions(session_id)
+
+    @app.get(
+        "/api/v1/sessions/{session_id}/event-cursor",
+        response_model=EventCursorOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def get_session_event_cursor(session_id: str, agent_service: AgentServiceDep) -> EventCursorOut:
+        agent_service.get_session_row(session_id)
+        with db.connection() as conn:
+            row = conn.execute(
+                "SELECT COALESCE(MAX(rowid), 0) AS cursor FROM events WHERE session_id=?",
+                (session_id,),
+            ).fetchone()
+        return EventCursorOut(cursor=int(row["cursor"]) if row is not None else 0)
+
     @app.patch(
         "/api/v1/sessions/{session_id}",
         response_model=SessionOut,
@@ -533,6 +850,26 @@ def create_app(
         return Response(status_code=status.HTTP_204_NO_CONTENT)
 
     @app.get(
+        "/api/v1/sessions/{session_id}/model",
+        response_model=SessionModelInfoOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def get_session_model(session_id: str, agent_service: AgentServiceDep) -> SessionModelInfoOut:
+        return agent_service.get_session_model_info(session_id)
+
+    @app.patch(
+        "/api/v1/sessions/{session_id}/model",
+        response_model=SessionOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def update_session_model(
+        session_id: str,
+        payload: SessionModelUpdateIn,
+        agent_service: AgentServiceDep,
+    ) -> SessionOut:
+        return agent_service.set_session_model(session_id, payload.model_pk)
+
+    @app.get(
         "/api/v1/sessions/{session_id}/messages",
         response_model=list[MessageOut],
         dependencies=[Depends(_require_auth)],
@@ -541,7 +878,8 @@ def create_app(
         agent_service.get_session_row(session_id)
         with db.connection() as conn:
             rows = conn.execute(
-                "SELECT * FROM messages WHERE session_id=? ORDER BY seq", (session_id,)
+                "SELECT * FROM messages WHERE session_id=? AND reverted_at IS NULL ORDER BY seq",
+                (session_id,),
             ).fetchall()
         return [
             MessageOut(
@@ -574,7 +912,13 @@ def create_app(
         dependencies=[Depends(_require_auth)],
     )
     def prompt(session_id: str, payload: PromptIn, runner: AgentRunnerDep) -> PromptOut:
-        return runner.run_prompt(session_id, payload.content)
+        return runner.run_prompt(
+            session_id,
+            payload.content,
+            payload.images,
+            delivery=payload.delivery,
+            confirm_remote=payload.confirm_remote,
+        )
 
     @app.post(
         "/api/v1/sessions/{session_id}/interrupt",
@@ -583,6 +927,62 @@ def create_app(
     )
     def interrupt_session(session_id: str, runner: AgentRunnerDep) -> SessionInterruptOut:
         return runner.request_cancel(session_id)
+
+    @app.get(
+        "/api/v1/sessions/{session_id}/context",
+        response_model=ContextUsageOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def get_session_context(session_id: str, runner: AgentRunnerDep) -> ContextUsageOut:
+        return runner.get_context_usage(session_id)
+
+    @app.post(
+        "/api/v1/sessions/{session_id}/compact",
+        response_model=ContextCompactOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def compact_session(
+        session_id: str,
+        payload: ContextCompactIn,
+        runner: AgentRunnerDep,
+    ) -> ContextCompactOut:
+        return runner.compact_session(session_id, confirm=payload.confirm)
+
+    @app.get(
+        "/api/v1/sessions/{session_id}/revert",
+        response_model=SessionRevertOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def get_session_revert(session_id: str, runner: AgentRunnerDep) -> SessionRevertOut:
+        return runner.get_session_revert(session_id)
+
+    @app.post(
+        "/api/v1/sessions/{session_id}/revert/stage",
+        response_model=SessionRevertOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def stage_session_revert(
+        session_id: str,
+        payload: SessionRevertStageIn,
+        runner: AgentRunnerDep,
+    ) -> SessionRevertOut:
+        return runner.stage_revert(session_id, payload.message_id)
+
+    @app.post(
+        "/api/v1/sessions/{session_id}/revert/clear",
+        response_model=SessionRevertOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def clear_session_revert(session_id: str, runner: AgentRunnerDep) -> SessionRevertOut:
+        return runner.clear_staged_revert(session_id)
+
+    @app.post(
+        "/api/v1/sessions/{session_id}/revert/commit",
+        response_model=SessionRevertOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def commit_session_revert(session_id: str, runner: AgentRunnerDep) -> SessionRevertOut:
+        return runner.commit_staged_revert(session_id)
 
     @app.get(
         "/api/v1/sessions/{session_id}/interactions",
@@ -659,7 +1059,7 @@ def create_app(
                 elif time.monotonic() - last_keepalive >= 10:
                     last_keepalive = time.monotonic()
                     yield ": ping\n\n"
-                await asyncio.sleep(0.3)
+                await asyncio.sleep(0.1)
 
         return StreamingResponse(
             stream(),
