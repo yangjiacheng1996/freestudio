@@ -152,6 +152,10 @@ export interface UpdateToolPermissionsInput {
   rules: PermissionRuleApiModel[];
 }
 
+export interface EventCursorApiModel {
+  cursor: number;
+}
+
 export interface SessionApiModel {
   id: string;
   agent_id: string;
@@ -596,6 +600,10 @@ export class RuntimeClient {
 
   async listChildSessions(sessionId: string): Promise<SubagentSessionApiModel[]> {
     return this.request<SubagentSessionApiModel[]>(`/sessions/${sessionId}/children`);
+  }
+
+  async getSessionEventCursor(sessionId: string): Promise<EventCursorApiModel> {
+    return this.request<EventCursorApiModel>(`/sessions/${sessionId}/event-cursor`);
   }
 
   async createSession(

@@ -508,9 +508,20 @@ export const useAppStore = create<AppState>((set, get) => ({
       sending: false,
       streamAbort: controller,
     });
-    await get().refreshSession();
     const { client } = get();
-    if (!client) {
+    let startCursor = 0;
+    if (client) {
+      try {
+        startCursor = (await client.getSessionEventCursor(sessionId)).cursor;
+      } catch {
+        startCursor = 0;
+      }
+    }
+    if (controller.signal.aborted || get().activeSessionId !== sessionId) {
+      return;
+    }
+    await get().refreshSession();
+    if (!client || controller.signal.aborted || get().activeSessionId !== sessionId) {
       return;
     }
     void (async () => {
@@ -528,6 +539,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       };
       try {
         for await (const event of client.streamEvents(sessionId, {
+          after: startCursor,
           signal: controller.signal,
         })) {
           if (controller.signal.aborted) {
