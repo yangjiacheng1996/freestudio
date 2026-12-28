@@ -92,11 +92,19 @@ export interface AgentApiModel {
   updated_at: string;
 }
 
+export interface SystemPromptVersionApiModel {
+  content: string;
+  saved_at: string;
+}
+
 export interface AgentDetailApiModel extends AgentApiModel {
   model_pks: string[];
   default_model_pk: string | null;
+  fallback_model_pks?: string[];
+  local_only?: boolean;
   system_prompt: string;
   template_system_prompt: string;
+  system_prompt_history?: SystemPromptVersionApiModel[];
   workspace_kind: "default" | "external";
   workspace_path: string;
   default_workspace_path: string;
@@ -107,6 +115,8 @@ export interface UpdateAgentInput {
   name?: string;
   model_pks?: string[];
   default_model_pk?: string | null;
+  fallback_model_pks?: string[];
+  local_only?: boolean;
   system_prompt?: string;
 }
 
@@ -156,6 +166,30 @@ export interface EventCursorApiModel {
   cursor: number;
 }
 
+export interface SessionModelOptionApiModel {
+  id: string;
+  model_id: string;
+  display_name: string;
+  provider_id: string;
+  provider_name: string;
+  is_local: boolean;
+  context_length: number;
+  capabilities: Record<string, unknown>;
+}
+
+export interface SessionModelInfoApiModel {
+  session_id: string;
+  model_pk: string | null;
+  model_id: string | null;
+  display_name: string | null;
+  provider_id: string | null;
+  provider_name: string | null;
+  is_local: boolean;
+  local_only: boolean;
+  fallback_model_pks: string[];
+  options: SessionModelOptionApiModel[];
+}
+
 export interface SessionApiModel {
   id: string;
   agent_id: string;
@@ -193,6 +227,9 @@ export interface MessageApiModel {
     images?: MessageImageApiModel[];
     reasoning?: string;
     compaction?: Record<string, unknown>;
+    notice_kind?: string;
+    queued?: boolean;
+    delivery?: "queue" | "steer";
   };
   status: string;
   created_at: string;
@@ -310,7 +347,7 @@ export interface PromptResult {
   run_id: string;
   assistant_message_id: string | null;
   content: string;
-  status: "completed" | "interrupted" | "cancelled";
+  status: "completed" | "interrupted" | "cancelled" | "queued";
   interaction: InteractionApiModel | null;
 }
 
@@ -519,6 +556,8 @@ export class RuntimeClient {
     model_pk?: string;
     model_pks?: string[];
     default_model_pk?: string | null;
+    fallback_model_pks?: string[];
+    local_only?: boolean;
     system_prompt?: string;
     workspace_path?: string | null;
   }): Promise<AgentApiModel> {
@@ -604,6 +643,17 @@ export class RuntimeClient {
 
   async getSessionEventCursor(sessionId: string): Promise<EventCursorApiModel> {
     return this.request<EventCursorApiModel>(`/sessions/${sessionId}/event-cursor`);
+  }
+
+  async getSessionModel(sessionId: string): Promise<SessionModelInfoApiModel> {
+    return this.request<SessionModelInfoApiModel>(`/sessions/${sessionId}/model`);
+  }
+
+  async setSessionModel(sessionId: string, modelPk: string | null): Promise<SessionApiModel> {
+    return this.request<SessionApiModel>(`/sessions/${sessionId}/model`, {
+      method: "PATCH",
+      body: JSON.stringify({ model_pk: modelPk }),
+    });
   }
 
   async createSession(
@@ -695,6 +745,7 @@ export class RuntimeClient {
       content: string;
       images?: PromptImageInput[] | undefined;
       delivery?: "queue" | "steer";
+      confirm_remote?: boolean;
     },
   ): Promise<PromptResult> {
     return this.request<PromptResult>(`/sessions/${sessionId}/prompt`, {

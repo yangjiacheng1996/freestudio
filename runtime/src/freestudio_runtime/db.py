@@ -8,7 +8,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 
 class SchemaVersionError(RuntimeError):
@@ -257,6 +257,21 @@ ALTER TABLE tool_calls ADD COLUMN permission_reason TEXT;
 """
 
 
+MIGRATION_V5 = """
+CREATE TABLE IF NOT EXISTS workspace_snapshots (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  message_id TEXT NOT NULL,
+  git_commit TEXT NOT NULL,
+  workspace_path TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE(session_id, message_id)
+);
+CREATE INDEX IF NOT EXISTS idx_workspace_snapshots_session
+  ON workspace_snapshots(session_id);
+"""
+
+
 class Database:
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -309,6 +324,9 @@ class Database:
             if current == 3:
                 conn.executescript(MIGRATION_V4)
                 current = 4
+            if current == 4:
+                conn.executescript(MIGRATION_V5)
+                current = 5
             if current != SCHEMA_VERSION:
                 raise SchemaVersionError(
                     f"无法从数据库 schemaVersion={current} 迁移到 {SCHEMA_VERSION}"
