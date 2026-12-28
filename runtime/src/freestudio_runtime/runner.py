@@ -694,6 +694,8 @@ class AgentRunner:
 
         rules, guardrails = permission_rules_for_freechain(agent_config)
         agent_id = str(agent_config.get("id") or "")
+        if agent_id:
+            self.agents.validate_agent_tools_ready(agent_id)
         decisions: dict[str, dict[str, Any]] = {}
         if session_id is not None and run_id is not None:
             self._permission_decisions[(session_id, run_id)] = decisions
@@ -800,15 +802,32 @@ class AgentRunner:
         extension_errors: list[str] = []
         if tool_calling_enabled and agent_id:
             try:
-                tools_config = self.agents.runtime_tools_config(agent_id)
+                mcp_servers, mcp_config_errors = self.agents.runtime_mcp_servers(agent_id)
             except Exception as exc:
-                tools_config = {"custom_tools": [], "mcp_servers": []}
-                extension_errors.append(f"读取工具扩展配置失败: {type(exc).__name__}: {exc}")
-            custom_tools, custom_sources = build_custom_tools(tools_config, workspace)
-            mcp_tools, mcp_sources, mcp_closers, mcp_errors = build_mcp_tools(tools_config)
+                mcp_servers = []
+                mcp_config_errors = [
+                    {"server": "", "message": f"读取 mcp.json 失败: {type(exc).__name__}: {exc}"}
+                ]
+            mcp_tools, mcp_sources, mcp_closers, mcp_errors = build_mcp_tools(mcp_servers)
+            tools_dir = self.agents.agent_dir(agent_id) / "tools"
+            custom_tools, custom_sources, custom_errors, _scan = build_custom_tools(
+                tools_dir,
+                self.agents.runtime_trusted_tools(agent_id),
+                workspace,
+            )
+            if custom_errors:
+                raise ApiError(
+                    code="tool.custom_tools_invalid",
+                    message="自定义工具存在异常，已阻止 Agent 启动",
+                    hint="\n".join(custom_errors),
+                    status_code=422,
+                )
             tools = [*tools, *custom_tools, *mcp_tools]
             extension_sources.update(custom_sources)
             extension_sources.update(mcp_sources)
+            for error in mcp_config_errors:
+                label = f"MCP Server {error.get('server', '')}" if error.get("server") else "MCP"
+                extension_errors.append(f"{label} 配置错误: {error.get('message', '')}")
             for error in mcp_errors:
                 extension_errors.append(
                     f"MCP Server {error.get('server', '')} 连接失败: {error.get('message', '')}"
@@ -3654,6 +3673,7 @@ class AgentRunner:
                 )
             agent_id = str(session["agent_id"])
             agent_config = self._effective_agent_config(session)
+            self.agents.validate_agent_tools_ready(agent_id)
             provider_row, model_row = self._resolve_model_rows(agent_config)
             self._check_remote_privacy(agent_id, agent_config, provider_row, confirm_remote)
             if not bool(provider_row["is_local"]):
@@ -3820,6 +3840,7 @@ class AgentRunner:
             session = self.agents.get_session_row(target_session_id)
             agent_id = str(session["agent_id"])
             agent_config = self._effective_agent_config(session)
+            self.agents.validate_agent_tools_ready(agent_id)
             _workspace_id, workspace = self.agents.active_workspace(agent_id)
             workspace.mkdir(parents=True, exist_ok=True)
 

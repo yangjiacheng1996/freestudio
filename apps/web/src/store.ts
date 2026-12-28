@@ -73,6 +73,11 @@ interface AppState {
     images: PromptImageInput[];
     delivery: "queue" | "steer";
   } | null;
+  toolValidationAlert: {
+    agentId: string | null;
+    message: string;
+    details: string;
+  } | null;
   runActivity: RunActivityState | null;
   streamDraft: StreamDraftState | null;
   revert: SessionRevertApiModel | null;
@@ -111,6 +116,7 @@ interface AppState {
   ): Promise<"ok" | "queued" | "confirm_required" | "failed">;
   confirmRemoteSend(): Promise<void>;
   cancelRemoteConfirm(): void;
+  clearToolValidationAlert(): void;
   cancelRun(): Promise<void>;
   compactContext(): Promise<ContextCompactApiModel | null>;
   stageRevert(messageId: string): Promise<SessionRevertApiModel | null>;
@@ -142,6 +148,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   contextUsage: null,
   sessionModel: null,
   remoteConfirm: null,
+  toolValidationAlert: null,
   runActivity: null,
   streamDraft: null,
   revert: null,
@@ -252,6 +259,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         contextUsage: null,
         sessionModel: null,
         remoteConfirm: null,
+        toolValidationAlert: null,
         runActivity: null,
         streamDraft: null,
         revert: null,
@@ -272,6 +280,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       contextUsage: null,
       sessionModel: null,
       remoteConfirm: null,
+      toolValidationAlert: null,
       runActivity: null,
       streamDraft: null,
       revert: null,
@@ -434,6 +443,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           contextUsage: null,
           sessionModel: null,
           remoteConfirm: null,
+          toolValidationAlert: null,
           runActivity: null,
           streamDraft: null,
           revert: null,
@@ -538,6 +548,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       contextUsage: null,
       sessionModel: null,
       remoteConfirm: null,
+      toolValidationAlert: null,
       runActivity: null,
       streamDraft: null,
       revert: null,
@@ -798,6 +809,19 @@ export const useAppStore = create<AppState>((set, get) => ({
         });
         return "confirm_required";
       }
+      if (error instanceof RuntimeApiError && error.code === "tool.custom_tools_invalid") {
+        set({
+          toolValidationAlert: {
+            agentId: get().activeAgentId,
+            message: error.message,
+            details: error.hint ?? "",
+          },
+          error: null,
+          streamDraft: null,
+          runActivity: null,
+        });
+        return "failed";
+      }
       set({ error: formatError(error), streamDraft: null, runActivity: null });
       return "failed";
     } finally {
@@ -822,6 +846,10 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   cancelRemoteConfirm() {
     set({ remoteConfirm: null });
+  },
+
+  clearToolValidationAlert() {
+    set({ toolValidationAlert: null });
   },
 
   async cancelRun() {

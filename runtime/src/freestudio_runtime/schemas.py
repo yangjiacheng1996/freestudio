@@ -238,63 +238,64 @@ class SkillUpsertIn(ApiModel):
     enabled: bool = True
 
 
-class McpServerIn(ApiModel):
-    name: str = Field(min_length=1, max_length=32)
-    description: str = Field(default="", max_length=1024)
-    transport: Literal["stdio", "http"] = "stdio"
-    command: str = Field(default="", max_length=1024)
-    args: list[str] = Field(default_factory=list, max_length=100)
-    env: dict[str, str] = Field(default_factory=dict)
-    cwd: str | None = Field(default=None, max_length=4096)
-    url: str = Field(default="", max_length=2048)
-    headers: dict[str, str] = Field(default_factory=dict)
-    timeout: float = Field(default=30.0, gt=0, le=300)
-    enabled: bool = False
-
-    @model_validator(mode="after")
-    def validate_transport(self) -> McpServerIn:
-        if self.transport == "stdio" and not self.command.strip():
-            raise ValueError("stdio MCP Server 必须填写 command")
-        if self.transport == "http" and not self.url.startswith(("http://", "https://")):
-            raise ValueError("HTTP MCP Server URL 必须以 http:// 或 https:// 开头")
-        return self
+class McpConfigOut(ApiModel):
+    agent_id: str
+    config_path: str
+    content: str
 
 
-class CustomToolHttpIn(ApiModel):
-    method: Literal["GET", "POST", "PUT", "PATCH", "DELETE"] = "POST"
-    url: str = Field(default="", max_length=2048)
-    headers: dict[str, str] = Field(default_factory=dict)
-    timeout: float = Field(default=20.0, gt=0, le=120)
+class McpConfigUpdateIn(ApiModel):
+    content: str = Field(max_length=200_000)
 
 
-class CustomToolPythonIn(ApiModel):
-    function: str = Field(default="run", min_length=1, max_length=128)
-    code: str = Field(default="", max_length=100_000)
-    timeout: float = Field(default=15.0, gt=0, le=120)
+class McpServerToggleIn(ApiModel):
+    enabled: bool
 
 
-class CustomToolIn(ApiModel):
-    name: str = Field(min_length=1, max_length=48)
-    description: str = Field(min_length=1, max_length=1024)
-    kind: Literal["http", "python"]
-    enabled: bool = True
+class McpServerStatusOut(ApiModel):
+    name: str
+    description: str = ""
+    transport: str = ""
+    enabled: bool
+    status: Literal["connected", "disabled", "error"]
+    tools: list[str] = Field(default_factory=list)
+    error: str | None = None
+    latency_ms: int = 0
+
+
+class CustomToolFileOut(ApiModel):
+    path: str
+    content: str
+    valid: bool = True
+    error: str | None = None
+    tool_names: list[str] = Field(default_factory=list)
+
+
+class CustomToolDefinitionOut(ApiModel):
+    name: str
+    description: str
+    file: str
+    parameters: dict[str, Any] = Field(default_factory=dict)
     trusted: bool = False
-    input_schema: dict[str, Any] = Field(default_factory=dict)
-    http: CustomToolHttpIn | None = None
-    python: CustomToolPythonIn | None = None
 
 
 class AgentToolsOut(ApiModel):
     agent_id: str
-    config_path: str
-    builtin_tools: list[str] = Field(default_factory=list)
-    custom_tools: list[CustomToolIn] = Field(default_factory=list)
-    mcp_servers: list[McpServerIn] = Field(default_factory=list)
+    tools_dir: str
+    trusted_tools: list[str] = Field(default_factory=list)
+    valid: bool = True
+    errors: list[str] = Field(default_factory=list)
+    files: list[CustomToolFileOut] = Field(default_factory=list)
+    tools: list[CustomToolDefinitionOut] = Field(default_factory=list)
 
 
-class AgentToolsUpdateIn(ApiModel):
-    custom_tools: list[CustomToolIn] = Field(default_factory=list, max_length=100)
-    mcp_servers: list[McpServerIn] = Field(default_factory=list, max_length=50)
+class CustomToolFileIn(ApiModel):
+    path: str = Field(min_length=1, max_length=128)
+    content: str = Field(max_length=200_000)
+
+
+class CustomToolTrustIn(ApiModel):
+    trusted: list[str] = Field(default_factory=list, max_length=100)
 
 
 class McpTestOut(ApiModel):

@@ -66,22 +66,22 @@
 ### MCP-01 MCP 客户端与传输接入
 - 条款：73
 - 状态：已完成
-- 说明：每个 Agent 通过私有 `tools.json` 管理 `mcp_servers`，复用 freechain `MCPToolAdapter` / `McpClient` / `StdioTransport` / `HttpMcpTransport`，支持 stdio 与 HTTP/SSE、参数/环境变量/请求头（加密落盘并脱敏显示）、超时与启用状态；内置默认禁用 `example` 示例配置，`POST /agents/{id}/mcp/{server}/test` 与 UI 支持连接测试。
+- 说明：每个 Agent 通过私有 `mcp.json`（`{"mcpServers": {...}}`，兼容 Cline 风格字段）管理 MCP Server，复用 freechain `MCPToolAdapter` / `McpClient` / `StdioTransport` / `HttpMcpTransport`，支持 stdio 与 HTTP/SSE、参数/环境变量/请求头（加密落盘并脱敏显示）、超时与禁用状态；内置默认禁用 `example` 示例配置；网页提供 mcp.json 原始 JSON 编辑器、保存校验、每个 Server 的连接状态（connected/disabled/error、工具列表、耗时/错误）与可视化启停开关，`GET /agents/{id}/mcp` / `PUT`、`GET /agents/{id}/mcp/status`、`PATCH /agents/{id}/mcp/{server}` 与 `POST .../test`。
 
 ### MCP-02 MCP 权限、展示与失败隔离
 - 条款：74
 - 状态：已完成
-- 说明：外部 MCP 默认禁用且需显式启用；工具名使用 `<server>_<tool>` 前缀，默认 fail-closed 产生 `action=<server>_<tool>`、`resource=*`、`effect=ask` 审批（可由用户显式窄规则放行）；工具卡片与结果契约展示 `MCP · <server>` 来源、参数与通用结果兜底；连接/调用失败记录通知与 `tool.extension_error` 事件并跳过故障 Server，其他工具与下一轮运行继续可用/自动重试。
+- 说明：外部 MCP 默认禁用且需用户显式开启开关；工具名使用 `<server>_<tool>` 前缀，默认 fail-closed 产生 `action=<server>_<tool>`、`resource=*`、`effect=ask` 审批（可由用户显式窄规则放行）；工具卡片与结果契约展示 `MCP · <server>` 来源、参数与通用结果兜底；连接/调用失败记录通知与 `tool.extension_error` 事件并跳过故障 Server，状态面板显示连接失败原因，其他工具与下一轮运行继续可用/自动重试。
 
 ### TOOL-01 自定义工具定义、沙箱与可信晋升
 - 条款：40、69
 - 状态：已完成
-- 说明：`tools.json` 声明式自定义工具支持 JSON Schema 参数、HTTP 请求工具与 Python 函数工具（`function(args)`）；Python 默认在独立子进程沙箱中执行（`-I -S`、临时工作目录、最小环境、审计钩子阻断网络/子进程/外部写入、超时），支持配置文件或 UI 晋升可信后访问工作区，但仍走权限引擎默认 `ask`；HTTP 请求头加密落盘脱敏显示；运行前读取配置，热变更在下一次运行安全点生效。
+- 说明：Agent 目录固定包含 `tools/`，扫描所有 `*.py` 并使用 `@tool` 装饰器（支持 `from freechain.tools import tool` 或目录默认注入）发现 Python 工具函数；启动前通过独立子进程检查语法、导入与工具名（重复/内置冲突）异常，任何异常都会阻止 Agent 启动，网页弹框提示并在用户确认后跳转到“工具扩展 → 自定义工具”显示错误文件；网页支持查看/编辑/新增/删除工具文件与可信晋升；工具默认在独立子进程沙箱中执行（隔离模式、临时目录、最小环境、审计钩子阻断网络/子进程/外部写入、超时），可信后允许访问工作区但仍走权限引擎默认 `ask`。
 
 ### TPL-01 模板四要素补齐、fork 与升级流程
 - 条款：70、71、72
 - 状态：已完成
-- 说明：四种内置模板升级至 v1.2.0，补齐模型配置、系统提示词、自定义工具（`format_json` / `text_stats`）与内置 Skill 定义（Agent 创建时物化到私有目录）；内置模板只读，支持 `POST /templates/{id}/fork` 创建自定义模板、PATCH/DELETE 自定义模板；新增 Agent clone（复制技能、工具、默认工作区）与 `POST /agents/{id}/reset-template` 恢复最新模板默认配置并提示模板升级可用性。记忆系统能力随 Section A 后续接入。
+- 说明：四种内置模板升级至 v1.2.0，补齐模型配置、系统提示词、`@tool` 工具文件（`format_json.py` / `text_stats.py`，Agent 创建时物化到私有 `tools/` 目录）与内置 Skill 定义；内置模板只读，支持 `POST /templates/{id}/fork` 创建自定义模板、PATCH/DELETE 自定义模板；新增 Agent clone（复制技能、tools/、mcp.json、默认工作区）与 `POST /agents/{id}/reset-template` 恢复最新模板默认配置并提示模板升级可用性。记忆系统能力随 Section A 后续接入。
 
 ---
 
