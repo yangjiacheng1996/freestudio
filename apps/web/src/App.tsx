@@ -27,6 +27,7 @@ import {
   slashCommandQuery,
   SLASH_COMMANDS,
 } from "./composerCommands";
+import { resizeComposerTextarea } from "./composerTextarea";
 import { CreateAgentModal } from "./CreateAgentModal";
 import { DeleteAgentModal } from "./DeleteAgentModal";
 import { EditAgentModal } from "./EditAgentModal";
@@ -1055,6 +1056,30 @@ export function App(): ReactElement {
   }, [activeSessionId]);
 
   useEffect(() => {
+    resizeComposerTextarea(textareaRef.current);
+  }, [activeSessionId, client, prompt]);
+
+  useEffect(() => {
+    const textarea = textareaRef.current;
+    if (!textarea) {
+      return;
+    }
+    const resize = (): void => resizeComposerTextarea(textarea);
+    const parent = textarea.parentElement;
+    const observer =
+      typeof ResizeObserver !== "undefined" && parent ? new ResizeObserver(resize) : null;
+    if (observer && parent) {
+      observer.observe(parent);
+    }
+    window.addEventListener("resize", resize);
+    resize();
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", resize);
+    };
+  }, [activeSessionId, client, sidebarWidth]);
+
+  useEffect(() => {
     const list = messageListRef.current;
     if (!list || !stickToBottomRef.current) {
       return;
@@ -1934,7 +1959,8 @@ export function App(): ReactElement {
                 ) : null}
                 <textarea
                   ref={textareaRef}
-                  rows={3}
+                  rows={1}
+                  aria-label="消息输入框"
                   placeholder={
                     interactions.length > 0
                       ? "请先完成上方的审批或回答..."
