@@ -169,8 +169,9 @@ export function EditAgentModal({
   }
 
   return (
-    <Modal title="编辑 Agent" onClose={onCancel} xwide>
-      <div className="agent-edit-tabs" role="tablist" aria-label="Agent 配置">
+    <Modal title="编辑 Agent" onClose={onCancel} fullscreen>
+      <div className="agent-edit-body">
+        <div className="agent-edit-tabs" role="tablist" aria-label="Agent 配置">
         {(
           [
             ["basic", "基础配置", "extension-tab-custom"],
@@ -191,6 +192,7 @@ export function EditAgentModal({
           </button>
         ))}
       </div>
+        <div className="agent-edit-content">
       {activeTab === "basic" ? (
         loading ? (
           <p className="hint">正在加载 Agent 配置...</p>
@@ -339,6 +341,8 @@ export function EditAgentModal({
           </div>
         </div>
       ) : null}
+        </div>
+      </div>
     </Modal>
   );
 }

@@ -3527,3 +3527,62 @@ button.secondary.danger {
 .agent-edit-embedded .settings-panel {
   background: color-mix(in srgb, var(--panel) 78%, var(--bg));
 }
+
+/* Fullscreen Agent editor modal */
+.modal-backdrop-fullscreen {
+  padding: 0;
+}
+
+.modal-card-fullscreen {
+  width: 100vw;
+  max-width: 100vw;
+  height: 100dvh;
+  max-height: 100dvh;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.modal-card-fullscreen .modal-header {
+  flex: 0 0 auto;
+  margin: 0;
+  padding: 0.85rem 1.5rem;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+}
+
+.agent-edit-body {
+  width: 100%;
+  max-width: 96rem;
+  margin: 0 auto;
+  padding: 0.9rem 1.5rem 1.25rem;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.agent-edit-body .agent-edit-tabs {
+  flex: 0 0 auto;
+  margin-bottom: 0.75rem;
+}
+
+.agent-edit-content {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 0.25rem;
+}
+
+.agent-edit-content > .modal-form {
+  max-width: 78rem;
+  margin: 0 auto;
+}
+
+.agent-edit-content .agent-edit-embedded .settings-page {
+  max-width: 90rem;
+  margin: 0 auto;
+}
