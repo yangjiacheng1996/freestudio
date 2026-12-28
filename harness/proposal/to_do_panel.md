@@ -22,26 +22,26 @@
 
 ### MEM-01 记忆基础设施（FTS5 + sqlite-vec + Store 抽象）
 - 条款：61、62
-- 状态：未开始
-- 说明：SQLite FTS5 关键字检索、`sqlite-vec` 向量存储抽象接口、EmbeddingProvider 接口、schemaVersion 迁移与索引重建能力。
+- 状态：已完成
+- 说明：新增存储根固定 `rag/` 目录与 schemaVersion 6 迁移（知识库/文档/分块/FTS5/sqlite-vec 向量表/Agent 挂载）；定义可注入替换的 `KeywordSearch`、`VectorStore`、`EmbeddingProvider` 抽象，首版实现 SQLite FTS5 trigram/BM25、sqlite-vec 余弦距离与 Provider 嵌入适配；迁移前备份并支持失败回滚；支持从 `rag/` 源文件重建文档/整库索引。详见 `harness/reports/rag_mvp_strategy.md`。
 - 验收：存储抽象接口可替换；索引可从源文档重建；迁移失败可回滚。
 
 ### MEM-02 知识库与文档摄取
 - 条款：58、59、62
-- 状态：未开始
-- 说明：全局/Agent 私有知识库、MD/TXT/PDF/DOCX/HTML 上传与解析、分块参数配置、嵌入模型复用 Provider 配置、文档更新重索引与删除清理。
+- 状态：已完成
+- 说明：支持全局/Agent 私有知识库 CRUD；MD/TXT/PDF（pypdf）/DOCX（zip+XML）/HTML 解析；知识库级分块大小与重叠配置；嵌入模型复用 Provider `/embeddings` 配置，远程嵌入强制显式确认数据外发；文档上传/更新自动重新索引，删除同步清理 `rag/` 源文件、分块、FTS5 与向量；嵌入失败保留关键字检索并显式警告。
 - 依赖：MEM-01、Provider 嵌入模型配置。
 
 ### MEM-03 知识库检索工具与引用展示
 - 条款：60、64、65
-- 状态：未开始
-- 说明：内置工具 `kb_keyword_search` / `kb_semantic_search`，检索结果带来源引用注入上下文，界面展示引用来源。
+- 状态：已完成
+- 说明：内置 `kb_keyword_search`（FTS5 BM25）与 `kb_semantic_search`（sqlite-vec）工具，仅检索当前 Agent 显式挂载的全局库及所属私有库；结果带 `[n]` 引用与 KB/文档/分块定位，支持相邻分块上下文增强；工具结果新增版本化 `rag` 渲染类型，前端展示引用来源卡片并保留通用兜底；权限 analyzer 默认允许只读检索且可由用户规则收紧。
 - 依赖：MEM-01、MEM-02。
 
 ### MEM-04 知识库管理、作用域与隐私权利
 - 条款：61、64
-- 状态：未开始
-- 说明：知识库挂载与作用域管理、文档/索引查看编辑删除、整库删除、导出（不含凭据）、远程嵌入数据外发提示。
+- 状态：已完成
+- 说明：新增“知识库”管理页与 Agent 编辑弹窗“知识库”挂载页签；支持作用域与显式挂载、文档上传/查看/编辑/重建/删除、整库重建/删除、导出 JSON（仅元数据/文档/分块/挂载，不含向量与凭据）；远程嵌入在创建与编辑时强提示并需勾选确认，服务端二次校验；检索测试页展示命中片段与引用。
 
 ### NOTE-01 笔记基础功能
 - 条款：80
