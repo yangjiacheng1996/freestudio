@@ -650,7 +650,6 @@ def build_mcp_tools(
 class SkillRecord:
     name: str
     description: str
-    pack: str
     path: str
     directory: Path
     valid: bool = True
@@ -702,7 +701,6 @@ def scan_agent_skills(skills_dir: Path, enabled: list[str] | None) -> list[Skill
         skill_files.append(path)
     for path in skill_files:
         rel = path.relative_to(skills_dir)
-        pack = rel.parts[0] if len(rel.parts) > 1 else "default"
         directory = path.parent
         try:
             text = path.read_text(encoding="utf-8")
@@ -720,7 +718,6 @@ def scan_agent_skills(skills_dir: Path, enabled: list[str] | None) -> list[Skill
                 SkillRecord(
                     name=name,
                     description=description,
-                    pack=pack,
                     path=rel.as_posix(),
                     directory=directory,
                     valid=True,
@@ -731,7 +728,6 @@ def scan_agent_skills(skills_dir: Path, enabled: list[str] | None) -> list[Skill
                 SkillRecord(
                     name=path.parent.name,
                     description="",
-                    pack=pack,
                     path=rel.as_posix(),
                     directory=directory,
                     valid=False,
@@ -748,18 +744,21 @@ def enabled_skill_names(config: dict[str, Any], discovered: list[SkillRecord]) -
     return [record.name for record in discovered if record.valid]
 
 
-def write_skill_file(
-    skills_dir: Path, *, pack: str, name: str, description: str, body: str
-) -> SkillRecord:
+def write_skill_file(skills_dir: Path, *, name: str, description: str, body: str) -> SkillRecord:
     if not _NAME_RE.match(name):
         raise ValueError("技能名称必须以字母开头，仅包含字母、数字、点、下划线或连字符")
-    if not _NAME_RE.match(pack):
-        raise ValueError("技能包名称必须以字母开头，仅包含字母、数字、点、下划线或连字符")
     if not description.strip():
         raise ValueError("技能描述不能为空")
     if not body.strip():
         raise ValueError("技能正文不能为空")
-    directory = (skills_dir / pack / name).resolve()
+    existing = next(
+        (record for record in scan_agent_skills(skills_dir, None) if record.name == name),
+        None,
+    )
+    if existing is not None:
+        directory = existing.directory.resolve()
+    else:
+        directory = (skills_dir / name).resolve()
     try:
         directory.relative_to(skills_dir.resolve())
     except ValueError as exc:
@@ -770,7 +769,6 @@ def write_skill_file(
     return SkillRecord(
         name=name,
         description=description.strip(),
-        pack=pack,
         path=(directory / "SKILL.md").relative_to(skills_dir).as_posix(),
         directory=directory,
     )
