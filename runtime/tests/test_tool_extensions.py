@@ -184,7 +184,6 @@ def test_skills_crud_enable_disable_isolation_and_load_skill(tmp_path: Path) -> 
         names = {skill["name"]: skill for skill in data["skills"]}
         assert "code-workspace-guide" in names
         assert names["code-workspace-guide"]["enabled"] is True
-        assert names["code-workspace-guide"]["pack"] == "code"
         skills_dir = Path(data["skills_dir"])
         created = client.post(
             f"/api/v1/agents/{agent['id']}/skills",
@@ -193,12 +192,11 @@ def test_skills_crud_enable_disable_isolation_and_load_skill(tmp_path: Path) -> 
                 "name": "alpha-skill",
                 "description": "Alpha instructions",
                 "body": "ALPHA BODY: inspect before editing.",
-                "pack": "alpha-pack",
                 "enabled": True,
             },
         )
         assert created.status_code == 201, created.text
-        alpha_file = skills_dir / "alpha-pack" / "alpha-skill" / "SKILL.md"
+        alpha_file = skills_dir / "alpha-skill" / "SKILL.md"
         assert alpha_file.is_file()
         disabled = client.put(
             f"/api/v1/agents/{agent['id']}/skills",
@@ -691,7 +689,7 @@ def test_template_four_elements_fork_clone_reset_and_upgrade(tmp_path: Path) -> 
         assert detail["template_latest_version"] == "1.2.0"
         assert detail["template_update_available"] is False
         agent_dir = home / ".freestudio" / "agents" / agent["id"]
-        assert (agent_dir / "skills" / "code" / "code-workspace-guide" / "SKILL.md").is_file()
+        assert (agent_dir / "skills" / "code-workspace-guide" / "SKILL.md").is_file()
         assert (agent_dir / "tools" / "format_json.py").is_file()
         assert (agent_dir / "mcp.json").is_file()
         tools = client.get(f"/api/v1/agents/{agent['id']}/tools", headers=headers).json()
@@ -720,7 +718,6 @@ def test_template_four_elements_fork_clone_reset_and_upgrade(tmp_path: Path) -> 
                 "name": "my-extra",
                 "description": "Extra custom skill",
                 "body": "Extra body",
-                "pack": "extra",
                 "enabled": True,
             },
         )

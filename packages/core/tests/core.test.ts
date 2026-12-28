@@ -173,7 +173,7 @@ describe("core RuntimeClient", () => {
       }
       if (url.includes("/skills")) {
         return jsonResponse(
-          { agent_id: "agt_1", skills_dir: "/tmp/skills", enabled: ["a"], skills: [], packs: [] },
+          { agent_id: "agt_1", skills_dir: "/tmp/skills", enabled: ["a"], skills: [] },
           200,
           { "x-freestudio-instance": "instance-1" },
         );
