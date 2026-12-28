@@ -68,7 +68,6 @@ from .schemas import (
     SessionModelOptionOut,
     SessionOut,
     SkillOut,
-    SkillPackOut,
     SkillsOut,
     SkillsUpdateIn,
     SkillUpsertIn,
@@ -825,7 +824,7 @@ class AgentService:
                 "system_prompt_history": [],
             }
         )
-        self._materialize_template_skills(skills_dir, template_config, str(template["id"]))
+        self._materialize_template_skills(skills_dir, template_config)
         materialize_template_tool_files(tools_dir, template_config)
         ensure_mcp_config(agent_dir, self.cipher)
         config_path = f"agents/{agent_id}"
@@ -1003,7 +1002,7 @@ class AgentService:
         return directory
 
     def _materialize_template_skills(
-        self, skills_dir: Path, template_config: dict[str, Any], pack: str
+        self, skills_dir: Path, template_config: dict[str, Any]
     ) -> None:
         raw_names = template_config.get("skills")
         names = [str(item) for item in raw_names] if isinstance(raw_names, list) else []
@@ -1022,7 +1021,6 @@ class AgentService:
             try:
                 write_skill_file(
                     skills_dir,
-                    pack=pack if pack else "template",
                     name=name,
                     description=description,
                     body=body,
@@ -1041,7 +1039,6 @@ class AgentService:
             SkillOut(
                 name=record.name,
                 description=record.description,
-                pack=record.pack,
                 path=record.path,
                 enabled=record.valid and record.name in enabled_set,
                 valid=record.valid,
@@ -1049,26 +1046,11 @@ class AgentService:
             )
             for record in records
         ]
-        packs_map: dict[str, list[SkillOut]] = {}
-        for skill in skills:
-            if not skill.valid:
-                continue
-            packs_map.setdefault(skill.pack, []).append(skill)
-        packs = [
-            SkillPackOut(
-                name=pack_name,
-                skills=[skill.name for skill in pack_skills],
-                enabled=sum(1 for skill in pack_skills if skill.enabled),
-                total=len(pack_skills),
-            )
-            for pack_name, pack_skills in sorted(packs_map.items())
-        ]
         return SkillsOut(
             agent_id=agent_id,
             skills_dir=str(skills_dir),
             enabled=enabled,
             skills=skills,
-            packs=packs,
         )
 
     def update_agent_skills(self, agent_id: str, payload: SkillsUpdateIn) -> SkillsOut:
@@ -1091,7 +1073,6 @@ class AgentService:
         try:
             write_skill_file(
                 skills_dir,
-                pack=payload.pack.strip(),
                 name=payload.name.strip(),
                 description=payload.description,
                 body=payload.body,
@@ -1339,9 +1320,7 @@ class AgentService:
             config["tools"] = [str(item) for item in raw_template_tools]
         config["template_id"] = str(template["id"])
         config["template_version"] = str(template["version"])
-        self._materialize_template_skills(
-            self.skills_dir(agent_id), template_config, str(template["id"])
-        )
+        self._materialize_template_skills(self.skills_dir(agent_id), template_config)
         materialize_template_tool_files(agent_tools_dir(self.agent_dir(agent_id)), template_config)
         self._agent_config_path(row).write_text(
             json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8"
