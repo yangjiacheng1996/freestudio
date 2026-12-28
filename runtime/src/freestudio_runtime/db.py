@@ -8,7 +8,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 
 class SchemaVersionError(RuntimeError):
@@ -248,6 +248,15 @@ CREATE INDEX IF NOT EXISTS idx_sessions_parent ON sessions(parent_session_id);
 """
 
 
+MIGRATION_V4 = """
+ALTER TABLE tool_calls ADD COLUMN permission_action TEXT;
+ALTER TABLE tool_calls ADD COLUMN permission_resources_json TEXT;
+ALTER TABLE tool_calls ADD COLUMN permission_effect TEXT;
+ALTER TABLE tool_calls ADD COLUMN permission_source TEXT;
+ALTER TABLE tool_calls ADD COLUMN permission_reason TEXT;
+"""
+
+
 class Database:
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -297,6 +306,9 @@ class Database:
             if current == 2:
                 conn.executescript(MIGRATION_V3)
                 current = 3
+            if current == 3:
+                conn.executescript(MIGRATION_V4)
+                current = 4
             if current != SCHEMA_VERSION:
                 raise SchemaVersionError(
                     f"无法从数据库 schemaVersion={current} 迁移到 {SCHEMA_VERSION}"

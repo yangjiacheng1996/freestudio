@@ -21,7 +21,6 @@ from freechain.agents.middleware import (
     InteractionValidationError,
     SummarizationMiddleware,
     TodoListMiddleware,
-    ToolPermissionPolicyMiddleware,
     count_tokens_approximately,
     resume_with_interaction,
     validate_interaction_response,
@@ -48,6 +47,12 @@ from .context import (
 )
 from .db import Database
 from .errors import ApiError
+from .permissions import (
+    AuditingPermissionPolicyMiddleware,
+    build_analyzers,
+    permission_rules_for_freechain,
+    persist_saved_rules_callback,
+)
 from .providers import ProviderService
 from .questions import FreestudioAskUserQuestionMiddleware, normalize_question_payload
 from .schemas import (
@@ -114,6 +119,7 @@ class AgentRunner:
         self._session_locks_guard = threading.Lock()
         self._session_locks: dict[str, threading.RLock] = {}
         self._subagent_lock = threading.RLock()
+        self._permission_decisions: dict[tuple[str, str], dict[str, dict[str, Any]]] = {}
         self._child_workers: set[str] = set()
         self._wake_workers: set[str] = set()
         self._suppress_reports: set[str] = set()
@@ -349,20 +355,8 @@ class AgentRunner:
                 list(definition.tools) if definition.tools is not None else None
             )
             config["_can_delegate"] = bool(definition.can_delegate)
-            if definition.tool_permission:
-                base_permission = config.get("tool_permission")
-                merged_permission = (
-                    dict(base_permission) if isinstance(base_permission, dict) else {}
-                )
-                for key, value in definition.tool_permission.items():
-                    if key == "risk_levels" and isinstance(value, dict):
-                        existing_levels = merged_permission.get("risk_levels")
-                        levels = dict(existing_levels) if isinstance(existing_levels, dict) else {}
-                        levels.update(value)
-                        merged_permission["risk_levels"] = levels
-                    else:
-                        merged_permission[key] = value
-                config["tool_permission"] = merged_permission
+            # Subagents inherit the parent session's permission preset and rules;
+            # they never have an independent permission mode (clause 103).
             model_pk = session_model_pk or definition.model_pk
         else:
             model_pk = session_model_pk
@@ -384,49 +378,32 @@ class AgentRunner:
         provider_row, model_row = self._resolve_model_rows(agent_config)
         model = self.model_factory(agent_config, provider_row, model_row)
 
-        permission = agent_config.get("tool_permission", {})
-        if not isinstance(permission, dict):
-            permission = {}
-        risk_levels = {
-            str(key): str(value)
-            for key, value in dict(permission.get("risk_levels", {})).items()
-            if value in ("read", "write", "high")
-        }
-        mode = str(permission.get("mode", "strict"))
-        if mode not in ("strict", "smart", "loose"):
-            mode = "strict"
-        default_risk = str(permission.get("default_risk", "high"))
-        if default_risk not in ("read", "write", "high"):
-            default_risk = "high"
-        risk_levels.setdefault("ask_user_question", "read")
-        risk_levels.setdefault("subagent", "read")
-        for tool_name in ("browser_snapshot", "web_fetch", "web_search"):
-            risk_levels.setdefault(tool_name, "read")
-        for tool_name in (
-            "browser_open",
-            "browser_click",
-            "browser_type",
-            "browser_scroll",
-            "browser_screenshot",
-        ):
-            risk_levels.setdefault(tool_name, "write")
-        for tool_name in (
-            "run_command",
-            "run_background_command",
-            "wait_background_command",
-        ):
-            risk_levels.setdefault(tool_name, "high")
+        rules, guardrails = permission_rules_for_freechain(agent_config)
+        agent_id = str(agent_config.get("id") or "")
+        decisions: dict[str, dict[str, Any]] = {}
+        if session_id is not None and run_id is not None:
+            self._permission_decisions[(session_id, run_id)] = decisions
+
+        def on_permission_decision(payload: dict[str, Any]) -> None:
+            call_id = payload.get("tool_call_id")
+            if isinstance(call_id, str) and call_id:
+                decisions[call_id] = payload
+            if session_id is not None and run_id is not None:
+                self._append_event(session_id, "tool_permission.decision", payload, run_id)
+
         base_middleware: list[Any] = [
             TodoListMiddleware(),
             FilesystemFileSearchMiddleware(root_path=str(workspace)),
             FilesystemMiddleware(str(workspace)),
             WorkspaceShellToolMiddleware(workspace),
-            ToolPermissionPolicyMiddleware(
-                mode=mode,
-                risk_levels=risk_levels,
-                default_risk=default_risk,
-                remember_choices=bool(permission.get("remember_choices", True)),
-                decision_model=model if mode == "smart" else None,
+            AuditingPermissionPolicyMiddleware(
+                rules=rules,
+                guardrails=guardrails,
+                default_effect="ask",
+                analyzers=build_analyzers(workspace),
+                allow_always=True,
+                on_save_rules=persist_saved_rules_callback(self.agents, agent_id),
+                on_decision=on_permission_decision,
             ),
             FreestudioAskUserQuestionMiddleware(),
         ]
@@ -651,6 +628,11 @@ class AgentRunner:
     @classmethod
     def _interaction_out(cls, row: Any) -> InteractionOut:
         response_raw = row["response_json"]
+        request = cls._normalize_interaction_request(json.loads(row["request_json"]))
+        metadata = request.get("metadata") if isinstance(request.get("metadata"), dict) else {}
+        origin_session_id = metadata.get("origin_session_id")
+        origin_subagent_type = metadata.get("origin_subagent_type")
+        origin_subagent_title = metadata.get("origin_subagent_title")
         return InteractionOut(
             id=row["id"],
             session_id=row["session_id"],
@@ -658,10 +640,17 @@ class AgentRunner:
             tool_call_id=row["tool_call_id"],
             kind=row["kind"],
             status=row["status"],
-            request=cls._normalize_interaction_request(json.loads(row["request_json"])),
+            request=request,
             response=json.loads(response_raw) if response_raw else None,
             created_at=row["created_at"],
             resolved_at=row["resolved_at"],
+            origin_session_id=origin_session_id if isinstance(origin_session_id, str) else None,
+            origin_subagent_type=(
+                origin_subagent_type if isinstance(origin_subagent_type, str) else None
+            ),
+            origin_subagent_title=(
+                origin_subagent_title if isinstance(origin_subagent_title, str) else None
+            ),
         )
 
     def list_interactions(self, session_id: str, status: str | None = None) -> list[InteractionOut]:
@@ -741,13 +730,29 @@ class AgentRunner:
         if not isinstance(args, dict):
             args = {"value": args}
         result = json.loads(row["result_json"]) if row["result_json"] else None
+        resources_raw = (
+            row["permission_resources_json"]
+            if "permission_resources_json" in row.keys()
+            else None
+        )
+        resources: list[str] = []
+        if resources_raw:
+            try:
+                parsed_resources = json.loads(resources_raw)
+                if isinstance(parsed_resources, list):
+                    resources = [str(item) for item in parsed_resources]
+            except (TypeError, json.JSONDecodeError):
+                resources = []
         return ToolCallOut(
             id=row["id"],
             run_id=row["run_id"],
             tool_name=row["tool_name"],
             args=args,
-            risk_level=row["risk_level"],
-            approval_mode=row["approval_mode"],
+            permission_action=row["permission_action"],
+            permission_resources=resources,
+            permission_effect=row["permission_effect"],
+            permission_source=row["permission_source"],
+            permission_reason=row["permission_reason"],
             status=row["status"],
             result=result,
             started_at=row["started_at"],
@@ -765,31 +770,51 @@ class AgentRunner:
         return [self._tool_call_out(row) for row in rows]
 
     @staticmethod
-    def _tool_risk_level(agent_config: dict[str, Any], tool_name: str) -> str:
-        default_levels = {
-            "ask_user_question": "read",
-            "subagent": "read",
-            "browser_snapshot": "read",
-            "web_fetch": "read",
-            "web_search": "read",
-            "browser_open": "write",
-            "browser_click": "write",
-            "browser_type": "write",
-            "browser_scroll": "write",
-            "browser_screenshot": "write",
-            "run_command": "high",
-            "run_background_command": "high",
-            "wait_background_command": "high",
-        }
-        permission = agent_config.get("tool_permission", {})
-        if not isinstance(permission, dict):
-            return default_levels.get(tool_name, "high")
-        risk_levels = permission.get("risk_levels", {})
-        if isinstance(risk_levels, dict) and tool_name in risk_levels:
-            return str(risk_levels[tool_name])
-        if tool_name in default_levels:
-            return default_levels[tool_name]
-        return str(permission.get("default_risk", "high"))
+    def _permission_columns(
+        decision: dict[str, Any] | None,
+    ) -> tuple[str | None, str | None, str | None, str | None, str | None]:
+        if not isinstance(decision, dict):
+            return None, None, None, None, None
+        action = decision.get("action")
+        effect = decision.get("effect")
+        source = decision.get("source")
+        reason = decision.get("reason")
+        raw_resources = decision.get("resources")
+        resources: list[str] = []
+        if isinstance(raw_resources, (list, tuple)):
+            resources = [str(item) for item in raw_resources]
+        elif isinstance(raw_resources, str):
+            resources = [raw_resources]
+        return (
+            str(action) if isinstance(action, str) else None,
+            json.dumps(resources, ensure_ascii=False) if resources else None,
+            str(effect) if isinstance(effect, str) else None,
+            str(source) if isinstance(source, str) else None,
+            str(reason) if isinstance(reason, str) else None,
+        )
+
+    @staticmethod
+    def _permission_event_payload(
+        decision: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        if not isinstance(decision, dict):
+            return {}
+        payload: dict[str, Any] = {}
+        for key in (
+            "action",
+            "resources",
+            "known",
+            "boundary",
+            "irreversible",
+            "effect",
+            "source",
+            "reason",
+        ):
+            if key in decision and decision[key] is not None:
+                payload[f"permission_{key}" if key != "action" else "permission_action"] = (
+                    decision[key]
+                )
+        return payload
 
     def _sync_tool_calls(
         self,
@@ -799,20 +824,30 @@ class AgentRunner:
         agent_config: dict[str, Any],
         pending_payload: dict[str, Any] | None = None,
     ) -> None:
+        del agent_config
         state = graph.get_state({"configurable": {"thread_id": session_id}})
         values = getattr(state, "values", {}) or {}
         messages = values.get("messages", []) if isinstance(values, dict) else []
         pending_tool_call_id: str | None = None
-        pending_risk: str | None = None
+        pending_decision: dict[str, Any] | None = None
         if isinstance(pending_payload, dict):
             metadata = pending_payload.get("metadata")
             if isinstance(metadata, dict):
                 raw_id = metadata.get("tool_call_id")
                 if isinstance(raw_id, str) and raw_id:
                     pending_tool_call_id = raw_id
-                raw_risk = metadata.get("risk")
-                if isinstance(raw_risk, str) and raw_risk:
-                    pending_risk = raw_risk
+                    pending_decision = {
+                        "action": metadata.get("action"),
+                        "resources": metadata.get("resources"),
+                        "known": metadata.get("known"),
+                        "boundary": metadata.get("boundary"),
+                        "irreversible": metadata.get("irreversible"),
+                        "effect": "ask",
+                        "source": "permission",
+                        "reason": metadata.get("reason"),
+                    }
+
+        decision_map = self._permission_decisions.get((session_id, run_id), {})
 
         tool_messages: dict[str, Any] = {}
         for message in messages:
@@ -822,10 +857,6 @@ class AgentRunner:
             if isinstance(tool_call_id, str) and tool_call_id:
                 tool_messages[tool_call_id] = message
 
-        permission = agent_config.get("tool_permission", {})
-        approval_mode = (
-            str(permission.get("mode", "strict")) if isinstance(permission, dict) else "strict"
-        )
         events: list[tuple[str, dict[str, Any]]] = []
         now = _now()
         with self.db.connection() as conn:
@@ -854,11 +885,15 @@ class AgentRunner:
                         status = "awaiting_approval"
                     else:
                         status = "pending"
-                    risk_level = (
-                        pending_risk
-                        if call_id == pending_tool_call_id and pending_risk
-                        else self._tool_risk_level(agent_config, name)
+                    decision = (
+                        pending_decision
+                        if call_id == pending_tool_call_id and pending_decision is not None
+                        else decision_map.get(call_id)
                     )
+                    permission_action, resources_json, permission_effect, source, reason = (
+                        self._permission_columns(decision)
+                    )
+                    permission_event = self._permission_event_payload(decision)
                     result_json = (
                         json.dumps(result, ensure_ascii=False) if result is not None else None
                     )
@@ -868,16 +903,21 @@ class AgentRunner:
                     if existing is None:
                         conn.execute(
                             "INSERT INTO tool_calls("
-                            "id, run_id, message_id, tool_name, args_json, risk_level, "
-                            "approval_mode, status, result_json, started_at, finished_at) "
-                            "VALUES(?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)",
+                            "id, run_id, message_id, tool_name, args_json, "
+                            "permission_action, permission_resources_json, permission_effect, "
+                            "permission_source, permission_reason, "
+                            "status, result_json, started_at, finished_at) "
+                            "VALUES(?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                             (
                                 call_id,
                                 run_id,
                                 name,
                                 json.dumps(args, ensure_ascii=False),
-                                risk_level,
-                                approval_mode,
+                                permission_action,
+                                resources_json,
+                                permission_effect,
+                                source,
+                                reason,
                                 status,
                                 result_json,
                                 now,
@@ -888,7 +928,7 @@ class AgentRunner:
                             "tool_call_id": call_id,
                             "tool_name": name,
                             "status": status,
-                            "risk_level": risk_level,
+                            **permission_event,
                         }
                         events.append(("tool.call.started", payload_base))
                         follow_up = {
@@ -911,13 +951,20 @@ class AgentRunner:
                         finished_at = now if result is not None else existing["finished_at"]
                         conn.execute(
                             "UPDATE tool_calls SET status=?, result_json=?, finished_at=?, "
-                            "risk_level=?, approval_mode=? WHERE id=?",
+                            "permission_action=COALESCE(?, permission_action), "
+                            "permission_resources_json=COALESCE(?, permission_resources_json), "
+                            "permission_effect=COALESCE(?, permission_effect), "
+                            "permission_source=COALESCE(?, permission_source), "
+                            "permission_reason=COALESCE(?, permission_reason) WHERE id=?",
                             (
                                 status,
                                 result_json,
                                 finished_at,
-                                risk_level,
-                                approval_mode,
+                                permission_action,
+                                resources_json,
+                                permission_effect,
+                                source,
+                                reason,
                                 call_id,
                             ),
                         )
@@ -933,7 +980,7 @@ class AgentRunner:
                                     "tool_call_id": call_id,
                                     "tool_name": name,
                                     "status": status,
-                                    "risk_level": risk_level,
+                                    **permission_event,
                                 },
                             )
                         )
@@ -1049,7 +1096,19 @@ class AgentRunner:
         if tracker is not None:
             self._persist_run_usage(run_id, tracker.snapshot())
         if payload is not None:
-            interaction = self._save_interaction(session_id, run_id, payload)
+            interaction_session_id = session_id
+            routed_payload = payload
+            routed = False
+            session_row = self.agents.get_session_row(session_id)
+            if session_row["parent_session_id"]:
+                # Child sessions never surface human interactions directly.
+                # Route approvals/questions to the root main session (clause 103).
+                interaction_session_id = self._root_main_session_id(session_id)
+                routed_payload = self._with_origin_metadata(payload, session_row)
+                routed = interaction_session_id != session_id
+            interaction = self._save_interaction(
+                interaction_session_id, run_id, routed_payload
+            )
             now = _now()
             with self.db.connection() as conn:
                 conn.execute(
@@ -1060,23 +1119,50 @@ class AgentRunner:
                     "UPDATE sessions SET status='waiting_input', updated_at=? WHERE id=?",
                     (now, session_id),
                 )
+                if routed:
+                    conn.execute(
+                        "UPDATE sessions SET status=CASE WHEN status='idle' "
+                        "THEN 'waiting_input' ELSE status END, updated_at=? WHERE id=?",
+                        (now, interaction_session_id),
+                    )
                 conn.commit()
             logger.info(
-                "run.interrupted session=%s run=%s interaction=%s checkpoint=%s",
+                "run.interrupted session=%s run=%s interaction=%s target=%s checkpoint=%s",
                 session_id,
                 run_id,
                 interaction.id,
+                interaction_session_id,
                 checkpoint_ref,
             )
             if tracker is not None:
                 tracker.notify_activity("waiting_input", "等待输入", interaction_id=interaction.id)
+            if routed:
+                self._append_event(
+                    session_id,
+                    "interaction.routed",
+                    {
+                        "interaction_id": interaction.id,
+                        "target_session_id": interaction_session_id,
+                        "kind": interaction.kind,
+                    },
+                    run_id,
+                )
             self._append_event(
-                session_id,
+                interaction_session_id,
                 "interaction.requested",
                 {
                     "interaction_id": interaction.id,
                     "kind": interaction.kind,
                     "request": interaction.request,
+                    **(
+                        {
+                            "origin_session_id": session_id,
+                            "origin_subagent_type": str(session_row["subagent_type"] or ""),
+                            "origin_subagent_title": str(session_row["title"] or ""),
+                        }
+                        if routed
+                        else {}
+                    ),
                 },
                 run_id,
             )
@@ -1128,6 +1214,34 @@ class AgentRunner:
         )
 
     # -- subagent orchestration --------------------------------------------
+
+    def _root_main_session_id(self, session_id: str) -> str:
+        current = self.agents.get_session_row(session_id)
+        seen: set[str] = set()
+        while current["parent_session_id"] and str(current["id"]) not in seen:
+            seen.add(str(current["id"]))
+            parent_id = str(current["parent_session_id"])
+            try:
+                current = self.agents.get_session_row(parent_id)
+            except ApiError:
+                break
+        return str(current["id"])
+
+    @staticmethod
+    def _with_origin_metadata(payload: dict[str, Any], session_row: Any) -> dict[str, Any]:
+        routed = dict(payload)
+        raw_metadata = routed.get("metadata")
+        metadata = dict(raw_metadata) if isinstance(raw_metadata, dict) else {}
+        metadata.setdefault("origin_session_id", str(session_row["id"]))
+        metadata.setdefault(
+            "origin_subagent_type", str(session_row["subagent_type"] or "general")
+        )
+        metadata.setdefault(
+            "origin_subagent_title",
+            str(session_row["title"] or session_row["subagent_type"] or "subagent"),
+        )
+        routed["metadata"] = metadata
+        return routed
 
     def _session_ancestor_count(self, session_id: str) -> int:
         count = 0
@@ -1182,13 +1296,10 @@ class AgentRunner:
         agent_config: dict[str, Any],
         args: dict[str, Any],
     ) -> None:
+        del agent_config
         if not tool_call_id or not parent_run_id:
             return
-        permission = agent_config.get("tool_permission", {})
-        approval_mode = (
-            str(permission.get("mode", "strict")) if isinstance(permission, dict) else "strict"
-        )
-        risk_level = self._tool_risk_level(agent_config, "subagent")
+        resources = json.dumps([str(args.get("agent") or "*")], ensure_ascii=False)
         now = _now()
         created = False
         with self.db.connection() as conn:
@@ -1198,27 +1309,32 @@ class AgentRunner:
             if existing is None:
                 conn.execute(
                     "INSERT INTO tool_calls("
-                    "id, run_id, message_id, tool_name, args_json, risk_level, "
-                    "approval_mode, status, result_json, started_at, finished_at) "
-                    "VALUES(?, ?, NULL, 'subagent', ?, ?, ?, 'running', NULL, ?, NULL)",
+                    "id, run_id, message_id, tool_name, args_json, "
+                    "permission_action, permission_resources_json, permission_effect, "
+                    "permission_source, permission_reason, "
+                    "status, result_json, started_at, finished_at) "
+                    "VALUES(?, ?, NULL, 'subagent', ?, 'subagent', ?, 'allow', "
+                    "'preset', 'preset allows subagent delegation', "
+                    "'running', NULL, ?, NULL)",
                     (
                         tool_call_id,
                         parent_run_id,
                         json.dumps(args, ensure_ascii=False),
-                        risk_level,
-                        approval_mode,
+                        resources,
                         now,
                     ),
                 )
                 created = True
             else:
                 conn.execute(
-                    "UPDATE tool_calls SET args_json=?, risk_level=?, approval_mode=?, "
+                    "UPDATE tool_calls SET args_json=?, "
+                    "permission_action=COALESCE(permission_action, 'subagent'), "
+                    "permission_resources_json=COALESCE(permission_resources_json, ?), "
+                    "permission_effect=COALESCE(permission_effect, 'allow'), "
                     "status='running', started_at=COALESCE(started_at, ?) WHERE id=?",
                     (
                         json.dumps(args, ensure_ascii=False),
-                        risk_level,
-                        approval_mode,
+                        resources,
                         now,
                         tool_call_id,
                     ),
@@ -1232,7 +1348,9 @@ class AgentRunner:
                 "tool_call_id": tool_call_id,
                 "tool_name": "subagent",
                 "status": "running",
-                "risk_level": risk_level,
+                "permission_action": "subagent",
+                "permission_resources": [str(args.get("agent") or "*")],
+                "permission_effect": "allow",
             },
             parent_run_id,
         )
@@ -1982,10 +2100,12 @@ class AgentRunner:
                 if tracker is not None and self._context_trackers.get(session_id) is tracker:
                     del self._context_trackers[session_id]
         if error_to_raise is not None:
+            self._permission_decisions.pop((session_id, run_id), None)
             self._on_run_settled(session_id, run_id, settled_state)
             raise error_to_raise
         if settled_state == "cancelled":
             assert outcome is not None
+            self._permission_decisions.pop((session_id, run_id), None)
             self._on_run_settled(session_id, run_id, "cancelled")
             return outcome
         try:
@@ -1993,8 +2113,10 @@ class AgentRunner:
                 session_id, run_id, graph, result, agent_config, tracker=tracker
             )
         except Exception:
+            self._permission_decisions.pop((session_id, run_id), None)
             self._on_run_settled(session_id, run_id, "failed")
             raise
+        self._permission_decisions.pop((session_id, run_id), None)
         settled = "interrupted" if outcome.status == "interrupted" else "completed"
         self._on_run_settled(session_id, run_id, settled)
         return outcome
@@ -2762,7 +2884,7 @@ class AgentRunner:
                     "SELECT id FROM interactions WHERE session_id=? AND status='pending' LIMIT 1",
                     (session_id,),
                 ).fetchone()
-            if pending_interaction is not None:
+            if pending_interaction is not None or str(session["status"]) == "waiting_input":
                 raise ApiError(
                     code="conflict.pending_interaction",
                     message="当前会话有待处理的交互，请先完成审批或回答",
@@ -2848,9 +2970,9 @@ class AgentRunner:
             row = conn.execute(
                 "SELECT * FROM interactions WHERE id=?", (interaction_id,)
             ).fetchone()
-        session_id = str(row["session_id"]) if row is not None else ""
+        interaction_session_id = str(row["session_id"]) if row is not None else ""
         response = reply.model_dump()
-        with self._session_lock(session_id or f"interaction-{interaction_id}"):
+        with self._session_lock(interaction_session_id or f"interaction-{interaction_id}"):
             with self.db.connection() as conn:
                 row = conn.execute(
                     "SELECT * FROM interactions WHERE id=?", (interaction_id,)
@@ -2869,9 +2991,12 @@ class AgentRunner:
                     status_code=422,
                 ) from exc
 
-            session_id = str(row["session_id"])
+            metadata = request.get("metadata") if isinstance(request.get("metadata"), dict) else {}
+            origin_raw = metadata.get("origin_session_id")
+            origin_session_id = origin_raw if isinstance(origin_raw, str) and origin_raw else None
+            target_session_id = origin_session_id or str(row["session_id"])
             run_id = str(row["run_id"]) if row["run_id"] else f"run_{uuid.uuid4().hex[:16]}"
-            session = self.agents.get_session_row(session_id)
+            session = self.agents.get_session_row(target_session_id)
             agent_id = str(session["agent_id"])
             agent_config = self._effective_agent_config(session)
             _workspace_id, workspace = self.agents.active_workspace(agent_id)
@@ -2887,17 +3012,42 @@ class AgentRunner:
                 conn.execute("UPDATE runs SET status='running' WHERE id=?", (run_id,))
                 conn.execute(
                     "UPDATE sessions SET status='running', updated_at=? WHERE id=?",
-                    (now, session_id),
+                    (now, target_session_id),
                 )
+                if target_session_id != interaction_session_id:
+                    remaining = conn.execute(
+                        "SELECT 1 FROM interactions WHERE session_id=? "
+                        "AND status='pending' LIMIT 1",
+                        (interaction_session_id,),
+                    ).fetchone()
+                    if remaining is None:
+                        conn.execute(
+                            "UPDATE sessions SET status='idle', updated_at=? "
+                            "WHERE id=? AND status='waiting_input'",
+                            (now, interaction_session_id),
+                        )
                 conn.commit()
+            resolved_payload: dict[str, Any] = {
+                "interaction_id": interaction_id,
+                "response": response,
+            }
+            if origin_session_id:
+                resolved_payload["origin_session_id"] = origin_session_id
             self._append_event(
-                session_id,
+                interaction_session_id,
                 "interaction.resolved",
-                {"interaction_id": interaction_id, "response": response},
+                resolved_payload,
                 run_id,
             )
+            if target_session_id != interaction_session_id:
+                self._append_event(
+                    target_session_id,
+                    "interaction.resolved",
+                    resolved_payload,
+                    run_id,
+                )
             return self._execute_run(
-                session_id,
+                target_session_id,
                 run_id,
                 agent_config,
                 workspace,
@@ -2938,18 +3088,36 @@ class AgentRunner:
                 message="已发送取消请求（含子智能体）" if hit_descendant else "已发送取消请求",
             )
 
+        def interaction_origin(row: Any) -> str:
+            try:
+                request = json.loads(row["request_json"])
+            except (TypeError, json.JSONDecodeError):
+                return str(row["session_id"])
+            metadata = request.get("metadata") if isinstance(request, dict) else None
+            origin = metadata.get("origin_session_id") if isinstance(metadata, dict) else None
+            return origin if isinstance(origin, str) and origin else str(row["session_id"])
+
+        descendant_set = set(descendants)
         with self.db.connection() as conn:
-            pending = conn.execute(
-                "SELECT * FROM interactions WHERE session_id=? AND status='pending' "
-                "ORDER BY rowid DESC",
-                (session_id,),
+            all_pending = conn.execute(
+                "SELECT * FROM interactions WHERE status='pending' ORDER BY rowid DESC"
             ).fetchall()
+        pending = [
+            row
+            for row in all_pending
+            if str(row["session_id"]) == session_id
+            or interaction_origin(row) == session_id
+            or interaction_origin(row) in descendant_set
+        ]
         if pending:
             now = _now()
-            run_id = str(pending[0]["run_id"]) if pending[0]["run_id"] else None
-            responses: list[tuple[str, dict[str, Any]]] = []
+            primary_run_id = str(pending[0]["run_id"]) if pending[0]["run_id"] else None
+            responses: list[tuple[str, str, dict[str, Any]]] = []
+            run_sessions: dict[str, str] = {}
+            session_targets: set[str] = {session_id}
             with self.db.connection() as conn:
                 for row in pending:
+                    origin_id = interaction_origin(row)
                     response = {
                         "version": 1,
                         "id": row["id"],
@@ -2961,42 +3129,70 @@ class AgentRunner:
                         "resolved_at=? WHERE id=?",
                         (json.dumps(response, ensure_ascii=False), now, row["id"]),
                     )
-                    responses.append((str(row["id"]), response))
-                if run_id:
+                    responses.append((str(row["id"]), origin_id, response))
+                    session_targets.add(str(row["session_id"]))
+                    session_targets.add(origin_id)
+                    if row["run_id"]:
+                        run_row = conn.execute(
+                            "SELECT session_id FROM runs WHERE id=?", (row["run_id"],)
+                        ).fetchone()
+                        if run_row is not None:
+                            run_sessions[str(row["run_id"])] = str(run_row["session_id"])
+                            session_targets.add(str(run_row["session_id"]))
+                for run_id, run_session_id in run_sessions.items():
                     conn.execute(
                         "UPDATE runs SET status='cancelled', finished_at=?, "
                         "error_code='run.cancelled', error_message='用户取消运行', "
                         "checkpoint_ref=? WHERE id=?",
-                        (now, self._latest_checkpoint_id(session_id), run_id),
+                        (
+                            now,
+                            self._latest_checkpoint_id(run_session_id),
+                            run_id,
+                        ),
                     )
                     conn.execute(
                         "UPDATE tool_calls SET status='cancelled', finished_at=? "
                         "WHERE run_id=? AND status IN ('pending','awaiting_approval','running')",
                         (now, run_id),
                     )
-                conn.execute(
-                    "UPDATE sessions SET status='idle', updated_at=? WHERE id=?",
-                    (now, session_id),
-                )
+                for target in session_targets:
+                    conn.execute(
+                        "UPDATE sessions SET status='idle', updated_at=? WHERE id=?",
+                        (now, target),
+                    )
                 conn.commit()
-            for interaction_id, response in responses:
+            for interaction_id, origin_id, response in responses:
                 self._append_event(
                     session_id,
                     "interaction.cancelled",
                     {"interaction_id": interaction_id, "response": response},
-                    run_id,
+                    primary_run_id,
                 )
-            if run_id:
+                if origin_id != session_id:
+                    self._append_event(
+                        origin_id,
+                        "interaction.cancelled",
+                        {"interaction_id": interaction_id, "response": response},
+                        primary_run_id,
+                    )
+            for run_id, run_session_id in run_sessions.items():
                 self._append_event(
-                    session_id,
+                    run_session_id,
                     "run.cancelled",
                     {"run_id": run_id, "status": "cancelled"},
                     run_id,
                 )
+                if run_session_id != session_id:
+                    self._append_event(
+                        session_id,
+                        "run.cancelled",
+                        {"run_id": run_id, "status": "cancelled"},
+                        run_id,
+                    )
             return SessionInterruptOut(
                 session_id=session_id,
                 cancelled=True,
-                run_id=run_id,
+                run_id=primary_run_id,
                 message="已取消等待中的审批",
             )
         return SessionInterruptOut(
