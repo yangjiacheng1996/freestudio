@@ -731,9 +731,7 @@ class AgentRunner:
             args = {"value": args}
         result = json.loads(row["result_json"]) if row["result_json"] else None
         resources_raw = (
-            row["permission_resources_json"]
-            if "permission_resources_json" in row.keys()
-            else None
+            row["permission_resources_json"] if "permission_resources_json" in row.keys() else None
         )
         resources: list[str] = []
         if resources_raw:
@@ -811,9 +809,9 @@ class AgentRunner:
             "reason",
         ):
             if key in decision and decision[key] is not None:
-                payload[f"permission_{key}" if key != "action" else "permission_action"] = (
-                    decision[key]
-                )
+                payload[f"permission_{key}" if key != "action" else "permission_action"] = decision[
+                    key
+                ]
         return payload
 
     def _sync_tool_calls(
@@ -1106,9 +1104,7 @@ class AgentRunner:
                 interaction_session_id = self._root_main_session_id(session_id)
                 routed_payload = self._with_origin_metadata(payload, session_row)
                 routed = interaction_session_id != session_id
-            interaction = self._save_interaction(
-                interaction_session_id, run_id, routed_payload
-            )
+            interaction = self._save_interaction(interaction_session_id, run_id, routed_payload)
             now = _now()
             with self.db.connection() as conn:
                 conn.execute(
@@ -1233,9 +1229,7 @@ class AgentRunner:
         raw_metadata = routed.get("metadata")
         metadata = dict(raw_metadata) if isinstance(raw_metadata, dict) else {}
         metadata.setdefault("origin_session_id", str(session_row["id"]))
-        metadata.setdefault(
-            "origin_subagent_type", str(session_row["subagent_type"] or "general")
-        )
+        metadata.setdefault("origin_subagent_type", str(session_row["subagent_type"] or "general"))
         metadata.setdefault(
             "origin_subagent_title",
             str(session_row["title"] or session_row["subagent_type"] or "subagent"),
