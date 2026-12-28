@@ -3586,3 +3586,41 @@ button.secondary.danger {
   max-width: 90rem;
   margin: 0 auto;
 }
+
+/* Fullscreen editor header back action */
+.modal-header-left {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.modal-back-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.34rem 0.7rem;
+  border: 1px solid var(--accent);
+  border-radius: 0.55rem;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+  font-size: 0.85rem;
+  font-weight: 700;
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+
+.modal-back-button:hover {
+  background: var(--accent);
+  color: #ffffff;
+}
+
+.modal-back-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.modal-back-arrow {
+  font-size: 1rem;
+  line-height: 1;
+}
