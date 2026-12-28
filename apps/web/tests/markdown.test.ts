@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { parseMarkdownBlocks } from "../src/markdown";
+import { parseMarkdownBlocks } from "../src/markdownBlocks";
 
 describe("markdown parser", () => {
   it("parses headings, paragraphs, lists and fenced code", () => {

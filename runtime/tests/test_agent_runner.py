@@ -354,9 +354,7 @@ def test_tool_permissions_get_update_and_validation(tmp_path: Path) -> None:
         legacy_config.pop("permission", None)
         legacy_config["tool_permission"] = {"mode": "smart", "risk_levels": {"ls": "read"}}
         config_path.write_text(json.dumps(legacy_config, ensure_ascii=False), encoding="utf-8")
-        migrated = client.get(
-            f"/api/v1/agents/{agent_id}/tool-permissions", headers=headers
-        ).json()
+        migrated = client.get(f"/api/v1/agents/{agent_id}/tool-permissions", headers=headers).json()
         assert migrated["preset"] == "standard"
         assert migrated["rules"] == []
 

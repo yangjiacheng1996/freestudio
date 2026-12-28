@@ -1,6 +1,6 @@
 import { useState, type ReactElement, type ReactNode } from "react";
 
-import { parseMarkdownBlocks, type MarkdownBlock } from "./markdown";
+import { parseMarkdownBlocks, type MarkdownBlock } from "./markdownBlocks";
 
 interface MarkdownProps {
   content: string;
