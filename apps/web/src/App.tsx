@@ -31,7 +31,7 @@ import { resizeComposerTextarea } from "./composerTextarea";
 import { CreateAgentModal } from "./CreateAgentModal";
 import { DeleteAgentModal } from "./DeleteAgentModal";
 import { EditAgentModal } from "./EditAgentModal";
-import { ExtensionsPage } from "./ExtensionsPage";
+import { ExtensionsPage, type ExtensionSection } from "./ExtensionsPage";
 import { InitializationScreen } from "./InitializationScreen";
 import { InteractionForm } from "./InteractionForm";
 import { Markdown } from "./Markdown";
@@ -858,6 +858,7 @@ export function App(): ReactElement {
   const contextUsage = useAppStore((state) => state.contextUsage);
   const sessionModel = useAppStore((state) => state.sessionModel);
   const remoteConfirm = useAppStore((state) => state.remoteConfirm);
+  const toolValidationAlert = useAppStore((state) => state.toolValidationAlert);
   const runActivity = useAppStore((state) => state.runActivity);
   const streamDraft = useAppStore((state) => state.streamDraft);
   const revert = useAppStore((state) => state.revert);
@@ -876,6 +877,7 @@ export function App(): ReactElement {
   const setSessionModel = useAppStore((state) => state.setSessionModel);
   const confirmRemoteSend = useAppStore((state) => state.confirmRemoteSend);
   const cancelRemoteConfirm = useAppStore((state) => state.cancelRemoteConfirm);
+  const clearToolValidationAlert = useAppStore((state) => state.clearToolValidationAlert);
   const cancelRun = useAppStore((state) => state.cancelRun);
   const compactContext = useAppStore((state) => state.compactContext);
   const stageRevert = useAppStore((state) => state.stageRevert);
@@ -903,6 +905,7 @@ export function App(): ReactElement {
   const [activeView, setActiveView] = useState<
     "agents" | "models" | "permissions" | "extensions"
   >("agents");
+  const [extensionsSection, setExtensionsSection] = useState<ExtensionSection>("skills");
   const [showCreateAgent, setShowCreateAgent] = useState(false);
   const [editAgentId, setEditAgentId] = useState<string | null>(null);
   const [deleteAgentId, setDeleteAgentId] = useState<string | null>(null);
@@ -1717,7 +1720,12 @@ export function App(): ReactElement {
       ) : activeView === "extensions" ? (
         <main className="settings-main">
           {activeAgent ? (
-            <ExtensionsPage client={client} agent={activeAgent} />
+            <ExtensionsPage
+              client={client}
+              agent={activeAgent}
+              section={extensionsSection}
+              onSectionChange={setExtensionsSection}
+            />
           ) : (
             <div className="settings-page">
               <h2>工具扩展</h2>
@@ -2325,6 +2333,32 @@ export function App(): ReactElement {
           </div>
         </main>
       )}
+
+      {toolValidationAlert ? (
+        <Modal title="自定义工具异常" onClose={clearToolValidationAlert}>
+          <div className="tool-validation-dialog">
+            <p>
+              Agent 的自定义工具目录（tools/）检查未通过，已阻止启动。请修复异常工具后再试。
+            </p>
+            <p className="error">{toolValidationAlert.message}</p>
+            {toolValidationAlert.details ? (
+              <pre className="tool-validation-details">{toolValidationAlert.details}</pre>
+            ) : null}
+            <div className="modal-actions">
+              <button
+                type="button"
+                onClick={() => {
+                  clearToolValidationAlert();
+                  setExtensionsSection("custom");
+                  setActiveView("extensions");
+                }}
+              >
+                确定，前往处理
+              </button>
+            </div>
+          </div>
+        </Modal>
+      ) : null}
 
       {remoteConfirm ? (
         <Modal title="确认发送到远程模型" onClose={handleCancelRemoteConfirm}>

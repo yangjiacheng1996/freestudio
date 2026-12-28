@@ -158,52 +158,49 @@ export interface SkillUpsertInput {
   enabled?: boolean;
 }
 
-export type McpTransport = "stdio" | "http";
+export interface McpConfigApiModel {
+  agent_id: string;
+  config_path: string;
+  content: string;
+}
 
-export interface McpServerApiModel {
+export type McpServerStatusValue = "connected" | "disabled" | "error";
+
+export interface McpServerStatusApiModel {
   name: string;
   description: string;
-  transport: McpTransport;
-  command: string;
-  args: string[];
-  env: Record<string, string>;
-  cwd: string | null;
-  url: string;
-  headers: Record<string, string>;
-  timeout: number;
+  transport: string;
   enabled: boolean;
+  status: McpServerStatusValue;
+  tools: string[];
+  error: string | null;
+  latency_ms: number;
 }
 
-export interface CustomToolHttpApiModel {
-  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
-  url: string;
-  headers: Record<string, string>;
-  timeout: number;
+export interface CustomToolFileApiModel {
+  path: string;
+  content: string;
+  valid: boolean;
+  error: string | null;
+  tool_names: string[];
 }
 
-export interface CustomToolPythonApiModel {
-  function: string;
-  code: string;
-  timeout: number;
-}
-
-export interface CustomToolApiModel {
+export interface CustomToolDefinitionApiModel {
   name: string;
   description: string;
-  kind: "http" | "python";
-  enabled: boolean;
+  file: string;
+  parameters: Record<string, unknown>;
   trusted: boolean;
-  input_schema: Record<string, unknown>;
-  http: CustomToolHttpApiModel | null;
-  python: CustomToolPythonApiModel | null;
 }
 
 export interface AgentToolsApiModel {
   agent_id: string;
-  config_path: string;
-  builtin_tools: string[];
-  custom_tools: CustomToolApiModel[];
-  mcp_servers: McpServerApiModel[];
+  tools_dir: string;
+  trusted_tools: string[];
+  valid: boolean;
+  errors: string[];
+  files: CustomToolFileApiModel[];
+  tools: CustomToolDefinitionApiModel[];
 }
 
 export interface McpTestApiModel {
@@ -724,18 +721,33 @@ export class RuntimeClient {
     );
   }
 
-  async getAgentTools(agentId: string): Promise<AgentToolsApiModel> {
-    return this.request<AgentToolsApiModel>(`/agents/${agentId}/tools`);
+  async getAgentMcp(agentId: string): Promise<McpConfigApiModel> {
+    return this.request<McpConfigApiModel>(`/agents/${agentId}/mcp`);
   }
 
-  async updateAgentTools(
-    agentId: string,
-    input: { custom_tools: CustomToolApiModel[]; mcp_servers: McpServerApiModel[] },
-  ): Promise<AgentToolsApiModel> {
-    return this.request<AgentToolsApiModel>(`/agents/${agentId}/tools`, {
+  async updateAgentMcp(agentId: string, content: string): Promise<McpConfigApiModel> {
+    return this.request<McpConfigApiModel>(`/agents/${agentId}/mcp`, {
       method: "PUT",
-      body: JSON.stringify(input),
+      body: JSON.stringify({ content }),
     });
+  }
+
+  async setAgentMcpServerEnabled(
+    agentId: string,
+    serverName: string,
+    enabled: boolean,
+  ): Promise<McpConfigApiModel> {
+    return this.request<McpConfigApiModel>(
+      `/agents/${agentId}/mcp/${encodeURIComponent(serverName)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ enabled }),
+      },
+    );
+  }
+
+  async getAgentMcpStatuses(agentId: string): Promise<McpServerStatusApiModel[]> {
+    return this.request<McpServerStatusApiModel[]>(`/agents/${agentId}/mcp/status`);
   }
 
   async testAgentMcp(agentId: string, serverName: string): Promise<McpTestApiModel> {
@@ -743,6 +755,37 @@ export class RuntimeClient {
       `/agents/${agentId}/mcp/${encodeURIComponent(serverName)}/test`,
       { method: "POST" },
     );
+  }
+
+  async getAgentTools(agentId: string): Promise<AgentToolsApiModel> {
+    return this.request<AgentToolsApiModel>(`/agents/${agentId}/tools`);
+  }
+
+  async upsertAgentToolFile(
+    agentId: string,
+    input: { path: string; content: string },
+  ): Promise<AgentToolsApiModel> {
+    return this.request<AgentToolsApiModel>(`/agents/${agentId}/tools/files`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async deleteAgentToolFile(agentId: string, fileName: string): Promise<AgentToolsApiModel> {
+    return this.request<AgentToolsApiModel>(
+      `/agents/${agentId}/tools/files/${encodeURIComponent(fileName)}`,
+      { method: "DELETE" },
+    );
+  }
+
+  async updateAgentToolTrust(
+    agentId: string,
+    trusted: string[],
+  ): Promise<AgentToolsApiModel> {
+    return this.request<AgentToolsApiModel>(`/agents/${agentId}/tools/trust`, {
+      method: "PUT",
+      body: JSON.stringify({ trusted }),
+    });
   }
 
   async updateAgent(agentId: string, input: UpdateAgentInput): Promise<AgentDetailApiModel> {
