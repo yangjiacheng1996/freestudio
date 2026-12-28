@@ -29,6 +29,7 @@ export function ToolResultView({
   }
   const payload = parsed.render.payload;
   const output = textField(payload, "content", content);
+  const source = textField(payload, "source");
   if (parsed.render.type === "terminal") {
     const command = textField(payload, "command");
     return (
@@ -92,7 +93,7 @@ export function ToolResultView({
   }
   return (
     <div className="tool-result-render tool-result-generic">
-      <span className="tool-call-label">结果</span>
+      <span className="tool-call-label">{source ? `结果 · ${source}` : "结果"}</span>
       <pre>{output}</pre>
     </div>
   );

@@ -60,31 +60,28 @@
 
 ### SKILL-01 Agent Skills 格式与加载
 - 条款：67、68、75
-- 状态：未开始（仅创建 `skills/` 目录与空配置）
-- 说明：`SKILL.md` 扫描、frontmatter 校验、`SkillsMiddleware` / `load_skill` 工具、每个 Agent 独占技能目录、启用/禁用/技能包切换、不跨 Agent 共享。
-- 验收：切换技能包不删除其他技能；热变更仅在安全点生效。
+- 状态：已完成
+- 说明：每个 Agent 独占 `skills/` 目录，支持 `SKILL.md` 扫描、frontmatter 校验、`SkillsMiddleware` / `load_skill` 工具与技能正文按需加载；`GET/PUT /agents/{id}/skills` 与新增/删除技能 API/UI 支持按技能包或单个技能启用/禁用，切换只改配置不删除其他技能文件；变更在下一次运行构图安全点生效，不跨 Agent 共享。
 
 ### MCP-01 MCP 客户端与传输接入
 - 条款：73
-- 状态：未开始
-- 说明：复用 freechain `MCPToolAdapter` / `McpClient` / `StdioTransport` / `HttpMcpTransport`，支持 stdio 与 HTTP/SSE 配置、超时与启用状态、默认禁用示例配置。
-- 依赖：freechain MCP 能力。
+- 状态：已完成
+- 说明：每个 Agent 通过私有 `tools.json` 管理 `mcp_servers`，复用 freechain `MCPToolAdapter` / `McpClient` / `StdioTransport` / `HttpMcpTransport`，支持 stdio 与 HTTP/SSE、参数/环境变量/请求头（加密落盘并脱敏显示）、超时与启用状态；内置默认禁用 `example` 示例配置，`POST /agents/{id}/mcp/{server}/test` 与 UI 支持连接测试。
 
 ### MCP-02 MCP 权限、展示与失败隔离
 - 条款：74
-- 状态：未开始
-- 说明：外部 MCP 默认禁用且显式启用；工具按 `ask` 纳入权限引擎，来源（Server + Tool）与参数结果展示，连接/调用失败隔离与重试。
-- 依赖：MCP-01。
+- 状态：已完成
+- 说明：外部 MCP 默认禁用且需显式启用；工具名使用 `<server>_<tool>` 前缀，默认 fail-closed 产生 `action=<server>_<tool>`、`resource=*`、`effect=ask` 审批（可由用户显式窄规则放行）；工具卡片与结果契约展示 `MCP · <server>` 来源、参数与通用结果兜底；连接/调用失败记录通知与 `tool.extension_error` 事件并跳过故障 Server，其他工具与下一轮运行继续可用/自动重试。
 
 ### TOOL-01 自定义工具定义、沙箱与可信晋升
 - 条款：40、69
-- 状态：未开始
-- 说明：声明式 schema/HTTP 工具、声明的 Python 函数、MCP 配置；未晋升工具默认沙箱执行，支持配置文件/UI 晋升可信；热加载在安全点生效；禁止本地代码默认主进程全权限执行。
+- 状态：已完成
+- 说明：`tools.json` 声明式自定义工具支持 JSON Schema 参数、HTTP 请求工具与 Python 函数工具（`function(args)`）；Python 默认在独立子进程沙箱中执行（`-I -S`、临时工作目录、最小环境、审计钩子阻断网络/子进程/外部写入、超时），支持配置文件或 UI 晋升可信后访问工作区，但仍走权限引擎默认 `ask`；HTTP 请求头加密落盘脱敏显示；运行前读取配置，热变更在下一次运行安全点生效。
 
 ### TPL-01 模板四要素补齐、fork 与升级流程
 - 条款：70、71、72
-- 状态：部分实现
-- 说明：现有四种模板已存在，但 `skills` 仍为空且缺记忆/自定义工具能力；需补齐模板四要素、模板版本升级、Agent fork/自定义模板、恢复模板默认配置完整流程。
+- 状态：已完成
+- 说明：四种内置模板升级至 v1.2.0，补齐模型配置、系统提示词、自定义工具（`format_json` / `text_stats`）与内置 Skill 定义（Agent 创建时物化到私有目录）；内置模板只读，支持 `POST /templates/{id}/fork` 创建自定义模板、PATCH/DELETE 自定义模板；新增 Agent clone（复制技能、工具、默认工作区）与 `POST /agents/{id}/reset-template` 恢复最新模板默认配置并提示模板升级可用性。记忆系统能力随 Section A 后续接入。
 
 ---
 
