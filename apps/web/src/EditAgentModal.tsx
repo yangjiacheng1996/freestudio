@@ -8,15 +8,21 @@ import type {
 import { useEffect, useState, type FormEvent, type ReactElement } from "react";
 
 import { AgentModelPicker } from "./AgentModelPicker";
+import { ExtensionsPage, type ExtensionSection } from "./ExtensionsPage";
 import { FallbackModelOrder } from "./FallbackModelOrder";
 import { Modal } from "./Modal";
+import { ToolPermissionsPage } from "./ToolPermissionsPage";
 import { WorkspaceField } from "./WorkspaceField";
+
+export type AgentEditTab = "basic" | "permissions" | "extensions";
 
 interface EditAgentModalProps {
   client: RuntimeClient;
   agent: AgentApiModel;
   onCancel: () => void;
   onSaved: (detail: AgentDetailApiModel) => Promise<void> | void;
+  initialTab?: AgentEditTab;
+  initialExtensionSection?: ExtensionSection;
 }
 
 export function EditAgentModal({
@@ -24,7 +30,12 @@ export function EditAgentModal({
   agent,
   onCancel,
   onSaved,
+  initialTab = "basic",
+  initialExtensionSection = "skills",
 }: EditAgentModalProps): ReactElement {
+  const [activeTab, setActiveTab] = useState<AgentEditTab>(initialTab);
+  const [extensionSection, setExtensionSection] =
+    useState<ExtensionSection>(initialExtensionSection);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [name, setName] = useState(agent.name);
@@ -158,10 +169,32 @@ export function EditAgentModal({
   }
 
   return (
-    <Modal title="编辑 Agent" onClose={onCancel} wide>
-      {loading ? (
-        <p className="hint">正在加载 Agent 配置...</p>
-      ) : (
+    <Modal title="编辑 Agent" onClose={onCancel} xwide>
+      <div className="agent-edit-tabs" role="tablist" aria-label="Agent 配置">
+        {(
+          [
+            ["basic", "基础配置", "extension-tab-custom"],
+            ["permissions", "工具权限", "extension-tab-templates"],
+            ["extensions", "工具扩展", "extension-tab-skills"],
+          ] as Array<[AgentEditTab, string, string]>
+        ).map(([value, label, toneClass]) => (
+          <button
+            key={value}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === value}
+            className={`extension-tab ${toneClass}${activeTab === value ? " active" : ""}`}
+            onClick={() => setActiveTab(value)}
+          >
+            <span className="extension-tab-dot" aria-hidden="true" />
+            {label}
+          </button>
+        ))}
+      </div>
+      {activeTab === "basic" ? (
+        loading ? (
+          <p className="hint">正在加载 Agent 配置...</p>
+        ) : (
         <form className="modal-form" onSubmit={(event) => void handleSubmit(event)}>
           <label>
             Agent 名称
@@ -278,7 +311,34 @@ export function EditAgentModal({
             </button>
           </div>
         </form>
-      )}
+        )
+      ) : null}
+      {activeTab === "permissions" ? (
+        <div className="agent-edit-embedded">
+          <ToolPermissionsPage client={client} agent={agent} embedded />
+          <div className="modal-actions">
+            <button type="button" className="secondary" onClick={onCancel}>
+              关闭
+            </button>
+          </div>
+        </div>
+      ) : null}
+      {activeTab === "extensions" ? (
+        <div className="agent-edit-embedded">
+          <ExtensionsPage
+            client={client}
+            agent={agent}
+            section={extensionSection}
+            onSectionChange={setExtensionSection}
+            embedded
+          />
+          <div className="modal-actions">
+            <button type="button" className="secondary" onClick={onCancel}>
+              关闭
+            </button>
+          </div>
+        </div>
+      ) : null}
     </Modal>
   );
 }

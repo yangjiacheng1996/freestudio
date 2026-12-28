@@ -30,8 +30,8 @@ import {
 import { resizeComposerTextarea } from "./composerTextarea";
 import { CreateAgentModal } from "./CreateAgentModal";
 import { DeleteAgentModal } from "./DeleteAgentModal";
-import { EditAgentModal } from "./EditAgentModal";
-import { ExtensionsPage, type ExtensionSection } from "./ExtensionsPage";
+import { EditAgentModal, type AgentEditTab } from "./EditAgentModal";
+import type { ExtensionSection } from "./ExtensionsPage";
 import { InitializationScreen } from "./InitializationScreen";
 import { InteractionForm } from "./InteractionForm";
 import { Markdown } from "./Markdown";
@@ -56,7 +56,6 @@ import {
   TIMELINE_PRESETS,
   type TimelinePreset,
 } from "./timelinePresets";
-import { ToolPermissionsPage } from "./ToolPermissionsPage";
 import { ToolResultView } from "./ToolResultView";
 import { parseToolResult } from "./toolResultContract";
 import { useAppStore } from "./store";
@@ -902,12 +901,12 @@ export function App(): ReactElement {
   const plusMenuRef = useRef<HTMLDivElement | null>(null);
   const [initPhase, setInitPhase] = useState("正在启动本地运行时并读取实例信息...");
   const [bootstrapAttempt, setBootstrapAttempt] = useState(0);
-  const [activeView, setActiveView] = useState<
-    "agents" | "models" | "permissions" | "extensions"
-  >("agents");
-  const [extensionsSection, setExtensionsSection] = useState<ExtensionSection>("skills");
+  const [activeView, setActiveView] = useState<"agents" | "models">("agents");
   const [showCreateAgent, setShowCreateAgent] = useState(false);
   const [editAgentId, setEditAgentId] = useState<string | null>(null);
+  const [editAgentInitialTab, setEditAgentInitialTab] = useState<AgentEditTab>("basic");
+  const [editAgentInitialExtensionSection, setEditAgentInitialExtensionSection] =
+    useState<ExtensionSection>("skills");
   const [deleteAgentId, setDeleteAgentId] = useState<string | null>(null);
   const [deletingAgent, setDeletingAgent] = useState(false);
   const [renameSessionId, setRenameSessionId] = useState<string | null>(null);
@@ -1526,20 +1525,6 @@ export function App(): ReactElement {
           >
             模型管理
           </button>
-          <button
-            type="button"
-            className={activeView === "permissions" ? "nav-button active" : "nav-button"}
-            onClick={() => setActiveView("permissions")}
-          >
-            工具权限
-          </button>
-          <button
-            type="button"
-            className={activeView === "extensions" ? "nav-button active" : "nav-button"}
-            onClick={() => setActiveView("extensions")}
-          >
-            工具扩展
-          </button>
           {window.freestudio?.openBrowser ? (
             <button
               type="button"
@@ -1581,9 +1566,7 @@ export function App(): ReactElement {
           </section>
         ) : null}
 
-        {activeView === "agents" ||
-        activeView === "permissions" ||
-        activeView === "extensions" ? (
+        {activeView === "agents" ? (
           <>
             <section className="sidebar-section">
               <h2>智能体管理</h2>
@@ -1603,7 +1586,11 @@ export function App(): ReactElement {
                         type="button"
                         className="icon-button"
                         title="编辑 Agent"
-                        onClick={() => setEditAgentId(agent.id)}
+                        onClick={() => {
+                          setEditAgentInitialTab("basic");
+                          setEditAgentInitialExtensionSection("skills");
+                          setEditAgentId(agent.id);
+                        }}
                       >
                         编辑
                       </button>
@@ -1705,33 +1692,6 @@ export function App(): ReactElement {
       {activeView === "models" ? (
         <main className="settings-main">
           <SettingsPage client={client} />
-        </main>
-      ) : activeView === "permissions" ? (
-        <main className="settings-main">
-          {activeAgent ? (
-            <ToolPermissionsPage client={client} agent={activeAgent} />
-          ) : (
-            <div className="settings-page">
-              <h2>工具权限</h2>
-              <p className="hint">请先在左侧选择或创建一个 Agent。</p>
-            </div>
-          )}
-        </main>
-      ) : activeView === "extensions" ? (
-        <main className="settings-main">
-          {activeAgent ? (
-            <ExtensionsPage
-              client={client}
-              agent={activeAgent}
-              section={extensionsSection}
-              onSectionChange={setExtensionsSection}
-            />
-          ) : (
-            <div className="settings-page">
-              <h2>工具扩展</h2>
-              <p className="hint">请先在左侧选择或创建一个 Agent。</p>
-            </div>
-          )}
         </main>
       ) : (
         <main className="chat-panel">
@@ -2348,9 +2308,13 @@ export function App(): ReactElement {
               <button
                 type="button"
                 onClick={() => {
+                  const targetAgentId = toolValidationAlert.agentId ?? activeAgentId;
                   clearToolValidationAlert();
-                  setExtensionsSection("custom");
-                  setActiveView("extensions");
+                  if (targetAgentId) {
+                    setEditAgentInitialTab("extensions");
+                    setEditAgentInitialExtensionSection("custom");
+                    setEditAgentId(targetAgentId);
+                  }
                 }}
               >
                 确定，前往处理
@@ -2411,8 +2375,11 @@ export function App(): ReactElement {
 
       {editAgentTarget ? (
         <EditAgentModal
+          key={`${editAgentTarget.id}-${editAgentInitialTab}-${editAgentInitialExtensionSection}`}
           client={client}
           agent={editAgentTarget}
+          initialTab={editAgentInitialTab}
+          initialExtensionSection={editAgentInitialExtensionSection}
           onCancel={() => setEditAgentId(null)}
           onSaved={async () => {
             await refreshAgents();
