@@ -47,7 +47,6 @@ function SkillsSection({
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [body, setBody] = useState("");
-  const [pack, setPack] = useState("custom");
 
   useEffect(() => {
     let cancelled = false;
@@ -99,25 +98,6 @@ function SkillsSection({
     void saveEnabled([...next]);
   }
 
-  function togglePack(packName: string, checked: boolean): void {
-    if (!data) {
-      return;
-    }
-    const packInfo = data.packs.find((item) => item.name === packName);
-    if (!packInfo) {
-      return;
-    }
-    const next = new Set(data.enabled);
-    for (const skillName of packInfo.skills) {
-      if (checked) {
-        next.add(skillName);
-      } else {
-        next.delete(skillName);
-      }
-    }
-    void saveEnabled([...next]);
-  }
-
   async function handleCreate(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
     setMessage(null);
@@ -127,7 +107,6 @@ function SkillsSection({
         name: name.trim(),
         description: description.trim(),
         body,
-        pack: pack.trim() || "custom",
         enabled: true,
       });
       setData(result);
@@ -164,30 +143,12 @@ function SkillsSection({
   return (
     <div className="extension-section">
       <p className="hint">
-        每个 Agent 拥有独立技能目录：<code>{data.skills_dir}</code>
-        。启用/禁用只修改配置，不会删除技能文件；切换技能包不会影响其他技能。
+        每个 Agent 拥有独立的技能目录：<code>{data.skills_dir}</code>
+        ，该目录本身就是这个 Agent 的技能集合。需要切换一组技能时，请切换到另一个 Agent
+        或创建新的 Agent；在当前 Agent 内可按技能单独启用或禁用，禁用不会删除文件。
       </p>
       {message ? <p className="settings-message">{message}</p> : null}
       {error ? <p className="error">{error}</p> : null}
-      <section className="settings-panel">
-        <h3>技能包（切换启用）</h3>
-        {data.packs.length === 0 ? <p className="hint">暂无技能包。</p> : null}
-        <div className="extension-chip-list">
-          {data.packs.map((packInfo) => (
-            <label className="checkbox-option extension-chip" key={packInfo.name}>
-              <input
-                type="checkbox"
-                checked={packInfo.total > 0 && packInfo.enabled === packInfo.total}
-                onChange={(event) => togglePack(packInfo.name, event.target.checked)}
-              />
-              <span>
-                {packInfo.name}（{packInfo.enabled}/{packInfo.total}）
-              </span>
-            </label>
-          ))}
-        </div>
-      </section>
-
       <section className="settings-panel">
         <h3>技能列表</h3>
         <div className="extension-list">
@@ -206,7 +167,6 @@ function SkillsSection({
                   />
                   <strong>{skill.name}</strong>
                 </label>
-                <span className="extension-badge">{skill.pack}</span>
                 <button
                   type="button"
                   className="secondary danger icon-button"
@@ -230,26 +190,15 @@ function SkillsSection({
       <section className="settings-panel">
         <h3>新增 / 更新技能</h3>
         <form className="settings-form" onSubmit={(event) => void handleCreate(event)}>
-          <div className="form-row">
-            <label>
-              技能名称
-              <input
-                required
-                value={name}
-                onChange={(event) => setName(event.target.value)}
-                placeholder="例如：code-review"
-              />
-            </label>
-            <label>
-              技能包
-              <input
-                required
-                value={pack}
-                onChange={(event) => setPack(event.target.value)}
-                placeholder="custom"
-              />
-            </label>
-          </div>
+          <label>
+            技能名称
+            <input
+              required
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              placeholder="例如：code-review"
+            />
+          </label>
           <label>
             描述（渐进式披露显示给模型）
             <input

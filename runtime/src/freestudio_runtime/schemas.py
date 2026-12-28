@@ -204,18 +204,10 @@ class AgentCloneIn(ApiModel):
 class SkillOut(ApiModel):
     name: str
     description: str
-    pack: str
     path: str
     enabled: bool
     valid: bool = True
     error: str | None = None
-
-
-class SkillPackOut(ApiModel):
-    name: str
-    skills: list[str]
-    enabled: int
-    total: int
 
 
 class SkillsOut(ApiModel):
@@ -223,7 +215,6 @@ class SkillsOut(ApiModel):
     skills_dir: str
     enabled: list[str]
     skills: list[SkillOut]
-    packs: list[SkillPackOut]
 
 
 class SkillsUpdateIn(ApiModel):
@@ -234,7 +225,6 @@ class SkillUpsertIn(ApiModel):
     name: str = Field(min_length=1, max_length=64)
     description: str = Field(min_length=1, max_length=512)
     body: str = Field(min_length=1, max_length=100_000)
-    pack: str = Field(default="custom", min_length=1, max_length=64)
     enabled: bool = True
 
 
