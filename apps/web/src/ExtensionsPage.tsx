@@ -2,8 +2,8 @@ import type {
   AgentApiModel,
   AgentSkillsApiModel,
   AgentToolsApiModel,
-  CustomToolApiModel,
-  McpServerApiModel,
+  CustomToolFileApiModel,
+  McpServerStatusApiModel,
   RuntimeClient,
   TemplateApiModel,
 } from "@freestudio/core";
@@ -11,86 +11,27 @@ import { useEffect, useState, type FormEvent, type ReactElement } from "react";
 
 import { useAppStore } from "./store";
 
-interface ExtensionsPageProps {
+export interface ExtensionsPageProps {
   client: RuntimeClient;
   agent: AgentApiModel;
+  section: ExtensionSection;
+  onSectionChange: (section: ExtensionSection) => void;
 }
 
-type ExtensionSection = "skills" | "mcp" | "custom" | "templates";
+export type ExtensionSection = "skills" | "mcp" | "custom" | "templates";
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function parseJsonObject(raw: string, label: string): Record<string, unknown> {
-  const trimmed = raw.trim();
-  if (!trimmed) {
-    return {};
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(trimmed);
-  } catch {
-    throw new Error(`${label} 必须是合法的 JSON 对象`);
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error(`${label} 必须是 JSON 对象`);
-  }
-  return parsed as Record<string, unknown>;
-}
+const DEFAULT_TOOL_CODE = `from freechain.tools import tool
 
-function parseStringMap(raw: string, label: string): Record<string, string> {
-  const parsed = parseJsonObject(raw, label);
-  const result: Record<string, string> = {};
-  for (const [key, value] of Object.entries(parsed)) {
-    if (typeof value !== "string") {
-      throw new Error(`${label} 的值必须是字符串`);
-    }
-    result[key] = value;
-  }
-  return result;
-}
 
-function formatJson(value: unknown): string {
-  return JSON.stringify(value ?? {}, null, 2);
-}
-
-function emptyMcpServer(): McpServerApiModel {
-  return {
-    name: "my_mcp",
-    description: "",
-    transport: "stdio",
-    command: "",
-    args: [],
-    env: {},
-    cwd: null,
-    url: "",
-    headers: {},
-    timeout: 30,
-    enabled: false,
-  };
-}
-
-function emptyCustomTool(): CustomToolApiModel {
-  return {
-    name: "my_tool",
-    description: "自定义工具描述",
-    kind: "python",
-    enabled: true,
-    trusted: false,
-    input_schema: {
-      type: "object",
-      properties: { text: { type: "string", description: "输入文本" } },
-      required: ["text"],
-    },
-    http: null,
-    python: {
-      function: "run",
-      code: "def run(args):\n    return str(args.get('text', ''))\n",
-      timeout: 15,
-    },
-  };
-}
+@tool
+def my_tool(text: str) -> str:
+    """描述这个工具的作用，模型会看到这段 docstring。"""
+    return text
+`;
 
 function SkillsSection({
   client,
@@ -340,552 +281,481 @@ function SkillsSection({
 function McpSection({
   client,
   agent,
-  servers,
-  setServers,
-  saveTools,
-  saving,
 }: {
   client: RuntimeClient;
   agent: AgentApiModel;
-  servers: McpServerApiModel[];
-  setServers: (next: McpServerApiModel[]) => void;
-  saveTools: () => Promise<boolean>;
-  saving: boolean;
 }): ReactElement {
+  const [configPath, setConfigPath] = useState("");
+  const [content, setContent] = useState("");
+  const [savedContent, setSavedContent] = useState("");
+  const [statuses, setStatuses] = useState<McpServerStatusApiModel[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [checking, setChecking] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [mapText, setMapText] = useState<Record<string, string>>({});
 
-  function mapValue(index: number, field: "env" | "headers", map: Record<string, string>): string {
-    const key = `${index}-${field}`;
-    return mapText[key] ?? formatJson(map);
-  }
-
-  function handleMapChange(
-    index: number,
-    field: "env" | "headers",
-    raw: string,
-  ): void {
-    const key = `${index}-${field}`;
-    setMapText((current) => ({ ...current, [key]: raw }));
+  async function refreshStatuses(): Promise<void> {
+    setChecking(true);
     try {
-      const parsed = parseStringMap(raw, field);
-      updateServer(index, { [field]: parsed } as Partial<McpServerApiModel>);
-      setError(null);
+      const next = await client.getAgentMcpStatuses(agent.id);
+      setStatuses(next);
     } catch (caught) {
       setError(errorText(caught));
+    } finally {
+      setChecking(false);
     }
   }
 
-  function updateServer(index: number, patch: Partial<McpServerApiModel>): void {
-    setServers(servers.map((server, idx) => (idx === index ? { ...server, ...patch } : server)));
-  }
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    void (async () => {
+      try {
+        const config = await client.getAgentMcp(agent.id);
+        if (cancelled) {
+          return;
+        }
+        setConfigPath(config.config_path);
+        setContent(config.content);
+        setSavedContent(config.content);
+        const statusList = await client.getAgentMcpStatuses(agent.id);
+        if (!cancelled) {
+          setStatuses(statusList);
+        }
+      } catch (caught) {
+        if (!cancelled) {
+          setError(errorText(caught));
+        }
+      } finally {
+        if (!cancelled) {
+          setLoading(false);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [agent.id, client]);
 
-  async function handleTest(serverName: string): Promise<void> {
+  async function handleSave(): Promise<void> {
+    setSaving(true);
     setMessage(null);
     setError(null);
     try {
-      const saved = await saveTools();
-      if (!saved) {
-        return;
+      const result = await client.updateAgentMcp(agent.id, content);
+      setContent(result.content);
+      setSavedContent(result.content);
+      setConfigPath(result.config_path);
+      setMessage("mcp.json 已保存，正在刷新 MCP Server 状态...");
+      await refreshStatuses();
+      setMessage("mcp.json 已保存并完成状态检查");
+    } catch (caught) {
+      setError(errorText(caught));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleToggle(status: McpServerStatusApiModel): Promise<void> {
+    setMessage(null);
+    setError(null);
+    try {
+      if (content !== savedContent) {
+        const saved = await client.updateAgentMcp(agent.id, content);
+        setContent(saved.content);
+        setSavedContent(saved.content);
       }
-      const result = await client.testAgentMcp(agent.id, serverName);
-      if (result.ok) {
-        setMessage(
-          `MCP ${result.server} 连接成功（${result.latency_ms}ms）：${result.tools.join(", ") || "无工具"}`,
-        );
-      } else {
-        setError(`MCP ${result.server} 连接失败：${result.message}`);
-      }
+      const result = await client.setAgentMcpServerEnabled(agent.id, status.name, !status.enabled);
+      setContent(result.content);
+      setSavedContent(result.content);
+      setMessage(
+        result.content.includes(`"${status.name}"`)
+          ? `已${status.enabled ? "关闭" : "开启"} MCP Server ${status.name}`
+          : "MCP 配置已更新",
+      );
+      await refreshStatuses();
     } catch (caught) {
       setError(errorText(caught));
     }
+  }
+
+  if (loading) {
+    return <p className="hint">正在加载 mcp.json 与 MCP Server 状态...</p>;
   }
 
   return (
     <div className="extension-section">
       <p className="hint">
-        MCP 配置保存在 Agent 私有 <code>tools.json</code>，默认示例服务器保持禁用；
-        外部 MCP 工具默认按 <code>action=&lt;server&gt;_&lt;tool&gt;</code>、<code>resource=*</code>、<code>ask</code>
-        纳入权限引擎。headers/env 值会加密落盘，界面仅显示掩码。
+        MCP Server 配置文件固定在 Agent 私有目录 <code>{configPath || "mcp.json"}</code>，
+        采用 <code>{'{"mcpServers": { ... }}'}</code> 结构；支持 stdio（command/args/env）与
+        HTTP/SSE（type=“http”/url/headers）。headers/env 值加密落盘，界面显示为{" "}
+        <code>***</code>；保存时未修改的掩码值会保留原密钥。
       </p>
       {message ? <p className="settings-message">{message}</p> : null}
       {error ? <p className="error">{error}</p> : null}
+
       <section className="settings-panel">
         <div className="extension-panel-head">
-          <h3>MCP Servers</h3>
-          <button
-            type="button"
-            onClick={() => setServers([...servers, emptyMcpServer()])}
-          >
-            添加 MCP Server
-          </button>
+          <h3>mcp.json 配置</h3>
+          <div className="settings-card-actions">
+            <button type="button" disabled={saving} onClick={() => void handleSave()}>
+              {saving ? "保存中..." : "保存 mcp.json"}
+            </button>
+            <button
+              type="button"
+              className="secondary"
+              disabled={checking}
+              onClick={() => void refreshStatuses()}
+            >
+              {checking ? "检查中..." : "刷新状态"}
+            </button>
+          </div>
         </div>
-        <div className="extension-list">
-          {servers.map((server, index) => (
-            <details className="model-accordion" key={`${server.name}-${index}`}>
-              <summary>
-                <strong>{server.name || "未命名 MCP"}</strong>
-                <span className="extension-badge">{server.transport}</span>
-                <span className={`extension-state ${server.enabled ? "enabled" : ""}`}>
-                  {server.enabled ? "已启用" : "已禁用"}
-                </span>
-              </summary>
-              <div className="settings-form extension-form">
-                <div className="form-row">
-                  <label>
-                    名称
-                    <input
-                      value={server.name}
-                      onChange={(event) => updateServer(index, { name: event.target.value })}
-                    />
-                  </label>
-                  <label>
-                    传输方式
-                    <select
-                      value={server.transport}
-                      onChange={(event) =>
-                        updateServer(index, {
-                          transport: event.target.value === "http" ? "http" : "stdio",
-                        })
-                      }
-                    >
-                      <option value="stdio">stdio</option>
-                      <option value="http">HTTP / SSE</option>
-                    </select>
-                  </label>
-                  <label>
-                    超时（秒）
-                    <input
-                      type="number"
-                      min={1}
-                      max={300}
-                      value={server.timeout}
-                      onChange={(event) =>
-                        updateServer(index, { timeout: Number(event.target.value) || 30 })
-                      }
-                    />
-                  </label>
-                </div>
-                <label>
-                  描述
-                  <input
-                    value={server.description}
-                    onChange={(event) => updateServer(index, { description: event.target.value })}
-                  />
-                </label>
-                {server.transport === "stdio" ? (
-                  <>
-                    <label>
-                      启动命令 command
-                      <input
-                        value={server.command}
-                        onChange={(event) => updateServer(index, { command: event.target.value })}
-                        placeholder="npx 或 python"
-                      />
-                    </label>
-                    <label>
-                      参数 args（每行一个，或用空格分隔的字符串数组 JSON）
-                      <textarea
-                        rows={2}
-                        value={server.args.join("\n")}
-                        onChange={(event) =>
-                          updateServer(index, {
-                            args: event.target.value
-                              .split("\n")
-                              .map((line) => line.trim())
-                              .filter(Boolean),
-                          })
-                        }
-                      />
-                    </label>
-                    <label>
-                      工作目录 cwd（可选）
-                      <input
-                        value={server.cwd ?? ""}
-                        onChange={(event) =>
-                          updateServer(index, { cwd: event.target.value || null })
-                        }
-                      />
-                    </label>
-                    <label>
-                      环境变量 env（JSON，值显示为掩码）
-                      <textarea
-                        rows={3}
-                        value={mapValue(index, "env", server.env)}
-                        onChange={(event) =>
-                          handleMapChange(index, "env", event.target.value)
-                        }
-                      />
-                    </label>
-                  </>
-                ) : (
-                  <>
-                    <label>
-                      URL
-                      <input
-                        value={server.url}
-                        onChange={(event) => updateServer(index, { url: event.target.value })}
-                        placeholder="https://example.com/mcp"
-                      />
-                    </label>
-                    <label>
-                      请求头 headers（JSON，值显示为掩码）
-                      <textarea
-                        rows={3}
-                        value={mapValue(index, "headers", server.headers)}
-                        onChange={(event) =>
-                          handleMapChange(index, "headers", event.target.value)
-                        }
-                      />
-                    </label>
-                  </>
-                )}
-                <div className="inline-options">
-                  <label className="checkbox-option">
+        <textarea
+          className="extension-json-editor"
+          rows={18}
+          spellCheck={false}
+          aria-label="mcp.json 配置内容"
+          value={content}
+          onChange={(event) => setContent(event.target.value)}
+        />
+      </section>
+
+      <section className="settings-panel">
+        <h3>MCP Server 状态与开关</h3>
+        {statuses.length === 0 ? (
+          <p className="hint">mcp.json 中尚未配置 MCP Server。</p>
+        ) : (
+          <div className="extension-mcp-list">
+            {statuses.map((status) => {
+              const statusLabel =
+                status.status === "connected"
+                  ? "已连接"
+                  : status.status === "disabled"
+                    ? "已禁用"
+                    : "连接失败";
+              return (
+                <div
+                  className={`extension-mcp-row extension-mcp-${status.status}`}
+                  key={status.name}
+                >
+                  <div className="extension-mcp-main">
+                    <div className="extension-mcp-title">
+                      <strong>{status.name}</strong>
+                      <span className="extension-badge">{status.transport || "unknown"}</span>
+                      <span className={`extension-mcp-status extension-mcp-status-${status.status}`}>
+                        <span className="extension-mcp-dot" aria-hidden="true" />
+                        {statusLabel}
+                        {status.status === "connected" && status.latency_ms > 0
+                          ? ` · ${status.latency_ms}ms`
+                          : ""}
+                      </span>
+                    </div>
+                    {status.description ? (
+                      <p className="hint">{status.description}</p>
+                    ) : null}
+                    {status.tools.length > 0 ? (
+                      <p className="hint">工具：{status.tools.join(", ")}</p>
+                    ) : null}
+                    {status.error ? <p className="error">{status.error}</p> : null}
+                  </div>
+                  <label className="extension-switch" title={status.enabled ? "点击禁用" : "点击启用"}>
                     <input
                       type="checkbox"
-                      checked={server.enabled}
-                      onChange={(event) =>
-                        updateServer(index, { enabled: event.target.checked })
-                      }
+                      role="switch"
+                      checked={status.enabled}
+                      aria-label={`${status.enabled ? "禁用" : "启用"} MCP Server ${status.name}`}
+                      onChange={() => void handleToggle(status)}
                     />
-                    <span>启用（默认禁用；启用后工具调用仍需权限审批）</span>
+                    <span className="extension-switch-track" aria-hidden="true" />
+                    <span className="extension-switch-label">
+                      {status.enabled ? "已开启" : "已关闭"}
+                    </span>
                   </label>
                 </div>
-                <div className="modal-actions">
-                  <button
-                    type="button"
-                    className="secondary"
-                    disabled={saving}
-                    onClick={() => void handleTest(server.name)}
-                  >
-                    保存并测试连接
-                  </button>
-                  <button
-                    type="button"
-                    className="secondary danger"
-                    onClick={() => setServers(servers.filter((_item, idx) => idx !== index))}
-                  >
-                    删除该 Server
-                  </button>
-                </div>
-              </div>
-            </details>
-          ))}
-          {servers.length === 0 ? <p className="hint">暂无 MCP Server 配置。</p> : null}
-        </div>
+              );
+            })}
+          </div>
+        )}
       </section>
     </div>
   );
 }
 
-function CustomToolsSection({
-  tools,
-  setTools,
+function ToolFileCard({
+  file,
+  draft,
+  onDraftChange,
+  onSave,
+  onDelete,
 }: {
-  tools: CustomToolApiModel[];
-  setTools: (next: CustomToolApiModel[]) => void;
+  file: CustomToolFileApiModel;
+  draft: string;
+  onDraftChange: (next: string) => void;
+  onSave: () => void;
+  onDelete: () => void;
 }): ReactElement {
+  return (
+    <details className="model-accordion" open={!file.valid}>
+      <summary>
+        <strong>{file.path}</strong>
+        <span
+          className={`extension-badge ${file.valid ? "extension-badge-ok" : "extension-badge-bad"}`}
+        >
+          {file.valid ? "正常" : "异常"}
+        </span>
+        {file.tool_names.length > 0 ? (
+          <span className="hint">工具：{file.tool_names.join(", ")}</span>
+        ) : null}
+      </summary>
+      <div className="settings-form extension-form">
+        {file.error ? <p className="error">{file.error}</p> : null}
+        <label>
+          Python 源码（@tool 装饰器）
+          <textarea
+            rows={12}
+            spellCheck={false}
+            value={draft}
+            onChange={(event) => onDraftChange(event.target.value)}
+          />
+        </label>
+        <div className="modal-actions">
+          <button type="button" onClick={onSave}>
+            保存并检查
+          </button>
+          <button type="button" className="secondary danger" onClick={onDelete}>
+            删除文件
+          </button>
+        </div>
+      </div>
+    </details>
+  );
+}
+
+function CustomToolsSection({
+  client,
+  agent,
+}: {
+  client: RuntimeClient;
+  agent: AgentApiModel;
+}): ReactElement {
+  const [data, setData] = useState<AgentToolsApiModel | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [newPath, setNewPath] = useState("my_tool.py");
+  const [newCode, setNewCode] = useState(DEFAULT_TOOL_CODE);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [schemaText, setSchemaText] = useState<Record<number, string>>({});
-  const [httpHeadersText, setHttpHeadersText] = useState<Record<number, string>>({});
+  const [busy, setBusy] = useState(false);
 
-  function updateTool(index: number, patch: Partial<CustomToolApiModel>): void {
-    setTools(tools.map((tool, idx) => (idx === index ? { ...tool, ...patch } : tool)));
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    setDrafts({});
+    void (async () => {
+      try {
+        const result = await client.getAgentTools(agent.id);
+        if (!cancelled) {
+          setData(result);
+        }
+      } catch (caught) {
+        if (!cancelled) {
+          setError(errorText(caught));
+        }
+      } finally {
+        if (!cancelled) {
+          setLoading(false);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [agent.id, client]);
+
+  async function saveFile(path: string, content: string): Promise<void> {
+    setBusy(true);
+    setMessage(null);
+    setError(null);
+    try {
+      const result = await client.upsertAgentToolFile(agent.id, { path, content });
+      setData(result);
+      setDrafts((current) => {
+        const next = { ...current };
+        delete next[path];
+        return next;
+      });
+      setMessage(result.valid ? `${path} 已保存，检查通过` : `${path} 已保存，但存在异常，请查看下方错误`);
+    } catch (caught) {
+      setError(errorText(caught));
+    } finally {
+      setBusy(false);
+    }
   }
 
-  function schemaValue(index: number, tool: CustomToolApiModel): string {
-    return schemaText[index] ?? formatJson(tool.input_schema);
-  }
-
-  function headersValue(index: number, headers: Record<string, string>): string {
-    return httpHeadersText[index] ?? formatJson(headers);
-  }
-
-  async function handlePromote(index: number): Promise<void> {
-    const tool = tools[index];
-    if (!tool) {
+  async function handleDelete(path: string): Promise<void> {
+    if (!window.confirm(`确认删除自定义工具文件 ${path}？`)) {
       return;
     }
-    if (
-      !window.confirm(
-        `确认将自定义工具 ${tool.name} 晋升为可信？晋升后它在独立子进程中不再启用沙箱限制（需要重新保存）。`,
-      )
-    ) {
-      return;
+    setBusy(true);
+    setMessage(null);
+    setError(null);
+    try {
+      const result = await client.deleteAgentToolFile(agent.id, path);
+      setData(result);
+      setMessage(`已删除 ${path}`);
+    } catch (caught) {
+      setError(errorText(caught));
+    } finally {
+      setBusy(false);
     }
-    updateTool(index, { trusted: true });
-    setMessage("已标记为可信，请点击“保存工具配置”生效；权限审批规则仍独立生效。");
   }
 
+  async function handleTrust(toolName: string, trusted: boolean): Promise<void> {
+    if (!data) {
+      return;
+    }
+    setMessage(null);
+    setError(null);
+    try {
+      const next = new Set(data.trusted_tools);
+      if (trusted) {
+        next.add(toolName);
+      } else {
+        next.delete(toolName);
+      }
+      const result = await client.updateAgentToolTrust(agent.id, [...next]);
+      setData(result);
+      setMessage(trusted ? `已将 ${toolName} 标记为可信` : `已将 ${toolName} 恢复为沙箱`);
+    } catch (caught) {
+      setError(errorText(caught));
+    }
+  }
+
+  async function handleAddFile(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    if (!newPath.trim()) {
+      return;
+    }
+    await saveFile(newPath.trim(), newCode);
+    setNewCode(DEFAULT_TOOL_CODE);
+  }
+
+  if (loading) {
+    return <p className="hint">正在扫描 tools/ 目录并检查 Python 语法...</p>;
+  }
+  if (!data) {
+    return <p className="error">{error ?? "自定义工具加载失败"}</p>;
+  }
 
   return (
     <div className="extension-section">
       <p className="hint">
-        自定义工具支持声明式 HTTP 工具与声明式 Python 函数。Python 工具默认在独立子进程沙箱（临时目录、最小环境、无网络/无外部写入、超时）中运行；可信晋升后才允许访问工作区等资源，但仍不会自动绕过权限审批。
+        自定义工具固定存放在 Agent 私有目录 <code>{data.tools_dir}</code>，每个文件使用{" "}
+        <code>@tool</code> 装饰器声明 Python 函数（可显式{" "}
+        <code>from freechain.tools import tool</code>，目录内也默认注入 <code>tool</code>）。
+        每次启动前都会扫描目录并检查语法、导入与工具名冲突；任何异常都会阻止 Agent 启动。
+        Python 工具默认在独立子进程沙箱运行，勾选“可信”后才允许访问工作区资源，但仍需权限审批。
       </p>
       {message ? <p className="settings-message">{message}</p> : null}
       {error ? <p className="error">{error}</p> : null}
+      {!data.valid ? (
+        <div className="extension-errors" role="alert">
+          <strong>自定义工具存在异常，Agent 启动已被阻止</strong>
+          <ul>
+            {data.errors.map((item, index) => (
+              <li key={`${item}-${index}`}>{item}</li>
+            ))}
+          </ul>
+          <p className="hint">请修复下方标记为“异常”的工具文件并保存，检查通过后即可重新启动 Agent。</p>
+        </div>
+      ) : null}
+
       <section className="settings-panel">
-        <div className="extension-panel-head">
-          <h3>自定义工具</h3>
-          <button type="button" onClick={() => setTools([...tools, emptyCustomTool()])}>
-            添加自定义工具
-          </button>
-        </div>
+        <h3>工具文件（tools/*.py）</h3>
         <div className="extension-list">
-          {tools.map((tool, index) => (
-            <details className="model-accordion" key={`${tool.name}-${index}`}>
-              <summary>
-                <strong>{tool.name || "未命名工具"}</strong>
-                <span className="extension-badge">{tool.kind}</span>
-                <span className="extension-badge">
-                  {tool.trusted ? "可信" : "沙箱"}
-                </span>
-                <span className={`extension-state ${tool.enabled ? "enabled" : ""}`}>
-                  {tool.enabled ? "已启用" : "已禁用"}
-                </span>
-              </summary>
-              <div className="settings-form extension-form">
-                <div className="form-row">
-                  <label>
-                    名称
-                    <input
-                      value={tool.name}
-                      onChange={(event) => updateTool(index, { name: event.target.value })}
-                    />
-                  </label>
-                  <label>
-                    类型
-                    <select
-                      value={tool.kind}
-                      onChange={(event) => {
-                        const nextKind = event.target.value === "http" ? "http" : "python";
-                        updateTool(index, {
-                          kind: nextKind,
-                          http:
-                            nextKind === "http"
-                              ? (tool.http ?? {
-                                  method: "POST",
-                                  url: "",
-                                  headers: {},
-                                  timeout: 20,
-                                })
-                              : null,
-                          python:
-                            nextKind === "python"
-                              ? (tool.python ?? { function: "run", code: "", timeout: 15 })
-                              : null,
-                        });
-                      }}
-                    >
-                      <option value="python">Python 函数</option>
-                      <option value="http">声明式 HTTP</option>
-                    </select>
-                  </label>
-                </div>
-                <label>
-                  描述
-                  <input
-                    value={tool.description}
-                    onChange={(event) => updateTool(index, { description: event.target.value })}
-                  />
-                </label>
-                <label>
-                  参数 JSON Schema
-                  <textarea
-                    rows={4}
-                    value={schemaValue(index, tool)}
-                    onChange={(event) => {
-                      const raw = event.target.value;
-                      setSchemaText((current) => ({ ...current, [index]: raw }));
-                      try {
-                        const parsed = parseJsonObject(raw, "参数 Schema");
-                        updateTool(index, { input_schema: parsed });
-                        setError(null);
-                      } catch (caught) {
-                        setError(errorText(caught));
-                      }
-                    }}
-                  />
-                </label>
-                {tool.kind === "http" && tool.http ? (
-                  <>
-                    <div className="form-row">
-                      <label>
-                        方法
-                        <select
-                          value={tool.http.method}
-                          onChange={(event) =>
-                            updateTool(index, {
-                              http: {
-                                ...tool.http!,
-                                method: event.target.value as
-                                  | "GET"
-                                  | "POST"
-                                  | "PUT"
-                                  | "PATCH"
-                                  | "DELETE",
-                              },
-                            })
-                          }
-                        >
-                          {["GET", "POST", "PUT", "PATCH", "DELETE"].map((method) => (
-                            <option key={method} value={method}>
-                              {method}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                      <label>
-                        超时（秒）
-                        <input
-                          type="number"
-                          min={1}
-                          max={120}
-                          value={tool.http.timeout}
-                          onChange={(event) =>
-                            updateTool(index, {
-                              http: {
-                                ...tool.http!,
-                                timeout: Number(event.target.value) || 20,
-                              },
-                            })
-                          }
-                        />
-                      </label>
-                    </div>
-                    <label>
-                      URL
-                      <input
-                        value={tool.http.url}
-                        onChange={(event) =>
-                          updateTool(index, {
-                            http: { ...tool.http!, url: event.target.value },
-                          })
-                        }
-                        placeholder="https://api.example.com/tool"
-                      />
-                    </label>
-                    <label>
-                      请求头 headers（JSON，值显示为掩码）
-                      <textarea
-                        rows={3}
-                        value={headersValue(index, tool.http.headers)}
-                        onChange={(event) => {
-                          const raw = event.target.value;
-                          setHttpHeadersText((current) => ({ ...current, [index]: raw }));
-                          try {
-                            const parsed = parseStringMap(raw, "headers");
-                            updateTool(index, {
-                              http: {
-                                ...tool.http!,
-                                headers: parsed,
-                              },
-                            });
-                            setError(null);
-                          } catch (caught) {
-                            setError(errorText(caught));
-                          }
-                        }}
-                      />
-                    </label>
-                  </>
-                ) : null}
-                {tool.kind === "python" && tool.python ? (
-                  <>
-                    <div className="form-row">
-                      <label>
-                        函数名
-                        <input
-                          value={tool.python.function}
-                          onChange={(event) =>
-                            updateTool(index, {
-                              python: { ...tool.python!, function: event.target.value },
-                            })
-                          }
-                        />
-                      </label>
-                      <label>
-                        超时（秒）
-                        <input
-                          type="number"
-                          min={1}
-                          max={120}
-                          value={tool.python.timeout}
-                          onChange={(event) =>
-                            updateTool(index, {
-                              python: {
-                                ...tool.python!,
-                                timeout: Number(event.target.value) || 15,
-                              },
-                            })
-                          }
-                        />
-                      </label>
-                    </div>
-                    <label>
-                      Python 代码（定义 function(args: dict) -&gt; str | JSON 可序列化对象）
-                      <textarea
-                        rows={8}
-                        spellCheck={false}
-                        value={tool.python.code}
-                        onChange={(event) =>
-                          updateTool(index, {
-                            python: { ...tool.python!, code: event.target.value },
-                          })
-                        }
-                      />
-                    </label>
-                  </>
-                ) : null}
-                <div className="inline-options">
-                  <label className="checkbox-option">
-                    <input
-                      type="checkbox"
-                      checked={tool.enabled}
-                      onChange={(event) =>
-                        updateTool(index, { enabled: event.target.checked })
-                      }
-                    />
-                    <span>启用</span>
-                  </label>
-                  <label className="checkbox-option">
-                    <input
-                      type="checkbox"
-                      checked={tool.trusted}
-                      onChange={(event) =>
-                        updateTool(index, { trusted: event.target.checked })
-                      }
-                    />
-                    <span>可信（允许访问工作区资源，仍在独立子进程运行）</span>
-                  </label>
-                  {!tool.trusted ? (
-                    <button
-                      type="button"
-                      className="secondary icon-button"
-                      onClick={() => void handlePromote(index)}
-                    >
-                      晋升可信
-                    </button>
-                  ) : null}
-                </div>
-                <div className="modal-actions">
-                  <button
-                    type="button"
-                    className="secondary danger"
-                    onClick={() => setTools(tools.filter((_item, idx) => idx !== index))}
-                  >
-                    删除该工具
-                  </button>
-                </div>
-              </div>
-            </details>
+          {data.files.map((file) => (
+            <ToolFileCard
+              key={file.path}
+              file={file}
+              draft={drafts[file.path] ?? file.content}
+              onDraftChange={(next) =>
+                setDrafts((current) => ({ ...current, [file.path]: next }))
+              }
+              onSave={() =>
+                void saveFile(file.path, drafts[file.path] ?? file.content)
+              }
+              onDelete={() => void handleDelete(file.path)}
+            />
           ))}
-          {tools.length === 0 ? <p className="hint">暂无自定义工具。</p> : null}
+          {data.files.length === 0 ? (
+            <p className="hint">tools/ 目录暂无工具文件。</p>
+          ) : null}
         </div>
+      </section>
+
+      <section className="settings-panel">
+        <h3>已发现工具与可信状态</h3>
+        {data.tools.length === 0 ? (
+          <p className="hint">尚未发现 @tool 工具。</p>
+        ) : (
+          <div className="extension-list">
+            {data.tools.map((tool) => {
+              const checked = data.trusted_tools.includes(tool.name);
+              return (
+                <label className="extension-tool-row" key={tool.name}>
+                  <div>
+                    <strong>{tool.name}</strong>
+                    <span className="extension-badge">{tool.file}</span>
+                    <p className="hint">{tool.description || "（无描述）"}</p>
+                  </div>
+                  <span className="checkbox-option">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      disabled={busy}
+                      onChange={(event) => void handleTrust(tool.name, event.target.checked)}
+                    />
+                    <span>{checked ? "可信" : "沙箱"}</span>
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      <section className="settings-panel">
+        <h3>新增工具文件</h3>
+        <form className="settings-form" onSubmit={(event) => void handleAddFile(event)}>
+          <label>
+            文件名
+            <input
+              required
+              value={newPath}
+              onChange={(event) => setNewPath(event.target.value)}
+              placeholder="my_tool.py"
+            />
+          </label>
+          <label>
+            Python 源码
+            <textarea
+              required
+              rows={12}
+              spellCheck={false}
+              value={newCode}
+              onChange={(event) => setNewCode(event.target.value)}
+            />
+          </label>
+          <div className="modal-actions">
+            <button type="submit" disabled={busy}>
+              保存新工具
+            </button>
+          </div>
+        </form>
       </section>
     </div>
   );
@@ -1198,64 +1068,12 @@ function TemplatesSection({
   );
 }
 
-export function ExtensionsPage({ client, agent }: ExtensionsPageProps): ReactElement {
-  const templates = useAppStore((state) => state.templates);
-  const [section, setSection] = useState<ExtensionSection>("skills");
-  const [toolsData, setToolsData] = useState<AgentToolsApiModel | null>(null);
-  const [servers, setServers] = useState<McpServerApiModel[]>([]);
-  const [customTools, setCustomTools] = useState<CustomToolApiModel[]>([]);
-  const [saving, setSaving] = useState(false);
-  const [message, setMessage] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    setToolsData(null);
-    setError(null);
-    void (async () => {
-      try {
-        const result = await client.getAgentTools(agent.id);
-        if (!cancelled) {
-          setToolsData(result);
-          setServers(result.mcp_servers);
-          setCustomTools(result.custom_tools);
-        }
-      } catch (caught) {
-        if (!cancelled) {
-          setError(errorText(caught));
-        }
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [agent.id, client]);
-
-  async function saveTools(): Promise<boolean> {
-    if (!toolsData) {
-      return false;
-    }
-    setSaving(true);
-    setMessage(null);
-    setError(null);
-    try {
-      const result = await client.updateAgentTools(agent.id, {
-        mcp_servers: servers,
-        custom_tools: customTools,
-      });
-      setToolsData(result);
-      setServers(result.mcp_servers);
-      setCustomTools(result.custom_tools);
-      setMessage("工具扩展配置已保存，下一次运行安全生效");
-      return true;
-    } catch (caught) {
-      setError(errorText(caught));
-      return false;
-    } finally {
-      setSaving(false);
-    }
-  }
-
+export function ExtensionsPage({
+  client,
+  agent,
+  section,
+  onSectionChange,
+}: ExtensionsPageProps): ReactElement {
   return (
     <div className="settings-page extensions-page">
       <h2>工具扩展 · {agent.name}</h2>
@@ -1274,53 +1092,20 @@ export function ExtensionsPage({ client, agent }: ExtensionsPageProps): ReactEle
             role="tab"
             aria-selected={section === value}
             className={section === value ? "preset-tab active" : "preset-tab"}
-            onClick={() => setSection(value)}
+            onClick={() => onSectionChange(value)}
           >
             {label}
           </button>
         ))}
       </div>
-      {message ? <p className="settings-message">{message}</p> : null}
-      {error ? <p className="error">{error}</p> : null}
       {section === "skills" ? <SkillsSection client={client} agent={agent} /> : null}
-      {section === "mcp" || section === "custom" ? (
-        !toolsData ? (
-          <p className="hint">正在加载工具配置...</p>
-        ) : (
-          <>
-            <div className="extension-tools-bar">
-              <span className="hint">
-                配置文件：<code>{toolsData.config_path}</code>
-              </span>
-              <button type="button" disabled={saving} onClick={() => void saveTools()}>
-                {saving ? "保存中..." : "保存工具配置"}
-              </button>
-            </div>
-            {section === "mcp" ? (
-              <McpSection
-                client={client}
-                agent={agent}
-                servers={servers}
-                setServers={setServers}
-                saveTools={saveTools}
-                saving={saving}
-              />
-            ) : (
-              <CustomToolsSection tools={customTools} setTools={setCustomTools} />
-            )}
-            <datalist id="builtin-tools-list">
-              {toolsData.builtin_tools.map((name) => (
-                <option key={name} value={name} />
-              ))}
-            </datalist>
-          </>
-        )
-      ) : null}
+      {section === "mcp" ? <McpSection client={client} agent={agent} /> : null}
+      {section === "custom" ? <CustomToolsSection client={client} agent={agent} /> : null}
       {section === "templates" ? (
         <TemplatesSection
           client={client}
           agent={agent}
-          templates={templates}
+          templates={useAppStore((state) => state.templates)}
           onTemplatesChanged={(next) => useAppStore.setState({ templates: next })}
         />
       ) : null}
