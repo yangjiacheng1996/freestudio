@@ -81,7 +81,7 @@
 | GET | `/agents/{id}/config` | Agent 可编辑配置：已选模型、默认模型、系统提示词、模板默认提示词、模板来源/版本 |
 | POST | `/agents/{id}/clone` | fork/复制为自定义 Agent |
 | GET/PUT | `/agents/{id}/tools` | 工具清单、开关（自定义/Skills）与权限策略配置 |
-| GET/PUT | `/agents/{id}/tool-permissions` | 独立工具权限页面数据：工具清单与风险等级映射、默认风险、审批模式（strict/smart/loose）、记住选择开关；按 Agent 持久化到 agent.json |
+| GET/PUT | `/agents/{id}/tool-permissions` | 独立工具权限页面数据：预设（`standard` 标准 / `strict` 严格）、有序例外规则 `rules: [{action, resource, effect}]`（`allow/ask/deny`，后匹配者胜出）与只读硬红线 `guardrails`；按 Agent 持久化到 `agent.json` 的 `permission` 字段；旧 `tool_permission`（mode/risk_levels）仅作为只读迁移输入 |
 | GET/PUT | `/agents/{id}/skills` | 该 Agent 私有技能启用/禁用（不设全局技能） |
 | POST | `/agents/{id}/export` | 导出定义包/完整迁移包（选项：含历史、含默认工作区等） |
 | POST | `/agents/import` | 导入 Agent 压缩包 |
@@ -103,7 +103,7 @@
 | GET/DELETE | `/sessions/{id}` | 会话详情/删除（删除父会话会级联删除其 Sub Agent 子会话）；详情含 `parent_session_id`、`subagent_type`、`parent_tool_call_id`、`model_pk` |
 | GET | `/sessions/{id}/children` | 直接 Sub Agent 子会话列表：父会话 ID、`subagent_type`、标题、状态、`summary`（最近助手结果）、`last_run_status`、`last_run_error` |
 | GET | `/sessions/{id}/messages` | 历史消息（含引用与工具结果渲染数据；Sub Agent 回报以 `role="subagent_result"` 存储，`content` 含 `text`、`child_session_id`、`agent`、`description`、`state`、`model_text`） |
-| GET | `/sessions/{id}/tool-calls` | 会话工具调用时间轴：工具名、参数、风险等级、审批模式、状态与结果 |
+| GET | `/sessions/{id}/tool-calls` | 会话工具调用时间轴：工具名、参数、权限判定元数据（`permission_action`、`permission_resources`、`permission_effect`、`permission_source`、`permission_reason`）、状态与结果 |
 | POST | `/sessions/{id}/prompt` | 发送用户消息（支持 `delivery: "steer" \| "queue"`；`images: [{ "data_url": "data:image/png;base64,...", "filename": "..." }]` 最多 4 张、单张 ≤5MB，模型未声明 `vision` 能力时返回 400 `config.vision_unsupported`；若存在暂存撤销会先自动提交回滚再运行） |
 | POST | `/sessions/{id}/interrupt` | 暂停/取消当前执行（保留 checkpoint） |
 | GET | `/sessions/{id}/context` | 当前上下文用量：`used_tokens`、`context_length`、`usable_tokens`、`percent`、`estimated`、`source=provider\|estimate`、`level=ok\|warning\|critical`、阈值、`compactions` 与 `breakdown`（`system`/`tools`/`user`/`assistant`/`tool_outputs`/`summary`/`other` 成分 token 数） |
@@ -115,38 +115,50 @@
 | GET | `/sessions/{id}/interactions` | 待回答/历史交互列表 |
 | POST | `/interactions/{id}/reply` | 提交交互回答（审批/提问统一协议） |
 
-### 2.6 交互统一协议（复用 freechain 协议）
+### 2.6 交互统一协议（复用 freechain 0.1.4 协议）
 `interaction.requested` 载荷示例：
 ```json
 {
   "version": 1,
   "kind": "tool_approval",
   "id": "perm-call_123",
-  "title": "Approve tool call: destroy",
-  "description": "strict mode requires approval for high tools",
+  "title": "Approve tool call: delete_file",
+  "description": "irreversible action requires human approval",
   "questions": [
     {
       "id": "decision",
-      "label": "Allow tool call destroy?",
+      "label": "Allow tool call delete_file?",
       "type": "single_select",
       "options": [
-        {"value": "approve", "label": "Approve once"},
-        {"value": "approve_session", "label": "Always allow this tool in this session"},
-        {"value": "reject", "label": "Reject"},
-        {"value": "reject_session", "label": "Always reject this tool in this session"}
+        {"value": "approve", "label": "Allow once"},
+        {"value": "reject", "label": "Reject"}
       ],
       "allow_custom": false,
       "required": true
     }
   ],
-  "metadata": {"tool_name": "destroy", "risk": "high", "mode": "strict"}
+  "metadata": {
+    "tool_name": "delete_file",
+    "tool_call_id": "call_123",
+    "action": "delete",
+    "resources": ["/workspace/a.txt"],
+    "boundary": false,
+    "irreversible": true,
+    "known": true,
+    "reason": "irreversible action requires human approval",
+    "allowed_decisions": ["approve", "reject"],
+    "save_rules": []
+  }
 }
 ```
 回答：
 ```json
 {"version": 1, "id": "perm-call_123", "cancelled": false, "answers": {"decision": "approve"}}
 ```
-- `kind="question"` 由 `AskUserQuestionMiddleware` 使用，支持多题、单选/多选/文本/布尔、自定义输入；freestudio 将选项限制为最多 4 个并始终允许自定义答案；前端单击单选选项即直接提交回答。
+- 权限判定遵循条款 103：`action + resource + effect` 有序规则（后匹配者胜出）+ 只收紧的硬红线 `guardrails`；未匹配或无法解析默认 `ask`。审批选项为 `approve` / `reject`，仅当 `allow_always and can_save` 时追加 `always`（保存仅匹配本次 action + resource 的窄 `allow` 规则）；不可逆、命中硬红线、未知/无法解析（资源 `*`）或被既有 `deny` 规则阻挡时不提供 `always`，也不提供按工具名的整会话记忆。
+- `always` 通过 `on_save_rules` 持久化到 Agent 配置 `permission.rules`，重启后重新传入权限引擎；保存规则不能覆盖 `deny` 或硬红线。
+- `kind="question"` 由 `AskUserQuestionMiddleware` 使用，支持多题、单选/多选/文本/布尔、自定义输入；freestudio 将选项限制为最多 4 个并始终允许自定义答案；前端对提问单击单选选项直接提交，对工具审批需选择后提交。
+- **Sub Agent 交互路由**：子会话不直接产生面向人类的待处理交互；子会话的 `tool_approval` / `question` 中断统一保存到根主会话并在主会话展示（`origin_session_id`、`origin_subagent_type`、`origin_subagent_title` 标识来源，请求 metadata 同样携带 `origin_session_id`）。主会话回答后恢复子会话对应 checkpoint；子会话继承父会话的预设与规则，不设独立权限模式。
 - 用户消息 `content_json`：`{ "type": "text", "text": "...", "images": [{ "data_url": "...", "filename": "...", "mime_type": "image/png" }], "reasoning": "..." }`（无图片/推理时不含对应字段）；上下文压缩会写入 `role="notice"` 的提示消息（不进入模型上下文）。
 - 前端只实现一个统一表单组件协议；非法回答由协议校验拒绝并提示。
 
@@ -173,9 +185,10 @@
 - 消息/流式：`message.user`、`message.completed`、`message.delta`（`{run_id, segment, delta}`，文本增量）、`reasoning.delta`（推理增量；`<thinking>` 标签与 `reasoning_content` 归一化为独立推理事件，不混入正式回答）
 - Agent Loop 状态：`run.activity`（`{run_id, phase, label, ...}`，phase 覆盖 `preparing`、`thinking`、`generating`、`tool`、`compacting`、`recovering`、`waiting_input` 等）
 - 上下文：`context.usage`（与 `GET /sessions/{id}/context` 同结构）、`context.compacted`（自动/手动压缩信息）
-- 工具：`tool.call.started`、`tool.call.updated`、`tool.call.awaiting_approval`、`tool.call.completed`、`tool.call.failed`（内置工具在运行收尾时同步持久化；`subagent` 调用开始时即持久化）
+- 工具：`tool.call.started`、`tool.call.updated`、`tool.call.awaiting_approval`、`tool.call.completed`、`tool.call.failed`（内置工具在运行收尾时同步持久化；`subagent` 调用开始时即持久化；载荷携带权限 action/resources/effect/source/reason）
+- 权限审计：`tool_permission.decision`（每次最终权限判定：`tool_name/tool_call_id/action/resources/known/boundary/irreversible/engine_effect/effect/source/reason/saved`，保存窄规则时附 `saved_rules`）
 - Sub Agent：`subagent.started`、`subagent.updated`、`subagent.completed`、`subagent.failed`、`subagent.cancelled`（父会话事件，载荷含 `child_session_id`、`tool_call_id`、`agent`、`description`、`status/state` 与结果摘要）、`subagent.report`（父会话收到子会话 `<background-result kind="subagent">` 回报并自动唤醒父会话时产生，载荷含 `report_id`、`message_id`、`child_session_id`）
-- 交互：`interaction.requested`、`interaction.resolved`、`interaction.cancelled`
+- 交互：`interaction.requested`、`interaction.resolved`、`interaction.cancelled`、`interaction.routed`（子会话交互上报主会话）
 - 回滚/状态：`revert.staged`、`revert.cleared`、`revert.committed`
 - 错误：`error`（按统一错误模型）
 - 用量：每个 run 的 `usage_json` 记录最近一次 Provider `usage_metadata`（`input_tokens` / `output_tokens` / 上下文估算）与估算标记；不提供费用统计界面（条款 56）。上下文策略可在 `agent.json` 的 `context_policy` 中配置 `warning_ratio`、`compact_ratio`、`keep_recent_messages`、`keep_tool_results`。
@@ -184,14 +197,14 @@
 
 ### 3.2.1 Sub Agent 工具与运行契约（对齐 OpenCode 2.6.x）
 
-- 内置 `subagent` 工具默认对所有顶层 Agent 开放，风险等级默认 `read`（可在工具权限页面调整为 `write`/`high` 并走审批）：
+- 内置 `subagent` 工具默认对所有顶层 Agent 开放，动作 `subagent` 由预设规则自动放行；子会话继承父 Agent 的权限预设与有序规则，**不设独立权限模式**，子 Agent 定义中的旧 `tool_permission` 配置会被忽略：
   - 输入：`agent`（`general` / `explore` / `agent.json` 的 `subagents` 自定义项）、`description`（3-5 词标签）、`prompt`（完整任务说明）、可选 `model`（模型 pk 或 `provider/model`）、可选 `sessionID`（续接已有子会话）。
   - 输出（JSON 字符串，工具结果 `content`）：`{ "sessionID": "ses_...", "status": "running", "output": "...background result guidance..." }`；调用立即返回，不阻塞父会话。
-- 子会话：独立 `session`（`parent_session_id` 指向父会话，新上下文、独立 checkpoint/事件流/工具审批），子会话默认继承父会话模型，可由子 Agent 定义或 `model` 参数覆盖；工作区与父 Agent 相同。
+- 子会话：独立 `session`（`parent_session_id` 指向父会话，新上下文、独立 checkpoint/事件流），子会话默认继承父会话模型，可由子 Agent 定义或 `model` 参数覆盖；工作区与父 Agent 相同。子会话的审批/提问中断不直接向人类展示，而是路由到根主会话处理。
 - 后台回报与唤醒：子会话空闲时向父会话写入 `subagent_result` 消息（以 `<background-result kind="subagent" sessionID="..." state="completed|failed|cancelled" description="...">` 注入父模型上下文）并自动触发父会话续跑；父会话运行中/等待交互/存在暂存回滚时回报排队，待父会话空闲后统一投递。连续续接同一子会话时，前一轮未结束前的新提示词入队，子会话序列执行，全部完成后才回报最终结果。
-- 内建子 Agent：`general`（完整工具集，不能继续派生）、`explore`（仅 `ls`/`read_file`/`glob_search`/`grep_search`/`web_fetch`/`web_search`/`write_todos`/`ask_user_question`，只读）。自定义可在 `agent.json` 增加 `subagents.<id>`（`description`、`system_prompt`/`system`、`tools`、`model_pk`、`can_delegate`、`tool_permission`）。
+- 内建子 Agent：`general`（完整工具集，不能继续派生）、`explore`（仅 `ls`/`read_file`/`glob_search`/`grep_search`/`web_fetch`/`web_search`/`write_todos`/`ask_user_question`，只读）。自定义可在 `agent.json` 增加 `subagents.<id>`（`description`、`system_prompt`/`system`、`tools`、`model_pk`、`can_delegate`）。
 - 限制：`subagent_depth` 默认 `2`（父会话祖先层数达到上限后拒绝嵌套），`subagent_max_concurrent` 默认 `4`（同一父会话同时运行的子会话上限）；取消父会话会向子会话树发送取消并抑制其回报；删除父会话级联删除子会话。
-- 历史消息中 `role="subagent_result"` 不进入普通用户气泡，前端渲染为独立回报卡片；父会话工具调用记录中 `tool_name="subagent"` 对应独立 Sub Agent 卡片，可打开子会话查看其工具调用、处理其审批/提问并返回主会话。
+- 历史消息中 `role="subagent_result"` 不进入普通用户气泡，前端渲染为独立回报卡片；父会话工具调用记录中 `tool_name="subagent"` 对应独立 Sub Agent 卡片，可打开子会话查看其工具调用；子会话需要审批/提问时统一在主会话的交互表单中处理并标注来源子智能体。
 - 运行时使用 `DefaultGoalReviewer()`（不额外发起模型 goal-review 调用），避免父会话在等待后台回报期间被自动续写或循环；子会话回报通过显式事件/消息投递。
 
 ### 3.3 时间轴五档

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 from pathlib import Path
@@ -285,7 +286,7 @@ def test_tool_call_persistence_and_timeline_api(tmp_path: Path) -> None:
 
 
 def test_tool_permissions_get_update_and_validation(tmp_path: Path) -> None:
-    app, headers, _home = _setup_runtime(tmp_path)
+    app, headers, home = _setup_runtime(tmp_path)
     with TestClient(app) as client:
         model_pk = _create_provider_and_model(client, headers)
         agent = client.post(
@@ -297,44 +298,67 @@ def test_tool_permissions_get_update_and_validation(tmp_path: Path) -> None:
         permissions = client.get(f"/api/v1/agents/{agent_id}/tool-permissions", headers=headers)
         assert permissions.status_code == 200, permissions.text
         data = permissions.json()
-        assert data["mode"] == "strict"
-        assert data["remember_choices"] is True
-        by_name = {item["name"]: item["risk_level"] for item in data["tools"]}
-        assert by_name["write_file"] == "write"
-        assert by_name["run_command"] == "high"
-        assert by_name["browser_snapshot"] == "read"
+        assert data["preset"] == "standard"
+        assert data["rules"] == []
+        guardrail_actions = {(item["action"], item["effect"]) for item in data["guardrails"]}
+        assert ("read", "ask") in guardrail_actions
+        assert ("shell", "ask") in guardrail_actions
 
+        rules = [
+            {"action": "shell", "resource": "rm:*", "effect": "deny"},
+            {"action": "write", "resource": "/generated/*", "effect": "allow"},
+        ]
         updated = client.put(
             f"/api/v1/agents/{agent_id}/tool-permissions",
             headers=headers,
-            json={
-                "mode": "smart",
-                "default_risk": "high",
-                "remember_choices": False,
-                "risk_levels": {"write_file": "high", "run_command": "read"},
-            },
+            json={"preset": "strict", "rules": rules},
         )
         assert updated.status_code == 200, updated.text
         updated_data = updated.json()
-        assert updated_data["mode"] == "smart"
-        assert updated_data["remember_choices"] is False
-        updated_by_name = {item["name"]: item["risk_level"] for item in updated_data["tools"]}
-        assert updated_by_name["write_file"] == "high"
-        assert updated_by_name["run_command"] == "read"
+        assert updated_data["preset"] == "strict"
+        assert updated_data["rules"] == rules
+        assert updated_data["guardrails"] == data["guardrails"]
 
-        unknown = client.put(
+        legacy_payload = client.put(
             f"/api/v1/agents/{agent_id}/tool-permissions",
             headers=headers,
-            json={"mode": "loose", "risk_levels": {"not_a_tool": "read"}},
+            json={
+                "mode": "loose",
+                "risk_levels": {"write_file": "read"},
+            },
         )
-        assert unknown.status_code == 422
-        assert "未知工具" in unknown.json()["error"]["message"]
+        assert legacy_payload.status_code == 422
+
+        bad_effect = client.put(
+            f"/api/v1/agents/{agent_id}/tool-permissions",
+            headers=headers,
+            json={
+                "preset": "standard",
+                "rules": [{"action": "read", "resource": "*", "effect": "maybe"}],
+            },
+        )
+        assert bad_effect.status_code == 422
 
         config = app.state.agents.read_agent_config(agent_id)
-        assert config["tool_permission"]["mode"] == "smart"
+        assert config["permission"]["preset"] == "strict"
+        assert config["permission"]["rules"] == rules
+        assert "tool_permission" not in config
         workspace = app.state.agents.active_workspace(agent_id)[1]
         graph, _provider, _model = app.state.runner.build_agent(config, workspace)
         assert graph is not None
+
+        # Legacy tool_permission configs migrate on read: strict -> strict,
+        # smart/loose -> standard; static risk_levels are ignored.
+        config_path = home / ".freestudio" / "agents" / agent_id / "agent.json"
+        legacy_config = dict(config)
+        legacy_config.pop("permission", None)
+        legacy_config["tool_permission"] = {"mode": "smart", "risk_levels": {"ls": "read"}}
+        config_path.write_text(json.dumps(legacy_config, ensure_ascii=False), encoding="utf-8")
+        migrated = client.get(
+            f"/api/v1/agents/{agent_id}/tool-permissions", headers=headers
+        ).json()
+        assert migrated["preset"] == "standard"
+        assert migrated["rules"] == []
 
 
 def test_interrupt_endpoint_cancels_pending_approval(tmp_path: Path) -> None:
@@ -346,6 +370,12 @@ def test_interrupt_endpoint_cancels_pending_approval(tmp_path: Path) -> None:
             headers=headers,
             json={"name": "Cancel Approval", "template_id": "code", "model_pk": model_pk},
         ).json()
+        strict = client.put(
+            f"/api/v1/agents/{agent['id']}/tool-permissions",
+            headers=headers,
+            json={"preset": "strict", "rules": []},
+        )
+        assert strict.status_code == 200, strict.text
         session = client.post(
             f"/api/v1/agents/{agent['id']}/sessions",
             headers=headers,

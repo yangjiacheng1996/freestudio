@@ -199,7 +199,7 @@ def create_app(
             response.headers["Access-Control-Expose-Headers"] = INSTANCE_HEADER
             if is_preflight:
                 response.headers["Access-Control-Allow-Methods"] = (
-                    "GET, POST, PATCH, DELETE, OPTIONS"
+                    "GET, POST, PUT, PATCH, DELETE, OPTIONS"
                 )
                 requested_headers = request.headers.get("access-control-request-headers")
                 response.headers["Access-Control-Allow-Headers"] = (

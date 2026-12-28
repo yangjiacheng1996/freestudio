@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 from freechain.agents.middleware.base import AgentMiddleware
@@ -64,7 +64,6 @@ class SubagentDefinition:
     model_pk: str | None = None
     can_delegate: bool = True
     builtin: bool = False
-    tool_permission: dict[str, Any] = field(default_factory=dict)
 
 
 BUILTIN_SUBAGENTS: dict[str, SubagentDefinition] = {
@@ -137,12 +136,6 @@ def resolve_subagent_definitions(
             can_delegate = base.can_delegate
         else:
             can_delegate = True
-        raw_permission = raw.get("tool_permission")
-        tool_permission = dict(raw_permission) if isinstance(raw_permission, Mapping) else {}
-        if base is not None and base.tool_permission:
-            merged = dict(base.tool_permission)
-            merged.update(tool_permission)
-            tool_permission = merged
         definitions[name] = SubagentDefinition(
             id=name,
             description=description.strip(),
@@ -151,7 +144,6 @@ def resolve_subagent_definitions(
             model_pk=model_pk,
             can_delegate=can_delegate,
             builtin=base.builtin if base is not None else False,
-            tool_permission=tool_permission,
         )
     return definitions
 

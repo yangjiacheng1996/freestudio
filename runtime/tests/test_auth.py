@@ -72,12 +72,13 @@ def test_cors_allows_local_and_file_origins(runtime_env) -> None:  # type: ignor
         "/api/v1/health",
         headers={
             "Origin": "null",
-            "Access-Control-Request-Method": "GET",
+            "Access-Control-Request-Method": "PUT",
             "Access-Control-Request-Headers": "authorization,x-freestudio-instance",
         },
     )
     assert preflight.status_code == 204
     assert preflight.headers["access-control-allow-origin"] == "null"
+    assert "PUT" in preflight.headers["access-control-allow-methods"]
     allowed_headers = preflight.headers["access-control-allow-headers"].lower()
     assert "authorization" in allowed_headers
     assert "x-freestudio-instance" in allowed_headers
@@ -103,6 +104,6 @@ def test_storage_endpoint_returns_pointer_and_schema_version(runtime_env) -> Non
     response = client.get("/api/v1/storage", headers=headers)
     assert response.status_code == 200
     body = response.json()
-    assert body["schemaVersion"] == 3
+    assert body["schemaVersion"] == 4
     assert body["storageDir"] == str(home / ".freestudio")
     assert body["pointerFile"] == str(home / ".freestudio.toml")

@@ -68,6 +68,12 @@ function displayInteractionTitle(request: InteractionApiModel["request"]): strin
   if (request.kind === "question" && request.title === "Agent question") {
     return "需要你的回答";
   }
+  if (request.kind === "tool_approval") {
+    const toolName = request.metadata?.tool_name;
+    if (typeof toolName === "string" && toolName) {
+      return `工具调用审批：${toolName}`;
+    }
+  }
   return request.title;
 }
 
@@ -79,6 +85,37 @@ function displayInteractionDescription(request: InteractionApiModel["request"]):
     return "点击选项直接作为回答，或在下方输入自定义答案后提交。";
   }
   return request.description ?? "";
+}
+
+function displayOptionLabel(
+  request: InteractionApiModel["request"],
+  value: string,
+  fallback: string,
+): string {
+  if (request.kind !== "tool_approval") {
+    return fallback;
+  }
+  if (value === "approve") {
+    return "允许一次";
+  }
+  if (value === "always") {
+    return "始终允许（仅保存本次 action + resource 的窄规则）";
+  }
+  if (value === "reject") {
+    return "拒绝";
+  }
+  return fallback;
+}
+
+function metadataText(metadata: Record<string, unknown> | undefined, key: string): string {
+  const value = metadata?.[key];
+  if (Array.isArray(value)) {
+    return value.map((item) => String(item)).join(", ");
+  }
+  if (typeof value === "boolean") {
+    return value ? "是" : "否";
+  }
+  return typeof value === "string" ? value : "";
 }
 
 function collectAnswers(
@@ -111,6 +148,14 @@ export function InteractionForm({
 }: InteractionFormProps): ReactElement {
   const request = interaction.request;
   const isQuestion = request.kind === "question";
+  const metadata = request.metadata;
+  const approvalAction = metadataText(metadata, "action");
+  const approvalResources = metadataText(metadata, "resources");
+  const approvalReason = metadataText(metadata, "reason");
+  const originTitle =
+    interaction.origin_subagent_title ?? metadataText(metadata, "origin_subagent_title");
+  const originType =
+    interaction.origin_subagent_type ?? metadataText(metadata, "origin_subagent_type");
   const [answers, setAnswers] = useState<Record<string, unknown>>(() =>
     initialAnswers(request.questions),
   );
@@ -133,6 +178,9 @@ export function InteractionForm({
       setAnswers(nextAnswers);
       setCustomValues(nextCustomValues);
       setValidationError(null);
+      if (!isQuestion) {
+        return;
+      }
       const collected = collectAnswers(request.questions, nextAnswers, nextCustomValues);
       if (!collected.missingLabel) {
         onSubmit({
@@ -198,6 +246,44 @@ export function InteractionForm({
           <span className="badge">提问</span>
         )}
       </div>
+      {originTitle ? (
+        <p className="interaction-origin">
+          来自子智能体：{originTitle}
+          {originType ? `（${originType}）` : ""}。本审批/回答统一在主会话处理。
+        </p>
+      ) : null}
+      {!isQuestion && (approvalAction || approvalResources || approvalReason) ? (
+        <div className="interaction-metadata">
+          {approvalAction ? (
+            <span>
+              <strong>动作：</strong>
+              {approvalAction}
+            </span>
+          ) : null}
+          {approvalResources ? (
+            <span>
+              <strong>资源：</strong>
+              {approvalResources}
+            </span>
+          ) : null}
+          <span>
+            <strong>越界：</strong>
+            {metadataText(metadata, "boundary") || "否"}
+            {" · "}
+            <strong>不可逆：</strong>
+            {metadataText(metadata, "irreversible") || "否"}
+            {" · "}
+            <strong>已知：</strong>
+            {metadataText(metadata, "known") || "是"}
+          </span>
+          {approvalReason ? (
+            <span>
+              <strong>原因：</strong>
+              {approvalReason}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
       {displayInteractionDescription(request) ? (
         <p className="interaction-description">{displayInteractionDescription(request)}</p>
       ) : null}
@@ -229,7 +315,9 @@ export function InteractionForm({
                     >
                       <span className="question-option-key">{index + 1}</span>
                       <span className="question-option-content">
-                        <strong>{option.label}</strong>
+                        <strong>
+                          {displayOptionLabel(request, option.value, option.label)}
+                        </strong>
                         {option.description ? <small>{option.description}</small> : null}
                       </span>
                       {selected ? (
