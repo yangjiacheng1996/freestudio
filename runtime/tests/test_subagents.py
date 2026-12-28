@@ -496,6 +496,12 @@ def test_child_tool_approval_and_parent_wake_after_resume(tmp_path: Path) -> Non
     with TestClient(app) as client:
         model_pk = _create_provider_and_model(client, headers)
         agent, session = _agent_and_session(client, headers, model_pk, "Approve Parent")
+        strict = client.put(
+            f"/api/v1/agents/{agent['id']}/tool-permissions",
+            headers=headers,
+            json={"preset": "strict", "rules": []},
+        )
+        assert strict.status_code == 200, strict.text
         parent_model = FakeChatModel(
             [
                 AIMessage(
@@ -556,12 +562,20 @@ def test_child_tool_approval_and_parent_wake_after_resume(tmp_path: Path) -> Non
 
         child = _wait_for(waiting)
         child_id = child["id"]
-        pending = client.get(
+        child_pending = client.get(
             f"/api/v1/sessions/{child_id}/interactions?status=pending", headers=headers
+        ).json()
+        assert child_pending == []
+        pending = client.get(
+            f"/api/v1/sessions/{session['id']}/interactions?status=pending", headers=headers
         ).json()
         assert len(pending) == 1
         interaction = pending[0]
         assert interaction["kind"] == "tool_approval"
+        assert interaction["session_id"] == session["id"]
+        assert interaction["origin_session_id"] == child_id
+        assert interaction["origin_subagent_type"] == "general"
+        assert interaction["request"]["metadata"]["origin_session_id"] == child_id
         workspace = home / ".freestudio" / "agents" / agent["id"] / "default_workspace"
         assert not (workspace / "created.txt").exists()
 

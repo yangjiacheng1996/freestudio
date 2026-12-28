@@ -25,14 +25,14 @@
    - `EDIT write_file 已完成`
    - `READ ls 已完成`
    - `SHELL run_command 已完成`（展开可查看参数与真实输出）；
-5. 工具权限独立页面可配置严格/Smart/宽松模式、默认风险、记住会话选择及逐工具风险等级。
+5. 工具权限独立页面可配置“标准 / 严格”预设、有序 action + resource + effect 例外规则并查看只读硬红线（freechain 0.1.4 权限模型；旧静态风险模式已废止）。
 
 结论：通过。
 
 ## 验收场景三：中断恢复与工具结果展示
 
-1. 严格模式审批中断：`审批恢复测试` 会话在 `write_file` 前进入 `waiting_input`；刷新浏览器后待审批交互与“等待审批”的工具卡片仍正确显示。
-2. 在界面提交 `Approve once` 后 run 继续执行完成，工具卡片更新为“已完成”，最终回复显示正确。
+1. 严格预设审批中断：`审批恢复测试` 会话在严格预设下的 `write_file` 前进入 `waiting_input`；刷新浏览器后待审批交互与“等待审批”的工具卡片仍正确显示。
+2. 在界面提交“允许一次（approve）”后 run 继续执行完成，工具卡片更新为“已完成”，最终回复显示正确。
 3. 运行中取消：`停止测试` 会话点击“停止”后调用 `POST /api/v1/sessions/{id}/interrupt`：
    - run 状态变为 `cancelled`；
    - 保留 `checkpoint_ref`（`00000000000000000000000000000002`）；
@@ -54,3 +54,11 @@
 
 - 发布方式：验收通过后将 `release/v0.1` 合并入 `main` 并打标签 `v0.1.0`。
 - Windows NSIS 安装包与 portable 包由 GitHub Actions `Package` 工作流在 `v0.1.0` 标签上重新构建并上传 artifact `freestudio-windows`。
+
+## 2026-12-28 权限模型迁移复验（freechain 0.1.4）
+
+- 工具权限接口与页面改为预设（标准/严格）+ 有序规则 + 只读硬红线；`agent.json` 写入 `permission`，旧 `tool_permission` 配置按兼容规则迁移。
+- 权限判定改为每次工具调用的 `action + resource + effect` 规则引擎（后匹配者胜出、硬红线只收紧、未匹配/不可解析默认 ask、不可逆强制人工审批且不提供 always）。
+- 审批“始终允许”只保存本次 action + resource 的窄规则并持久化到 Agent 配置；重启后生效。
+- 子智能体继承父会话权限预设/规则；子会话审批/提问路由到根主会话统一处理并标注来源，子会话不再直接展示人工交互。
+- 自动化：新增权限单元/集成测试，覆盖 shell analyzer、预设与硬红线、不可逆、窄规则持久化、审计事件、子智能体交互路由与权限继承；全量 `ruff` / `pytest` 与前端 `lint/typecheck/test/build` 通过。
