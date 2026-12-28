@@ -130,6 +130,56 @@ DESTRUCTIVE_SHELL_COMMANDS: frozenset[str] = frozenset(
     }
 )
 
+DYNAMIC_SHELL_COMMANDS: frozenset[str] = frozenset(
+    {
+        "sh",
+        "bash",
+        "zsh",
+        "fish",
+        "dash",
+        "ksh",
+        "csh",
+        "tcsh",
+        "cmd",
+        "powershell",
+        "pwsh",
+        "python",
+        "python2",
+        "python3",
+        "pypy",
+        "pypy3",
+        "node",
+        "nodejs",
+        "deno",
+        "bun",
+        "perl",
+        "ruby",
+        "php",
+        "lua",
+        "rscript",
+        "osascript",
+        "awk",
+        "gawk",
+        "mawk",
+        "nawk",
+        "xargs",
+        "eval",
+        "exec",
+        "env",
+        "make",
+        "cmake",
+        "ninja",
+    }
+)
+
+_DYNAMIC_INTERPRETER_RE = re.compile(r"^(python|pypy|node|ruby|perl|php|lua)(\d+(\.\d+)*)?$")
+
+
+def _is_dynamic_command(command_base: str) -> bool:
+    lowered = command_base.lower()
+    return lowered in DYNAMIC_SHELL_COMMANDS or bool(_DYNAMIC_INTERPRETER_RE.match(lowered))
+
+
 DESTRUCTIVE_GIT_SUBCOMMANDS: frozenset[str] = frozenset(
     {
         "push",
@@ -173,8 +223,8 @@ _DYNAMIC_SHELL_RE = re.compile(r"\$\(|`|<\s*\(|>\s*\(|<<|\$\{[^}]*\}|\$[A-Za-z_]
 # rules are appended after these (later matches win); guardrails always run
 # last and can only tighten.
 _PRESET_COMMON_RULES: list[dict[str, str]] = [
-    {"action": "read", "resource": "/", "effect": "allow"},
-    {"action": "read", "resource": _ANY_KNOWN, "effect": "allow"},
+    {"action": "read", "resource": "/*", "effect": "allow"},
+    {"action": "read", "resource": "pattern:*", "effect": "allow"},
     {"action": "todo", "resource": "*", "effect": "allow"},
     {"action": "question", "resource": "*", "effect": "allow"},
     {"action": "subagent", "resource": _ANY_KNOWN, "effect": "allow"},
@@ -186,7 +236,7 @@ _PRESET_COMMON_RULES: list[dict[str, str]] = [
 
 _PRESET_EXTRA_RULES: dict[str, list[dict[str, str]]] = {
     "standard": [
-        {"action": "write", "resource": _ANY_KNOWN, "effect": "allow"},
+        {"action": "write", "resource": "/*", "effect": "allow"},
     ],
     "strict": [],
 }
@@ -210,6 +260,8 @@ HARD_GUARDRAIL_DICTS: list[dict[str, str]] = [
     {"action": "shell", "resource": "sensitive:*", "effect": "ask"},
     {"action": "shell", "resource": "boundary:*", "effect": "ask"},
     {"action": "read", "resource": "*..*", "effect": "ask"},
+    {"action": "read", "resource": "pattern:*..*", "effect": "ask"},
+    {"action": "read", "resource": "pattern:*~*", "effect": "ask"},
     {"action": "write", "resource": "*..*", "effect": "ask"},
     {"action": "delete", "resource": "*..*", "effect": "ask"},
     {"action": "move", "resource": "*..*", "effect": "ask"},
@@ -401,19 +453,35 @@ def _analyze_segment(
     *,
     base_dir: Path,
     workspace: Path,
-) -> tuple[bool, bool, bool, str, str, Path]:
+) -> tuple[bool, bool, bool, str, str, Path, bool]:
     """Analyze one simple command segment.
 
     Returns ``(safe_readonly, boundary, irreversible, reason, normalized,
-    next_dir)``.
+    next_dir, known)``.
     """
     parsed = _segment_command(tokens)
     if parsed is None:
-        return False, False, True, "command assignment without an executable", "", base_dir
+        return (
+            False,
+            False,
+            True,
+            "command assignment without an executable",
+            "",
+            base_dir,
+            True,
+        )
     command, args, _raw_command = parsed
     normalized = shlex.join(tokens)
     if "/" in command or "\\" in command:
-        return False, False, False, "command path is not a bare executable", normalized, base_dir
+        return (
+            False,
+            False,
+            False,
+            "command path is not a bare executable",
+            normalized,
+            base_dir,
+            False,
+        )
     command_base = Path(command).name
 
     if command_base == "cd":
@@ -426,6 +494,7 @@ def _analyze_segment(
                 "cd without target may leave the workspace",
                 f"boundary:{normalized}",
                 base_dir,
+                True,
             )
         boundary = _path_boundary(target_arg, base_dir, workspace)
         if boundary:
@@ -436,6 +505,7 @@ def _analyze_segment(
                 "cd target is outside the workspace",
                 f"boundary:{normalized}",
                 base_dir,
+                True,
             )
         target = Path(target_arg)
         next_dir = target if target.is_absolute() else base_dir / target
@@ -450,8 +520,17 @@ def _analyze_segment(
                 "cd target is outside the workspace",
                 f"boundary:{normalized}",
                 base_dir,
+                True,
             )
-        return True, False, False, "cd within workspace", f"readonly:{normalized}", next_dir
+        return (
+            True,
+            False,
+            False,
+            "cd within workspace",
+            f"readonly:{normalized}",
+            next_dir,
+            True,
+        )
 
     irreversible = command_base in DESTRUCTIVE_SHELL_COMMANDS
     boundary = False
@@ -466,16 +545,44 @@ def _analyze_segment(
             if trimmed and _is_sensitive_path(trimmed):
                 sensitive = True
 
+    if _is_dynamic_command(command_base):
+        prefix = "boundary:" if boundary else ("sensitive:" if sensitive else "")
+        return (
+            False,
+            boundary,
+            irreversible,
+            f"dynamic command {command_base} cannot be statically analyzed",
+            f"{prefix}{normalized}",
+            base_dir,
+            False,
+        )
+
     if command_base == "git":
         safe_git, git_irreversible, git_reason = _git_safe(args)
         irreversible = irreversible or git_irreversible
         if not safe_git:
             prefix = "boundary:" if boundary else ("sensitive:" if sensitive else "")
-            return False, boundary, irreversible, git_reason, f"{prefix}{normalized}", base_dir
+            return (
+                False,
+                boundary,
+                irreversible,
+                git_reason,
+                f"{prefix}{normalized}",
+                base_dir,
+                True,
+            )
         if boundary or sensitive:
             reason = "shell path outside workspace" if boundary else "shell accesses sensitive file"
             prefix = "boundary:" if boundary else "sensitive:"
-            return False, boundary, irreversible, reason, f"{prefix}{normalized}", base_dir
+            return (
+                False,
+                boundary,
+                irreversible,
+                reason,
+                f"{prefix}{normalized}",
+                base_dir,
+                True,
+            )
         return (
             True,
             False,
@@ -483,6 +590,7 @@ def _analyze_segment(
             "proven read-only git command",
             f"readonly:{normalized}",
             base_dir,
+            True,
         )
 
     if command_base not in SAFE_SHELL_COMMANDS:
@@ -494,6 +602,7 @@ def _analyze_segment(
             f"command {command_base} not proven read-only",
             f"{prefix}{normalized}",
             base_dir,
+            True,
         )
     if boundary:
         return (
@@ -503,6 +612,7 @@ def _analyze_segment(
             "shell path outside workspace",
             f"boundary:{normalized}",
             base_dir,
+            True,
         )
     if sensitive:
         return (
@@ -512,6 +622,7 @@ def _analyze_segment(
             "shell accesses sensitive file",
             f"sensitive:{normalized}",
             base_dir,
+            True,
         )
     if command_base == "find":
         lowered = {arg.lower() for arg in args}
@@ -523,16 +634,17 @@ def _analyze_segment(
                 "find may delete or execute commands",
                 normalized,
                 base_dir,
+                True,
             )
     if command_base == "sort":
         if any(
             arg == "-o" or arg.startswith("-o") or arg == "--output" or arg.startswith("--output=")
             for arg in args
         ):
-            return False, False, False, "sort output redirection", normalized, base_dir
+            return False, False, False, "sort output redirection", normalized, base_dir, True
     if command_base == "rg":
         if any(arg == "--pre" or arg.startswith("--pre=") for arg in args):
-            return False, False, False, "rg --pre executes a command", normalized, base_dir
+            return False, False, False, "rg --pre executes a command", normalized, base_dir, True
     return (
         True,
         False,
@@ -540,6 +652,7 @@ def _analyze_segment(
         "proven read-only shell command",
         f"readonly:{normalized}",
         base_dir,
+        True,
     )
 
 
@@ -638,10 +751,19 @@ def analyze_shell_command(command: str, workspace: Path) -> PermissionAssessment
     any_unsafe = False
     any_boundary = False
     any_irreversible = False
+    any_unknown = False
     reasons: list[str] = []
     current_dir = workspace_root
     for segment in segments:
-        safe, boundary, irreversible, reason, normalized, next_dir = _analyze_segment(
+        (
+            safe,
+            boundary,
+            irreversible,
+            reason,
+            normalized,
+            next_dir,
+            known,
+        ) = _analyze_segment(
             segment,
             base_dir=current_dir,
             workspace=workspace_root,
@@ -650,6 +772,7 @@ def analyze_shell_command(command: str, workspace: Path) -> PermissionAssessment
         resources.append(normalized)
         any_boundary = any_boundary or boundary
         any_irreversible = any_irreversible or irreversible
+        any_unknown = any_unknown or not known
         if not safe:
             any_unsafe = True
             if reason:
@@ -695,7 +818,7 @@ def analyze_shell_command(command: str, workspace: Path) -> PermissionAssessment
             resources=unique_resources,
             boundary=any_boundary,
             irreversible=any_irreversible,
-            known=True,
+            known=not any_unknown,
             reason="; ".join(dict.fromkeys(reasons)) or "shell command requires approval",
         )
     return PermissionAssessment(
@@ -703,7 +826,7 @@ def analyze_shell_command(command: str, workspace: Path) -> PermissionAssessment
         resources=unique_resources,
         boundary=False,
         irreversible=any_irreversible,
-        known=True,
+        known=not any_unknown,
         reason="proven read-only shell command",
     )
 
@@ -778,7 +901,30 @@ def build_analyzers(workspace: Path) -> dict[str, Any]:
     def shell_analyzer(command: str) -> PermissionAssessment:
         return analyze_shell_command(command, workspace_root)
 
-    analyzers = dict(default_analyzers(shell_analyzer=shell_analyzer))
+    base_analyzers = default_analyzers(shell_analyzer=shell_analyzer)
+
+    def _prefix_search_pattern(analyzer: Any):
+        def analyze(request: ToolCallRequest) -> PermissionAssessment:
+            assessment = analyzer(request)
+            if not assessment.known or len(assessment.resources) < 2:
+                return assessment
+            resources = list(assessment.resources)
+            resources[1] = f"pattern:{resources[1]}"
+            return PermissionAssessment(
+                action=assessment.action,
+                resources=tuple(resources),
+                boundary=assessment.boundary,
+                irreversible=assessment.irreversible,
+                known=assessment.known,
+                reason=assessment.reason,
+                save_rules=assessment.save_rules,
+            )
+
+        return analyze
+
+    analyzers = dict(base_analyzers)
+    analyzers["glob_search"] = _prefix_search_pattern(base_analyzers["glob_search"])
+    analyzers["grep_search"] = _prefix_search_pattern(base_analyzers["grep_search"])
     analyzers.update(
         {
             "write_todos": _simple_analyzer("todo"),
