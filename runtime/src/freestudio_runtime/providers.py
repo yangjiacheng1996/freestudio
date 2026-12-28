@@ -429,6 +429,91 @@ class ProviderService:
             return None
         return self.cipher.decrypt(bytes(cred["ciphertext"]))
 
+    def embed_texts(self, model_pk: str, texts: list[str]) -> list[list[float]]:
+        """Create embeddings via an OpenAI-compatible /embeddings endpoint."""
+        if not texts:
+            return []
+        model = self.get_model_row(model_pk)
+        if not bool(model["enabled"]):
+            raise ApiError(code="validation", message="嵌入模型未启用", status_code=422)
+        provider = self.get_provider_row(model["provider_id"])
+        if not bool(provider["enabled"]):
+            raise ApiError(code="validation", message="嵌入模型所属供应商未启用", status_code=422)
+        headers = _json_loads(provider["headers_json"], {})
+        api_key = self._decrypt_provider_key(provider)
+        if api_key:
+            headers = {**headers, "Authorization": f"Bearer {api_key}"}
+        headers = {**headers, "Content-Type": "application/json"}
+        body: dict[str, Any] = {"model": str(model["model_id"]), "input": list(texts)}
+        extra = _json_loads(provider["extra_params_json"], {})
+        if isinstance(extra, dict):
+            for key, value in extra.items():
+                body.setdefault(key, value)
+        url = f"{str(provider['base_url']).rstrip('/')}/embeddings"
+        try:
+            with httpx.Client(timeout=90.0) as client:
+                response = client.post(url, headers=headers, json=body)
+        except httpx.HTTPError as exc:
+            raise ApiError(
+                code="embedding.request_failed",
+                message=f"嵌入服务请求失败: {type(exc).__name__}",
+                status_code=502,
+                retryable=True,
+            ) from exc
+        if response.status_code < 200 or response.status_code >= 300:
+            detail = response.text[:300]
+            raise ApiError(
+                code="embedding.request_failed",
+                message=f"嵌入服务返回 HTTP {response.status_code}: {detail}",
+                status_code=502,
+                retryable=response.status_code >= 500 or response.status_code == 429,
+            )
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise ApiError(
+                code="embedding.invalid_response",
+                message="嵌入服务返回了非 JSON 响应",
+                status_code=502,
+            ) from exc
+        data = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(data, list):
+            raise ApiError(
+                code="embedding.invalid_response",
+                message="嵌入服务响应缺少 data 数组",
+                status_code=502,
+            )
+        ordered: list[tuple[int, list[float]]] = []
+        for index, item in enumerate(data):
+            if not isinstance(item, dict):
+                continue
+            position = item.get("index", index)
+            embedding = item.get("embedding")
+            if not isinstance(position, int) or not isinstance(embedding, list):
+                continue
+            try:
+                vector = [float(value) for value in embedding]
+            except (TypeError, ValueError):
+                continue
+            if vector:
+                ordered.append((position, vector))
+        ordered.sort(key=lambda pair: pair[0])
+        vectors = [vector for _position, vector in ordered]
+        if len(vectors) != len(texts):
+            raise ApiError(
+                code="embedding.invalid_response",
+                message=f"嵌入服务返回数量不匹配：期望 {len(texts)}，实际 {len(vectors)}",
+                status_code=502,
+            )
+        dimensions = {len(vector) for vector in vectors}
+        if len(dimensions) != 1:
+            raise ApiError(
+                code="embedding.invalid_response",
+                message="嵌入服务返回的向量维度不一致",
+                status_code=502,
+            )
+        return vectors
+
     def test_provider(self, provider_id: str) -> ProviderTestOut:
         row = self.get_provider_row(provider_id)
         headers = _json_loads(row["headers_json"], {})
