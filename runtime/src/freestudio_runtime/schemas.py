@@ -299,6 +299,10 @@ class SessionUpdate(ApiModel):
     title: str = Field(min_length=1, max_length=200)
 
 
+class EventCursorOut(ApiModel):
+    cursor: int
+
+
 class SessionOut(ApiModel):
     id: str
     agent_id: str

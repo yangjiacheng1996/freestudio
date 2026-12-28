@@ -102,6 +102,7 @@
 | GET/POST | `/agents/{id}/sessions` | 列表/创建会话（仅返回顶层用户会话；Sub Agent 子会话通过 `/sessions/{id}/children` 获取） |
 | GET/DELETE | `/sessions/{id}` | 会话详情/删除（删除父会话会级联删除其 Sub Agent 子会话）；详情含 `parent_session_id`、`subagent_type`、`parent_tool_call_id`、`model_pk` |
 | GET | `/sessions/{id}/children` | 直接 Sub Agent 子会话列表：父会话 ID、`subagent_type`、标题、状态、`summary`（最近助手结果）、`last_run_status`、`last_run_error` |
+| GET | `/sessions/{id}/event-cursor` | 返回该会话当前最新事件游标 `{cursor}`，供前端切换会话后从游标之后订阅 SSE，避免重放历史流式事件 |
 | GET | `/sessions/{id}/messages` | 历史消息（含引用与工具结果渲染数据；Sub Agent 回报以 `role="subagent_result"` 存储，`content` 含 `text`、`child_session_id`、`agent`、`description`、`state`、`model_text`） |
 | GET | `/sessions/{id}/tool-calls` | 会话工具调用时间轴：工具名、参数、权限判定元数据（`permission_action`、`permission_resources`、`permission_effect`、`permission_source`、`permission_reason`）、状态与结果 |
 | POST | `/sessions/{id}/prompt` | 发送用户消息（支持 `delivery: "steer" \| "queue"`；`images: [{ "data_url": "data:image/png;base64,...", "filename": "..." }]` 最多 4 张、单张 ≤5MB，模型未声明 `vision` 能力时返回 400 `config.vision_unsupported`；若存在暂存撤销会先自动提交回滚再运行） |
