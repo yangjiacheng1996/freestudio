@@ -266,9 +266,7 @@ def permission_config_from_agent(agent_config: dict[str, Any]) -> dict[str, Any]
     raw = agent_config.get("permission")
     if isinstance(raw, dict):
         preset_raw = raw.get("preset")
-        preset: PermissionPreset = (
-            preset_raw if preset_raw in PRESETS else DEFAULT_PRESET
-        )
+        preset: PermissionPreset = preset_raw if preset_raw in PRESETS else DEFAULT_PRESET
         try:
             user_rules = normalize_rule_list(raw.get("rules"))
         except ValueError:
@@ -335,11 +333,7 @@ def _looks_like_path(token: str) -> bool:
         return False
     if "://" in token:
         return False
-    return (
-        token.startswith(("/", "~", "./", "../"))
-        or "/" in token
-        or token in (".", "..")
-    )
+    return token.startswith(("/", "~", "./", "../")) or "/" in token or token in (".", "..")
 
 
 def _path_boundary(token: str, base_dir: Path, workspace: Path) -> bool:
@@ -532,10 +526,7 @@ def _analyze_segment(
             )
     if command_base == "sort":
         if any(
-            arg == "-o"
-            or arg.startswith("-o")
-            or arg == "--output"
-            or arg.startswith("--output=")
+            arg == "-o" or arg.startswith("-o") or arg == "--output" or arg.startswith("--output=")
             for arg in args
         ):
             return False, False, False, "sort output redirection", normalized, base_dir
@@ -895,8 +886,7 @@ class AuditingPermissionPolicyMiddleware(PermissionPolicyMiddleware):
         }
         if kwargs.get("saved"):
             payload["saved_rules"] = [
-                permission_rule_to_dict(rule)
-                for rule in kwargs.get("saved_rules", ())
+                permission_rule_to_dict(rule) for rule in kwargs.get("saved_rules", ())
             ]
         try:
             self._on_decision(payload)
