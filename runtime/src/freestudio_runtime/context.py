@@ -661,6 +661,42 @@ class StreamingModelProxy:
         segment = self._segment
         self._tracker.notify_activity("thinking", "思考中", model_call=segment)
         self._tracker.record_request_estimate(messages, include_overhead=False)
+        profile = getattr(self._model, "profile", None)
+        if profile is not None and getattr(profile, "supports_streaming", True) is False:
+            response = self._model.invoke(messages, **kwargs)
+            raw_content = getattr(response, "content", "")
+            cleaned_content, stripped_reasoning = _strip_thinking_from_content(raw_content)
+            reasoning_meta = self._chunk_reasoning(response)
+            reasoning = "".join(
+                item for item in (reasoning_meta, stripped_reasoning) if item
+            ).strip()
+            visible = getattr(response, "text", "")
+            if not isinstance(visible, str):
+                visible = str(visible)
+            if stripped_reasoning and visible:
+                visible = visible.replace(stripped_reasoning, "").strip()
+            if reasoning:
+                self._tracker.reasoning = reasoning
+                self._tracker.emit(
+                    "reasoning.delta",
+                    {"run_id": self._tracker.run_id, "segment": segment, "delta": reasoning},
+                )
+            if visible:
+                self._tracker.notify_activity("generating", "正在回复")
+                self._tracker.emit(
+                    "message.delta",
+                    {"run_id": self._tracker.run_id, "segment": segment, "delta": visible},
+                )
+            if cleaned_content != raw_content:
+                response = response.model_copy(update={"content": cleaned_content})
+            if getattr(response, "tool_calls", None):
+                self._tracker.notify_activity("working", "准备调用工具")
+            self._tracker.record_model_response(
+                response,
+                messages,
+                output_estimate_messages=[response],
+            )
+            return response
         splitter = _ThinkingSplitter()
         text_parts: list[str] = []
         reasoning_parts: list[str] = []

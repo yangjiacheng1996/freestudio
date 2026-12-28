@@ -29,8 +29,11 @@ from .schemas import (
     DirectoryListingOut,
     PermissionRuleOut,
     SessionCreate,
+    SessionModelInfoOut,
+    SessionModelOptionOut,
     SessionOut,
     SubagentSessionOut,
+    SystemPromptVersionOut,
     TemplateOut,
     ToolPermissionsOut,
     ToolPermissionsUpdate,
@@ -318,6 +321,17 @@ class AgentService:
         model_pk = config.get("model_pk")
         return [str(model_pk)] if isinstance(model_pk, str) and model_pk else []
 
+    @staticmethod
+    def _fallback_model_pks(config: dict[str, Any]) -> list[str]:
+        raw = config.get("fallback_model_pks")
+        if not isinstance(raw, list):
+            return []
+        result: list[str] = []
+        for pk in raw:
+            if isinstance(pk, str) and pk and pk not in result:
+                result.append(pk)
+        return result
+
     def get_agent_detail(self, agent_id: str) -> AgentDetailOut:
         row = self.get_agent_row(agent_id)
         config = self.read_agent_config(agent_id)
@@ -336,14 +350,28 @@ class AgentService:
         if not isinstance(default_pk, str) or default_pk not in model_pks:
             default_pk = None
         system_prompt = config.get("system_prompt")
+        fallback_pks = self._fallback_model_pks(config)
+        history: list[SystemPromptVersionOut] = []
+        raw_history = config.get("system_prompt_history")
+        if isinstance(raw_history, list):
+            for item in raw_history[-20:]:
+                if not isinstance(item, dict):
+                    continue
+                content = item.get("content")
+                saved_at = item.get("saved_at")
+                if isinstance(content, str) and isinstance(saved_at, str):
+                    history.append(SystemPromptVersionOut(content=content, saved_at=saved_at))
         base = self._agent_out(row)
         workspace = self.get_workspace(agent_id)
         return AgentDetailOut(
             **base.model_dump(),
             model_pks=model_pks,
             default_model_pk=default_pk,
+            fallback_model_pks=fallback_pks,
+            local_only=bool(config.get("local_only", False)),
             system_prompt=str(system_prompt) if system_prompt is not None else "",
             template_system_prompt=template_prompt,
+            system_prompt_history=history,
             workspace_kind=workspace.kind,
             workspace_path=workspace.path,
             default_workspace_path=workspace.default_path,
@@ -485,10 +513,41 @@ class AgentService:
         if explicit_default and payload.default_model_pk:
             self._validate_enabled_models([payload.default_model_pk])
 
-        system_prompt = config.get("system_prompt")
-        system_prompt = str(system_prompt) if system_prompt is not None else ""
+        current_fallback = self._fallback_model_pks(config)
+        if "fallback_model_pks" in fields and payload.fallback_model_pks is not None:
+            new_fallback: list[str] = []
+            for pk in payload.fallback_model_pks:
+                if pk and pk not in new_fallback:
+                    new_fallback.append(pk)
+            invalid_fallback = [pk for pk in new_fallback if pk not in new_models]
+            if invalid_fallback:
+                raise ApiError(
+                    code="validation",
+                    message="Fallback 模型必须在已选模型中",
+                    status_code=422,
+                )
+            self._validate_enabled_models(new_fallback)
+        else:
+            new_fallback = [pk for pk in current_fallback if pk in new_models]
+
+        local_only = bool(config.get("local_only", False))
+        if "local_only" in fields and payload.local_only is not None:
+            local_only = payload.local_only
+
+        current_prompt = config.get("system_prompt")
+        current_prompt = str(current_prompt) if current_prompt is not None else ""
+        system_prompt = current_prompt
+        history = config.get("system_prompt_history")
+        prompt_history = list(history) if isinstance(history, list) else []
         if "system_prompt" in fields and payload.system_prompt is not None:
             system_prompt = payload.system_prompt
+            if system_prompt != current_prompt and current_prompt:
+                if not prompt_history or (
+                    isinstance(prompt_history[-1], dict)
+                    and prompt_history[-1].get("content") != current_prompt
+                ):
+                    prompt_history.append({"content": current_prompt, "saved_at": _now()})
+                prompt_history = prompt_history[-20:]
 
         effective_default = default_pk or (new_models[0] if new_models else None)
         config.update(
@@ -497,7 +556,10 @@ class AgentService:
                 "model_pks": new_models,
                 "default_model_pk": default_pk,
                 "model_pk": effective_default,
+                "fallback_model_pks": new_fallback,
+                "local_only": local_only,
                 "system_prompt": system_prompt,
+                "system_prompt_history": prompt_history,
             }
         )
         config_path = self.paths.root / str(row["config_path"]) / "agent.json"
@@ -526,6 +588,17 @@ class AgentService:
                 message="默认模型必须在已选模型中",
                 status_code=422,
             )
+        fallback_model_pks: list[str] = []
+        for pk in payload.fallback_model_pks:
+            if pk and pk not in fallback_model_pks:
+                fallback_model_pks.append(pk)
+        if any(pk not in selected_model_pks for pk in fallback_model_pks):
+            raise ApiError(
+                code="validation",
+                message="Fallback 模型必须在已选模型中",
+                status_code=422,
+            )
+        self._validate_enabled_models(fallback_model_pks)
         effective_default = payload.default_model_pk or (
             selected_model_pks[0] if selected_model_pks else payload.model_pk
         )
@@ -562,6 +635,9 @@ class AgentService:
                 "model_pk": effective_default,
                 "model_pks": selected_model_pks,
                 "default_model_pk": payload.default_model_pk or None,
+                "fallback_model_pks": fallback_model_pks,
+                "local_only": payload.local_only,
+                "system_prompt_history": [],
             }
         )
         config_path = f"agents/{agent_id}"
@@ -634,6 +710,9 @@ class AgentService:
                     (pk for pk in model_pks if pk != model_pk),
                     model_pks[0],
                 )
+            fallback = config.get("fallback_model_pks")
+            if isinstance(fallback, list):
+                config["fallback_model_pks"] = [pk for pk in fallback if pk != model_pk]
             path.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
 
     def delete_agent(self, agent_id: str) -> None:
@@ -1011,6 +1090,125 @@ class AgentService:
 
     def get_session(self, session_id: str) -> SessionOut:
         return self._session_out(self.get_session_row(session_id))
+
+    def record_remote_consent(self, agent_id: str, provider_id: str) -> None:
+        row = self.get_agent_row(agent_id)
+        with self._permission_lock:
+            config = self.read_agent_config(agent_id)
+            raw = config.get("remote_consent_providers")
+            providers = [str(item) for item in raw] if isinstance(raw, list) else []
+            if provider_id not in providers:
+                providers.append(provider_id)
+                config["remote_consent_providers"] = providers
+                self._agent_config_path(row).write_text(
+                    json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8"
+                )
+
+    def set_session_model(self, session_id: str, model_pk: str | None) -> SessionOut:
+        row = self.get_session_row(session_id)
+        if str(row["status"]) in ("running", "waiting_input"):
+            raise ApiError(
+                code="conflict.agent_running",
+                message="会话正在运行或等待输入，暂时不能切换模型",
+                status_code=409,
+            )
+        if model_pk is not None:
+            self._validate_enabled_models([model_pk])
+            agent_config = self.read_agent_config(str(row["agent_id"]))
+            agent_models = self._config_model_pks(agent_config)
+            if agent_models and model_pk not in agent_models:
+                raise ApiError(
+                    code="validation",
+                    message="模型不在该 Agent 已选模型中",
+                    status_code=422,
+                )
+        with self.db.connection() as conn:
+            conn.execute(
+                "UPDATE sessions SET model_pk=?, updated_at=? WHERE id=?",
+                (model_pk, _now(), session_id),
+            )
+            conn.commit()
+        return self.get_session(session_id)
+
+    def get_session_model_info(self, session_id: str) -> SessionModelInfoOut:
+        row = self.get_session_row(session_id)
+        config = self.read_agent_config(str(row["agent_id"]))
+        agent_models = self._config_model_pks(config)
+        selected_pk = str(row["model_pk"]) if row["model_pk"] else None
+        default_pk = config.get("default_model_pk")
+        effective_pk = (
+            selected_pk
+            if selected_pk
+            else (
+                str(default_pk)
+                if isinstance(default_pk, str) and default_pk
+                else (agent_models[0] if agent_models else None)
+            )
+        )
+        option_pks = list(agent_models)
+        if selected_pk and selected_pk not in option_pks:
+            option_pks.append(selected_pk)
+        options: list[SessionModelOptionOut] = []
+        current_model: Any = None
+        current_provider: Any = None
+        with self.db.connection() as conn:
+            for pk in option_pks:
+                model = conn.execute("SELECT * FROM models WHERE id=?", (pk,)).fetchone()
+                if model is None:
+                    continue
+                provider = conn.execute(
+                    "SELECT * FROM provider_configs WHERE id=?", (model["provider_id"],)
+                ).fetchone()
+                if provider is None:
+                    continue
+                try:
+                    capabilities = json.loads(model["capabilities_json"] or "{}")
+                except (TypeError, json.JSONDecodeError):
+                    capabilities = {}
+                options.append(
+                    SessionModelOptionOut(
+                        id=str(model["id"]),
+                        model_id=str(model["model_id"]),
+                        display_name=str(model["display_name"]),
+                        provider_id=str(provider["id"]),
+                        provider_name=str(provider["name"]),
+                        is_local=bool(provider["is_local"]),
+                        context_length=int(model["context_length"]),
+                        capabilities=capabilities if isinstance(capabilities, dict) else {},
+                    )
+                )
+                if effective_pk and str(model["id"]) == effective_pk:
+                    current_model = model
+                    current_provider = provider
+        if current_model is None:
+            for option in options:
+                if option.id == effective_pk:
+                    return SessionModelInfoOut(
+                        session_id=session_id,
+                        model_pk=option.id,
+                        model_id=option.model_id,
+                        display_name=option.display_name,
+                        provider_id=option.provider_id,
+                        provider_name=option.provider_name,
+                        is_local=option.is_local,
+                        local_only=bool(config.get("local_only", False)),
+                        fallback_model_pks=self._fallback_model_pks(config),
+                        options=options,
+                    )
+        return SessionModelInfoOut(
+            session_id=session_id,
+            model_pk=(str(current_model["id"]) if current_model is not None else effective_pk),
+            model_id=(str(current_model["model_id"]) if current_model is not None else None),
+            display_name=(
+                str(current_model["display_name"]) if current_model is not None else None
+            ),
+            provider_id=(str(current_provider["id"]) if current_provider is not None else None),
+            provider_name=(str(current_provider["name"]) if current_provider is not None else None),
+            is_local=(bool(current_provider["is_local"]) if current_provider is not None else True),
+            local_only=bool(config.get("local_only", False)),
+            fallback_model_pks=self._fallback_model_pks(config),
+            options=options,
+        )
 
     def _has_blank_session(self, conn: Any, agent_id: str) -> bool:
         row = conn.execute(
