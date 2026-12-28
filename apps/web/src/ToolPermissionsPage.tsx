@@ -10,6 +10,7 @@ import { useEffect, useState, type FormEvent, type ReactElement } from "react";
 interface ToolPermissionsPageProps {
   client: RuntimeClient;
   agent: AgentApiModel;
+  embedded?: boolean;
 }
 
 const PRESET_OPTIONS: Array<{
@@ -46,6 +47,7 @@ const EMPTY_RULE: PermissionRuleApiModel = {
 export function ToolPermissionsPage({
   client,
   agent,
+  embedded = false,
 }: ToolPermissionsPageProps): ReactElement {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -148,8 +150,8 @@ export function ToolPermissionsPage({
   }
 
   return (
-    <div className="settings-page permissions-page">
-      <h2>工具权限</h2>
+    <div className={embedded ? "settings-page permissions-page embedded" : "settings-page permissions-page"}>
+      {embedded ? null : <h2>工具权限</h2>}
       <p className="hint">
         当前 Agent：<strong>{agent.name}</strong>
         。权限按本次工具调用的实际行为与资源（action + resource + effect）判定，不再按工具名静态分级；内置工具不可关闭，策略按 Agent 持久化。
