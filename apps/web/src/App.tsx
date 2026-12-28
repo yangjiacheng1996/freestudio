@@ -1268,6 +1268,25 @@ export function App(): ReactElement {
     await clearRevert();
   }
 
+  function handleCancelRemoteConfirm(): void {
+    const pending = remoteConfirm;
+    cancelRemoteConfirm();
+    if (!pending) {
+      return;
+    }
+    setPrompt(pending.content);
+    setPendingImages(
+      pending.images.map((image, index) => ({
+        id: `remote-cancel-${Date.now()}-${index}`,
+        data_url: image.data_url,
+        filename: image.filename ?? `image-${index + 1}`,
+        mime_type: "image/png",
+      })),
+    );
+    setImageError(null);
+    textareaRef.current?.focus();
+  }
+
   function handleComposerKeyDown(event: ReactKeyboardEvent<HTMLTextAreaElement>): void {
     if (!showSlashMenu) {
       return;
@@ -2278,7 +2297,7 @@ export function App(): ReactElement {
       )}
 
       {remoteConfirm ? (
-        <Modal title="确认发送到远程模型" onClose={cancelRemoteConfirm}>
+        <Modal title="确认发送到远程模型" onClose={handleCancelRemoteConfirm}>
           <div className="remote-confirm">
             <p>{remoteConfirm.message}</p>
             <p className="hint">
@@ -2295,7 +2314,11 @@ export function App(): ReactElement {
               <button type="button" onClick={() => void confirmRemoteSend()}>
                 确认并发送
               </button>
-              <button type="button" className="secondary" onClick={cancelRemoteConfirm}>
+              <button
+                type="button"
+                className="secondary"
+                onClick={handleCancelRemoteConfirm}
+              >
                 取消
               </button>
             </div>
