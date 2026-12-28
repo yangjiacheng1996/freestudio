@@ -159,8 +159,13 @@
 | message_id | TEXT NULL | 触发工具调用的 assistant 消息 |
 | tool_name | TEXT | 工具名 |
 | args_json | TEXT | 参数 |
-| risk_level | TEXT | read/write/high |
-| approval_mode | TEXT | strict/smart/loose（记录执行时策略） |
+| permission_action | TEXT NULL | 权限判定动作（read/write/delete/move/shell/...，schemaVersion 4 新增） |
+| permission_resources_json | TEXT NULL | 权限判定资源 JSON 数组（schemaVersion 4 新增） |
+| permission_effect | TEXT NULL | allow/ask/deny 最终效果（schemaVersion 4 新增） |
+| permission_source | TEXT NULL | rule/guardrail/default/irreversible/human 等来源（schemaVersion 4 新增） |
+| permission_reason | TEXT NULL | 判定原因（schemaVersion 4 新增） |
+| risk_level | TEXT | 旧版静态风险列（已废弃，仅保留兼容旧库，不参与判定） |
+| approval_mode | TEXT | 旧版模式列（已废弃，仅保留兼容旧库，不参与判定） |
 | status | TEXT | pending/awaiting_approval/running/completed/failed/rejected/cancelled |
 | result_json | TEXT | 结果与渲染契约 |
 | started_at / finished_at | TEXT | 时间 |
@@ -194,7 +199,12 @@
 | message_id | TEXT NULL | 投递到父会话的 `subagent_result` 消息 ID |
 | created_at / delivered_at | TEXT | 创建/投递时间 |
 
-父会话仅在空闲且无待处理交互/暂存回滚时投递 pending 回报并自动续跑；子会话独立运行与审批，`sessions` 中 `parent_session_id` 形成派生树，删除父会话时级联删除子会话。数据库 `schemaVersion` 由 2 升至 3。
+父会话仅在空闲且无待处理交互/暂存回滚时投递 pending 回报并自动续跑；子会话独立运行但继承父 Agent 的权限预设/规则，其审批与提问交互统一路由到根主会话的 `interactions` 行（请求 metadata 携带 `origin_session_id` 等来源信息），`sessions` 中 `parent_session_id` 形成派生树，删除父会话时级联删除子会话。数据库 `schemaVersion` 由 2 升至 3。
+
+### 2.12b 权限模型与 schemaVersion 4 变更
+- `agents/<id>/agent.json` 的权限配置改为 `permission: {preset: "standard"|"strict", rules: [{action, resource, effect}]}`；旧 `tool_permission`（mode/risk_levels/remember_choices）仅作迁移读取，不再写入。
+- `tool_calls` 新增 `permission_action`、`permission_resources_json`、`permission_effect`、`permission_source`、`permission_reason` 五列（`schemaVersion` 3→4），替代原静态 `risk_level`/`approval_mode` 语义；旧列保留兼容既有数据库。
+- `interactions.request_json.metadata` 对子会话上报的交互增加 `origin_session_id` / `origin_subagent_type` / `origin_subagent_title`；`events` 新增 `tool_permission.decision` 与 `interaction.routed` 审计事件。
 
 ### 2.13 `schedules`（后续模块，v0.1 不启用）
 - 仅允许 `agent_id` 外键关联 `agents.type = 'main'`。

@@ -55,6 +55,12 @@ def test_tool_permission_approval_interrupt_and_resume(tmp_path: Path) -> None:
     app, headers, home = _setup(tmp_path)
     with TestClient(app) as client:
         ids = _setup_session(client, headers)
+        strict = client.put(
+            f"/api/v1/agents/{ids['agent_id']}/tool-permissions",
+            headers=headers,
+            json={"preset": "strict", "rules": []},
+        )
+        assert strict.status_code == 200, strict.text
         workspace = home / ".freestudio" / "agents" / ids["agent_id"] / "default_workspace"
         fake_model = FakeChatModel(
             [
@@ -86,6 +92,13 @@ def test_tool_permission_approval_interrupt_and_resume(tmp_path: Path) -> None:
         assert interaction["kind"] == "tool_approval"
         assert interaction["status"] == "pending"
         assert interaction["request"]["kind"] == "tool_approval"
+        metadata = interaction["request"]["metadata"]
+        assert metadata["action"] == "write"
+        assert metadata["resources"] == ["/created.txt"]
+        assert metadata["allowed_decisions"] == ["approve", "always", "reject"]
+        assert metadata["save_rules"] == [
+            {"action": "write", "resource": "/created.txt", "effect": "allow"}
+        ]
         assert not (workspace / "created.txt").exists()
 
         pending = client.get(

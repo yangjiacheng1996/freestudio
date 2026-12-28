@@ -994,6 +994,91 @@ button.secondary.danger {
   flex: 0 0 auto;
 }
 
+.permission-rule-list,
+.permission-guardrail-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.permission-rule-row {
+  display: grid;
+  grid-template-columns: auto minmax(7rem, 0.8fr) minmax(10rem, 1.4fr) minmax(7rem, auto) auto;
+  align-items: center;
+  gap: 0.4rem;
+  border: 1px solid var(--border);
+  border-radius: 0.45rem;
+  padding: 0.35rem 0.5rem;
+  background: color-mix(in srgb, var(--panel) 85%, var(--bg));
+}
+
+.permission-rule-order {
+  color: var(--muted);
+  font-size: 0.78rem;
+  min-width: 1.1rem;
+  text-align: center;
+}
+
+.permission-rule-row input,
+.permission-rule-row select {
+  width: 100%;
+  min-width: 0;
+  padding: 0.25rem 0.4rem;
+  font-size: 0.78rem;
+}
+
+.permission-rule-actions {
+  display: flex;
+  gap: 0.2rem;
+}
+
+.permission-guardrail-row {
+  display: grid;
+  grid-template-columns: minmax(5rem, auto) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 0.45rem;
+  padding: 0.3rem 0.5rem;
+}
+
+.permission-guardrail-resource {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.78rem;
+  overflow-wrap: anywhere;
+}
+
+@media (width<=760px) {
+  .permission-rule-row {
+    grid-template-columns: auto 1fr;
+  }
+
+  .permission-rule-row > :not(.permission-rule-order) {
+    grid-column: 2;
+  }
+}
+
+.interaction-origin {
+  margin: 0;
+  border: 1px dashed var(--border);
+  border-radius: 0.45rem;
+  padding: 0.4rem 0.55rem;
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
+.interaction-metadata {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  border: 1px solid var(--border);
+  border-radius: 0.45rem;
+  padding: 0.45rem 0.55rem;
+  background: color-mix(in srgb, var(--bg) 70%, var(--panel));
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
+}
+
 .delete-agent-form .delete-warning {
   margin: 0;
   line-height: 1.55;

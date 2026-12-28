@@ -131,28 +131,25 @@ export interface DirectoryListingApiModel {
   entries: DirectoryEntryApiModel[];
 }
 
-export type ToolRiskLevel = "read" | "write" | "high";
-export type ToolApprovalMode = "strict" | "smart" | "loose";
+export type PermissionPreset = "standard" | "strict";
+export type PermissionEffect = "allow" | "ask" | "deny";
 
-export interface ToolPermissionItem {
-  name: string;
-  risk_level: ToolRiskLevel;
-  configurable: boolean;
+export interface PermissionRuleApiModel {
+  action: string;
+  resource: string;
+  effect: PermissionEffect;
 }
 
 export interface ToolPermissionsApiModel {
   agent_id: string;
-  mode: ToolApprovalMode;
-  default_risk: ToolRiskLevel;
-  remember_choices: boolean;
-  tools: ToolPermissionItem[];
+  preset: PermissionPreset;
+  rules: PermissionRuleApiModel[];
+  guardrails: PermissionRuleApiModel[];
 }
 
 export interface UpdateToolPermissionsInput {
-  mode: ToolApprovalMode;
-  default_risk: ToolRiskLevel;
-  remember_choices: boolean;
-  risk_levels: Record<string, ToolRiskLevel>;
+  preset: PermissionPreset;
+  rules: PermissionRuleApiModel[];
 }
 
 export interface SessionApiModel {
@@ -245,8 +242,11 @@ export interface ToolCallApiModel {
   run_id: string;
   tool_name: string;
   args: Record<string, unknown>;
-  risk_level: string;
-  approval_mode: string;
+  permission_action?: string | null;
+  permission_resources?: string[];
+  permission_effect?: string | null;
+  permission_source?: string | null;
+  permission_reason?: string | null;
   status: string;
   result: unknown;
   started_at: string | null;
@@ -290,6 +290,9 @@ export interface InteractionApiModel {
   response: Record<string, unknown> | null;
   created_at: string;
   resolved_at: string | null;
+  origin_session_id?: string | null;
+  origin_subagent_type?: string | null;
+  origin_subagent_title?: string | null;
 }
 
 export interface InteractionReply {
