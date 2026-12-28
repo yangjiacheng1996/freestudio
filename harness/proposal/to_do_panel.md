@@ -61,7 +61,7 @@
 ### SKILL-01 Agent Skills 格式与加载
 - 条款：67、68、75
 - 状态：已完成
-- 说明：每个 Agent 独占 `skills/` 目录，支持 `SKILL.md` 扫描、frontmatter 校验、`SkillsMiddleware` / `load_skill` 工具与技能正文按需加载；`GET/PUT /agents/{id}/skills` 与新增/删除技能 API/UI 支持按技能包或单个技能启用/禁用，切换只改配置不删除其他技能文件；变更在下一次运行构图安全点生效，不跨 Agent 共享。
+- 说明：每个 Agent 独占 `skills/` 目录，支持 `SKILL.md` 扫描、frontmatter 校验、`SkillsMiddleware` / `load_skill` 工具与技能正文按需加载；该目录本身就是此 Agent 的完整技能集合（freestudio 为多 Agent 架构，不再在单个 Agent 内引入单 Agent 产品式的“技能包”概念，切换一组技能通过切换或创建 Agent 完成）；`GET/PUT /agents/{id}/skills` 与新增/删除技能 API/UI 支持按单个技能启用/禁用，禁用只改配置不删除文件；变更在下一次运行构图安全点生效，不跨 Agent 共享。
 
 ### MCP-01 MCP 客户端与传输接入
 - 条款：73

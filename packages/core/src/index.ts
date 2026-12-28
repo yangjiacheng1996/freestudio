@@ -128,18 +128,10 @@ export interface UpdateAgentInput {
 export interface SkillApiModel {
   name: string;
   description: string;
-  pack: string;
   path: string;
   enabled: boolean;
   valid: boolean;
   error: string | null;
-}
-
-export interface SkillPackApiModel {
-  name: string;
-  skills: string[];
-  enabled: number;
-  total: number;
 }
 
 export interface AgentSkillsApiModel {
@@ -147,14 +139,12 @@ export interface AgentSkillsApiModel {
   skills_dir: string;
   enabled: string[];
   skills: SkillApiModel[];
-  packs: SkillPackApiModel[];
 }
 
 export interface SkillUpsertInput {
   name: string;
   description: string;
   body: string;
-  pack?: string;
   enabled?: boolean;
 }
 
