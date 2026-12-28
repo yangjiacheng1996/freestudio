@@ -1103,9 +1103,12 @@ export function ExtensionsPage({
             type="button"
             role="tab"
             aria-selected={section === value}
-            className={section === value ? "preset-tab active" : "preset-tab"}
+            className={`extension-tab extension-tab-${value}${
+              section === value ? " active" : ""
+            }`}
             onClick={() => onSectionChange(value)}
           >
+            <span className="extension-tab-dot" aria-hidden="true" />
             {label}
           </button>
         ))}
