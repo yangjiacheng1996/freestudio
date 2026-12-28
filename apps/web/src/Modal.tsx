@@ -7,6 +7,7 @@ interface ModalProps {
   onClose?: () => void;
   wide?: boolean;
   xwide?: boolean;
+  fullscreen?: boolean;
 }
 
 export function Modal({
@@ -15,10 +16,20 @@ export function Modal({
   onClose,
   wide = false,
   xwide = false,
+  fullscreen = false,
 }: ModalProps): ReactElement {
-  const className = xwide ? "modal-card modal-card-xwide" : wide ? "modal-card modal-card-wide" : "modal-card";
+  const className = fullscreen
+    ? "modal-card modal-card-fullscreen"
+    : xwide
+      ? "modal-card modal-card-xwide"
+      : wide
+        ? "modal-card modal-card-wide"
+        : "modal-card";
   return createPortal(
-    <div className="modal-backdrop" role="presentation">
+    <div
+      className={fullscreen ? "modal-backdrop modal-backdrop-fullscreen" : "modal-backdrop"}
+      role="presentation"
+    >
       <div
         className={className}
         role="dialog"
