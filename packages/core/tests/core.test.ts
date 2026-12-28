@@ -76,6 +76,18 @@ describe("core RuntimeClient", () => {
     await expect(client.health()).rejects.toBeInstanceOf(RuntimeApiError);
   });
 
+  it("fetches the session event cursor", async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      expect(url).toBe("http://127.0.0.1:20001/api/v1/sessions/ses_1/event-cursor");
+      return jsonResponse({ cursor: 42 }, 200, { "x-freestudio-instance": "instance-1" });
+    });
+    const client = new RuntimeClient(
+      { baseUrl: "http://127.0.0.1:20001", instanceId: "instance-1", token: "token-1" },
+      fetchMock as unknown as typeof fetch,
+    );
+    await expect(client.getSessionEventCursor("ses_1")).resolves.toEqual({ cursor: 42 });
+  });
+
   it("maps runtime error payloads", async () => {
     const fetchMock = vi.fn(async () =>
       jsonResponse(
