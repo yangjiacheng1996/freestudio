@@ -23,6 +23,7 @@ import {
   filterSlashCommands,
   parseSlashCommand,
   sessionStatusLabel,
+  slashCommandDraft,
   slashCommandQuery,
   SLASH_COMMANDS,
 } from "./composerCommands";
@@ -1146,6 +1147,12 @@ export function App(): ReactElement {
     }
   }
 
+  function fillSlashCommand(commandName: string): void {
+    setPrompt(slashCommandDraft(commandName));
+    setSlashIndex(0);
+    textareaRef.current?.focus();
+  }
+
   async function handleEditResend(message: MessageApiModel): Promise<void> {
     if (!activeSessionId || sending) {
       return;
@@ -1210,8 +1217,7 @@ export function App(): ReactElement {
       const selected = enabledSlashMatches[boundedSlashIndex];
       if (selected) {
         event.preventDefault();
-        setPrompt(`/${selected.name}`);
-        setSlashIndex(0);
+        fillSlashCommand(selected.name);
       }
       return;
     }
@@ -1219,8 +1225,7 @@ export function App(): ReactElement {
       const selected = enabledSlashMatches[boundedSlashIndex];
       if (selected) {
         event.preventDefault();
-        setPrompt("");
-        void executeSlashCommand(selected.name);
+        fillSlashCommand(selected.name);
       }
     }
   }
@@ -1968,8 +1973,7 @@ export function App(): ReactElement {
                           if (command.disabled) {
                             return;
                           }
-                          setPrompt("");
-                          void executeSlashCommand(command.name);
+                          fillSlashCommand(command.name);
                         }}
                       >
                         <span className="slash-command-name">/{command.name}</span>

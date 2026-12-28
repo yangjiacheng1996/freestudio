@@ -36,6 +36,10 @@ export function slashCommandQuery(prompt: string): string | null {
   return rest.toLowerCase();
 }
 
+export function slashCommandDraft(name: string): string {
+  return `/${name} `;
+}
+
 export function filterSlashCommands(query: string | null): SlashCommandDefinition[] {
   if (query === null) {
     return [];
