@@ -1,2 +1,2 @@
 # freestudio
-freestudio, a super agent that integrates a ReAct agent with a RAG-based memory system
+freestudio, a lightweight React coding agent focused on file operations, grep/regex search, keyword search, and shell execution

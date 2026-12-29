@@ -8,7 +8,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 5
 
 
 class SchemaVersionError(RuntimeError):
@@ -272,102 +272,6 @@ CREATE INDEX IF NOT EXISTS idx_workspace_snapshots_session
 """
 
 
-MIGRATION_V6 = """
-CREATE TABLE IF NOT EXISTS knowledge_bases (
-  id TEXT PRIMARY KEY,
-  name TEXT NOT NULL,
-  name_key TEXT NOT NULL UNIQUE,
-  scope TEXT NOT NULL DEFAULT 'global' CHECK (scope IN ('global', 'agent')),
-  owner_agent_id TEXT REFERENCES agents(id) ON DELETE CASCADE,
-  description TEXT NOT NULL DEFAULT '',
-  embedding_model_pk TEXT REFERENCES models(id) ON DELETE SET NULL,
-  embedding_dimension INTEGER,
-  allow_remote_embedding INTEGER NOT NULL DEFAULT 0,
-  chunk_size INTEGER NOT NULL DEFAULT 800 CHECK (chunk_size >= 100),
-  chunk_overlap INTEGER NOT NULL DEFAULT 120 CHECK (chunk_overlap >= 0),
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS rag_documents (
-  id TEXT PRIMARY KEY,
-  kb_id TEXT NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
-  title TEXT NOT NULL,
-  filename TEXT NOT NULL,
-  mime_type TEXT NOT NULL DEFAULT '',
-  source_type TEXT NOT NULL DEFAULT 'upload',
-  source_note_id TEXT,
-  stored_path TEXT NOT NULL DEFAULT '',
-  size_bytes INTEGER NOT NULL DEFAULT 0,
-  checksum TEXT NOT NULL DEFAULT '',
-  status TEXT NOT NULL DEFAULT 'ready',
-  error TEXT,
-  chunk_count INTEGER NOT NULL DEFAULT 0,
-  metadata_json TEXT NOT NULL DEFAULT '{}',
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_rag_documents_kb ON rag_documents(kb_id);
-
-CREATE TABLE IF NOT EXISTS rag_chunks (
-  id TEXT PRIMARY KEY,
-  kb_id TEXT NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
-  document_id TEXT NOT NULL REFERENCES rag_documents(id) ON DELETE CASCADE,
-  chunk_index INTEGER NOT NULL,
-  content TEXT NOT NULL,
-  char_start INTEGER NOT NULL DEFAULT 0,
-  char_end INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL,
-  UNIQUE(document_id, chunk_index)
-);
-
-CREATE INDEX IF NOT EXISTS idx_rag_chunks_kb ON rag_chunks(kb_id);
-CREATE INDEX IF NOT EXISTS idx_rag_chunks_document ON rag_chunks(document_id, chunk_index);
-
-CREATE VIRTUAL TABLE IF NOT EXISTS rag_chunks_fts USING fts5(
-  chunk_id UNINDEXED,
-  content,
-  tokenize='trigram'
-);
-
-CREATE TABLE IF NOT EXISTS rag_embeddings (
-  chunk_id TEXT NOT NULL REFERENCES rag_chunks(id) ON DELETE CASCADE,
-  kb_id TEXT NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
-  model_pk TEXT NOT NULL,
-  dimension INTEGER NOT NULL,
-  vector BLOB NOT NULL,
-  created_at TEXT NOT NULL,
-  PRIMARY KEY (chunk_id, model_pk)
-);
-
-CREATE INDEX IF NOT EXISTS idx_rag_embeddings_kb_model
-  ON rag_embeddings(kb_id, model_pk);
-
-CREATE TABLE IF NOT EXISTS rag_agent_mounts (
-  agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
-  kb_id TEXT NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
-  created_at TEXT NOT NULL,
-  PRIMARY KEY (agent_id, kb_id)
-);
-
-CREATE INDEX IF NOT EXISTS idx_rag_agent_mounts_agent ON rag_agent_mounts(agent_id);
-"""
-
-
-MIGRATION_V7 = """
-ALTER TABLE knowledge_bases ADD COLUMN retrieval_strategy TEXT NOT NULL DEFAULT 'keyword'
-  CHECK (retrieval_strategy IN ('keyword', 'semantic', 'hybrid'));
-ALTER TABLE knowledge_bases ADD COLUMN parser_strategy TEXT NOT NULL DEFAULT 'auto'
-  CHECK (parser_strategy IN ('auto', 'text', 'markdown', 'html', 'pdf', 'docx'));
-ALTER TABLE knowledge_bases ADD COLUMN reranker_model_pk TEXT REFERENCES models(id)
-  ON DELETE SET NULL;
-ALTER TABLE knowledge_bases ADD COLUMN allow_remote_reranker INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE knowledge_bases ADD COLUMN candidate_k INTEGER NOT NULL DEFAULT 20
-  CHECK (candidate_k >= 5 AND candidate_k <= 100);
-"""
-
-
 class Database:
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -375,20 +279,6 @@ class Database:
         self._lock = threading.RLock()
         self.conn = sqlite3.connect(path, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
-        self.vector_enabled = False
-        try:
-            import sqlite_vec
-
-            self.conn.enable_load_extension(True)
-            sqlite_vec.load(self.conn)
-            self.conn.enable_load_extension(False)
-            self.vector_enabled = True
-        except Exception:
-            try:
-                self.conn.enable_load_extension(False)
-            except Exception:
-                pass
-            self.vector_enabled = False
         with self._lock:
             self.conn.execute("PRAGMA journal_mode=WAL")
             self.conn.execute("PRAGMA foreign_keys=ON")
@@ -422,64 +312,33 @@ class Database:
                     f"数据库 schemaVersion={current} 高于当前 runtime 支持的 "
                     f"{SCHEMA_VERSION}，请升级应用"
                 )
-            if current == SCHEMA_VERSION:
-                return SCHEMA_VERSION
-            backup_path = self.path.with_name(self.path.name + ".migration-backup")
-            backup_path.unlink(missing_ok=True)
-            backup_conn = sqlite3.connect(backup_path)
-            try:
-                conn.backup(backup_conn)
-            finally:
-                backup_conn.close()
-            try:
-                if current == 0:
-                    conn.executescript(MIGRATION_V1)
-                    current = 1
-                if current == 1:
-                    conn.executescript(MIGRATION_V2)
-                    current = 2
-                if current == 2:
-                    conn.executescript(MIGRATION_V3)
-                    current = 3
-                if current == 3:
-                    conn.executescript(MIGRATION_V4)
-                    current = 4
-                if current == 4:
-                    conn.executescript(MIGRATION_V5)
-                    current = 5
-                if current == 5:
-                    conn.executescript(MIGRATION_V6)
-                    current = 6
-                if current == 6:
-                    conn.executescript(MIGRATION_V7)
-                    current = 7
-                if current != SCHEMA_VERSION:
-                    raise SchemaVersionError(
-                        f"无法从数据库 schemaVersion={current} 迁移到 {SCHEMA_VERSION}"
-                    )
-                row = conn.execute(
-                    "SELECT value FROM schema_meta WHERE key='schemaVersion'"
-                ).fetchone()
-                if row is None or int(row["value"]) != SCHEMA_VERSION:
-                    conn.execute(
-                        "INSERT OR REPLACE INTO schema_meta(key, value, updated_at) "
-                        "VALUES('schemaVersion', ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
-                        (str(SCHEMA_VERSION),),
-                    )
-                    conn.commit()
-            except Exception:
-                try:
-                    conn.rollback()
-                except sqlite3.Error:
-                    pass
-                restore_conn = sqlite3.connect(backup_path)
-                try:
-                    restore_conn.backup(conn)
-                finally:
-                    restore_conn.close()
-                    backup_path.unlink(missing_ok=True)
-                raise
-            backup_path.unlink(missing_ok=True)
+            if current == 0:
+                conn.executescript(MIGRATION_V1)
+                current = 1
+            if current == 1:
+                conn.executescript(MIGRATION_V2)
+                current = 2
+            if current == 2:
+                conn.executescript(MIGRATION_V3)
+                current = 3
+            if current == 3:
+                conn.executescript(MIGRATION_V4)
+                current = 4
+            if current == 4:
+                conn.executescript(MIGRATION_V5)
+                current = 5
+            if current != SCHEMA_VERSION:
+                raise SchemaVersionError(
+                    f"无法从数据库 schemaVersion={current} 迁移到 {SCHEMA_VERSION}"
+                )
+            row = conn.execute("SELECT value FROM schema_meta WHERE key='schemaVersion'").fetchone()
+            if row is None or int(row["value"]) != SCHEMA_VERSION:
+                conn.execute(
+                    "INSERT OR REPLACE INTO schema_meta(key, value, updated_at) "
+                    "VALUES('schemaVersion', ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+                    (str(SCHEMA_VERSION),),
+                )
+                conn.commit()
             return SCHEMA_VERSION
 
     def close(self) -> None:

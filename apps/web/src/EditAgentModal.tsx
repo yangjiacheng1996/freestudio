@@ -7,7 +7,6 @@ import type {
 } from "@freestudio/core";
 import { useEffect, useState, type FormEvent, type ReactElement } from "react";
 
-import { AgentKnowledgePanel } from "./AgentKnowledgePanel";
 import { AgentModelPicker } from "./AgentModelPicker";
 import { ExtensionsPage, type ExtensionSection } from "./ExtensionsPage";
 import { FallbackModelOrder } from "./FallbackModelOrder";
@@ -15,7 +14,7 @@ import { Modal } from "./Modal";
 import { ToolPermissionsPage } from "./ToolPermissionsPage";
 import { WorkspaceField } from "./WorkspaceField";
 
-export type AgentEditTab = "basic" | "permissions" | "extensions" | "knowledge";
+export type AgentEditTab = "basic" | "permissions" | "extensions";
 
 interface EditAgentModalProps {
   client: RuntimeClient;
@@ -176,7 +175,6 @@ export function EditAgentModal({
         {(
           [
             ["basic", "基础配置", "extension-tab-custom"],
-            ["knowledge", "知识库", "extension-tab-mcp"],
             ["permissions", "工具权限", "extension-tab-templates"],
             ["extensions", "工具扩展", "extension-tab-skills"],
           ] as Array<[AgentEditTab, string, string]>
@@ -316,16 +314,6 @@ export function EditAgentModal({
           </div>
         </form>
         )
-      ) : null}
-      {activeTab === "knowledge" ? (
-        <div className="agent-edit-embedded">
-          <AgentKnowledgePanel client={client} agent={agent} />
-          <div className="modal-actions">
-            <button type="button" className="secondary" onClick={onCancel}>
-              关闭
-            </button>
-          </div>
-        </div>
       ) : null}
       {activeTab === "permissions" ? (
         <div className="agent-edit-embedded">

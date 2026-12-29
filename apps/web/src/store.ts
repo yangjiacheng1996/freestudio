@@ -11,7 +11,6 @@ import {
   type ModelApiModel,
   type PromptImageInput,
   type ProviderApiModel,
-  type RagKnowledgeBaseApiModel,
   type RuntimeConnection,
   type SessionApiModel,
   type SessionModelInfoApiModel,
@@ -57,8 +56,6 @@ interface AppState {
   providers: ProviderApiModel[];
   models: ModelApiModel[];
   selectedProviderId: string | null;
-  knowledgeBases: RagKnowledgeBaseApiModel[];
-  selectedKnowledgeBaseId: string | null;
   sessions: SessionApiModel[];
   activeAgentId: string | null;
   activeSessionId: string | null;
@@ -93,8 +90,6 @@ interface AppState {
   refreshAgents(): Promise<void>;
   loadProviders(selectId?: string | null): Promise<void>;
   selectProvider(providerId: string | null): Promise<void>;
-  refreshKnowledgeBases(): Promise<void>;
-  selectKnowledgeBase(kbId: string): void;
   refreshModels(): Promise<void>;
   selectAgent(agentId: string): Promise<void>;
   createAgent(
@@ -141,8 +136,6 @@ export const useAppStore = create<AppState>((set, get) => ({
   providers: [],
   models: [],
   selectedProviderId: null,
-  knowledgeBases: [],
-  selectedKnowledgeBaseId: null,
   sessions: [],
   activeAgentId: null,
   activeSessionId: null,
@@ -175,7 +168,6 @@ export const useAppStore = create<AppState>((set, get) => ({
         error: null,
       });
       await get().refreshAgents();
-      await get().refreshKnowledgeBases();
       return true;
     } catch (error) {
       set({ status: "连接失败", error: formatError(error) });
@@ -237,28 +229,6 @@ export const useAppStore = create<AppState>((set, get) => ({
     } catch (error) {
       set({ error: formatError(error) });
     }
-  },
-
-  async refreshKnowledgeBases() {
-    const { client } = get();
-    if (!client) {
-      return;
-    }
-    try {
-      const knowledgeBases = await client.listKnowledgeBases();
-      const current = get().selectedKnowledgeBaseId;
-      const selected =
-        current && knowledgeBases.some((kb) => kb.id === current)
-          ? current
-          : (knowledgeBases[0]?.id ?? null);
-      set({ knowledgeBases, selectedKnowledgeBaseId: selected, error: null });
-    } catch (error) {
-      set({ error: formatError(error) });
-    }
-  },
-
-  selectKnowledgeBase(kbId) {
-    set({ selectedKnowledgeBaseId: kbId });
   },
 
   async refreshModels() {

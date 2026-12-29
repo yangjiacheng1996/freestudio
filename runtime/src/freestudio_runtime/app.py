@@ -23,14 +23,11 @@ from .db import Database
 from .errors import ApiError
 from .instance import InstanceIdentity, load_or_create_instance
 from .providers import ProviderService
-from .rag import RagService
 from .runner import AgentRunner
 from .schemas import (
     AgentCloneIn,
     AgentCreate,
     AgentDetailOut,
-    AgentKnowledgeBasesOut,
-    AgentKnowledgeBasesUpdateIn,
     AgentOut,
     AgentToolsOut,
     AgentUpdate,
@@ -62,17 +59,6 @@ from .schemas import (
     ProviderOut,
     ProviderTestOut,
     ProviderUpdate,
-    RagDocumentCreateIn,
-    RagDocumentDetailOut,
-    RagDocumentOut,
-    RagDocumentUpdateIn,
-    RagExportOut,
-    RagKnowledgeBaseCreateIn,
-    RagKnowledgeBaseOut,
-    RagKnowledgeBaseUpdateIn,
-    RagReindexOut,
-    RagSearchIn,
-    RagSearchOut,
     ReasoningEffortsOut,
     SessionCreate,
     SessionInterruptOut,
@@ -133,15 +119,9 @@ def _agent_runner(request: Request) -> AgentRunner:
     return runner
 
 
-def _rag_service(request: Request) -> RagService:
-    service: RagService = request.app.state.rag
-    return service
-
-
 ProviderServiceDep = Annotated[ProviderService, Depends(_provider_service)]
 AgentServiceDep = Annotated[AgentService, Depends(_agent_service)]
 AgentRunnerDep = Annotated[AgentRunner, Depends(_agent_runner)]
-RagServiceDep = Annotated[RagService, Depends(_rag_service)]
 
 
 def create_app(
@@ -161,8 +141,7 @@ def create_app(
     providers = ProviderService(db, cipher)
     agents = AgentService(db, paths, cipher)
     agents.seed_builtin_templates()
-    rag = RagService(db, paths, providers)
-    runner = AgentRunner(db, paths, agents, providers, rag=rag)
+    runner = AgentRunner(db, paths, agents, providers)
     auth_guard = AuthGuard(instance_id=identity.instance_id, token=identity.token)
     clipboard_service = LocalClipboard()
     pointer = pointer_path(home_dir)
@@ -180,7 +159,6 @@ def create_app(
     app.state.storage_paths = paths
     app.state.providers = providers
     app.state.agents = agents
-    app.state.rag = rag
     app.state.runner = runner
     app.state.clipboard = clipboard_service
     app.state.auth_guard = auth_guard
@@ -1029,172 +1007,6 @@ def create_app(
         runner_service: AgentRunnerDep,
     ) -> PromptOut:
         return runner_service.resume_interaction(interaction_id, payload)
-
-    @app.get(
-        "/api/v1/rag/knowledge-bases",
-        response_model=list[RagKnowledgeBaseOut],
-        dependencies=[Depends(_require_auth)],
-    )
-    def list_knowledge_bases(
-        rag_service: RagServiceDep,
-        agent_id: str | None = None,
-    ) -> list[RagKnowledgeBaseOut]:
-        return rag_service.list_knowledge_bases(agent_id=agent_id)
-
-    @app.post(
-        "/api/v1/rag/knowledge-bases",
-        response_model=RagKnowledgeBaseOut,
-        status_code=status.HTTP_201_CREATED,
-        dependencies=[Depends(_require_auth)],
-    )
-    def create_knowledge_base(
-        payload: RagKnowledgeBaseCreateIn,
-        rag_service: RagServiceDep,
-    ) -> RagKnowledgeBaseOut:
-        return rag_service.create_knowledge_base(payload)
-
-    @app.get(
-        "/api/v1/rag/knowledge-bases/{kb_id}",
-        response_model=RagKnowledgeBaseOut,
-        dependencies=[Depends(_require_auth)],
-    )
-    def get_knowledge_base(kb_id: str, rag_service: RagServiceDep) -> RagKnowledgeBaseOut:
-        return rag_service.get_knowledge_base(kb_id)
-
-    @app.patch(
-        "/api/v1/rag/knowledge-bases/{kb_id}",
-        response_model=RagKnowledgeBaseOut,
-        dependencies=[Depends(_require_auth)],
-    )
-    def update_knowledge_base(
-        kb_id: str,
-        payload: RagKnowledgeBaseUpdateIn,
-        rag_service: RagServiceDep,
-    ) -> RagKnowledgeBaseOut:
-        return rag_service.update_knowledge_base(kb_id, payload)
-
-    @app.delete(
-        "/api/v1/rag/knowledge-bases/{kb_id}",
-        status_code=status.HTTP_204_NO_CONTENT,
-        dependencies=[Depends(_require_auth)],
-    )
-    def delete_knowledge_base(kb_id: str, rag_service: RagServiceDep) -> Response:
-        rag_service.delete_knowledge_base(kb_id)
-        return Response(status_code=status.HTTP_204_NO_CONTENT)
-
-    @app.get(
-        "/api/v1/rag/knowledge-bases/{kb_id}/documents",
-        response_model=list[RagDocumentOut],
-        dependencies=[Depends(_require_auth)],
-    )
-    def list_rag_documents(kb_id: str, rag_service: RagServiceDep) -> list[RagDocumentOut]:
-        return rag_service.list_documents(kb_id)
-
-    @app.post(
-        "/api/v1/rag/knowledge-bases/{kb_id}/documents",
-        response_model=RagDocumentOut,
-        status_code=status.HTTP_201_CREATED,
-        dependencies=[Depends(_require_auth)],
-    )
-    def create_rag_document(
-        kb_id: str,
-        payload: RagDocumentCreateIn,
-        rag_service: RagServiceDep,
-    ) -> RagDocumentOut:
-        return rag_service.create_document(kb_id, payload)
-
-    @app.get(
-        "/api/v1/rag/knowledge-bases/{kb_id}/documents/{doc_id}",
-        response_model=RagDocumentDetailOut,
-        dependencies=[Depends(_require_auth)],
-    )
-    def get_rag_document(
-        kb_id: str,
-        doc_id: str,
-        rag_service: RagServiceDep,
-    ) -> RagDocumentDetailOut:
-        return rag_service.get_document(kb_id, doc_id)
-
-    @app.patch(
-        "/api/v1/rag/knowledge-bases/{kb_id}/documents/{doc_id}",
-        response_model=RagDocumentDetailOut,
-        dependencies=[Depends(_require_auth)],
-    )
-    def update_rag_document(
-        kb_id: str,
-        doc_id: str,
-        payload: RagDocumentUpdateIn,
-        rag_service: RagServiceDep,
-    ) -> RagDocumentDetailOut:
-        return rag_service.update_document(kb_id, doc_id, payload)
-
-    @app.delete(
-        "/api/v1/rag/knowledge-bases/{kb_id}/documents/{doc_id}",
-        status_code=status.HTTP_204_NO_CONTENT,
-        dependencies=[Depends(_require_auth)],
-    )
-    def delete_rag_document(kb_id: str, doc_id: str, rag_service: RagServiceDep) -> Response:
-        rag_service.delete_document(kb_id, doc_id)
-        return Response(status_code=status.HTTP_204_NO_CONTENT)
-
-    @app.post(
-        "/api/v1/rag/knowledge-bases/{kb_id}/documents/{doc_id}/reindex",
-        response_model=RagDocumentOut,
-        dependencies=[Depends(_require_auth)],
-    )
-    def reindex_rag_document(
-        kb_id: str,
-        doc_id: str,
-        rag_service: RagServiceDep,
-    ) -> RagDocumentOut:
-        return rag_service.reindex_document(kb_id, doc_id)
-
-    @app.post(
-        "/api/v1/rag/knowledge-bases/{kb_id}/reindex",
-        response_model=RagReindexOut,
-        dependencies=[Depends(_require_auth)],
-    )
-    def reindex_knowledge_base(kb_id: str, rag_service: RagServiceDep) -> RagReindexOut:
-        return rag_service.reindex_knowledge_base(kb_id)
-
-    @app.get(
-        "/api/v1/rag/knowledge-bases/{kb_id}/export",
-        response_model=RagExportOut,
-        dependencies=[Depends(_require_auth)],
-    )
-    def export_knowledge_base(kb_id: str, rag_service: RagServiceDep) -> RagExportOut:
-        return rag_service.export_knowledge_base(kb_id)
-
-    @app.post(
-        "/api/v1/rag/search",
-        response_model=RagSearchOut,
-        dependencies=[Depends(_require_auth)],
-    )
-    def search_rag(payload: RagSearchIn, rag_service: RagServiceDep) -> RagSearchOut:
-        return rag_service.search(payload)
-
-    @app.get(
-        "/api/v1/agents/{agent_id}/knowledge-bases",
-        response_model=AgentKnowledgeBasesOut,
-        dependencies=[Depends(_require_auth)],
-    )
-    def get_agent_knowledge_bases(
-        agent_id: str,
-        rag_service: RagServiceDep,
-    ) -> AgentKnowledgeBasesOut:
-        return rag_service.get_agent_knowledge_bases(agent_id)
-
-    @app.put(
-        "/api/v1/agents/{agent_id}/knowledge-bases",
-        response_model=AgentKnowledgeBasesOut,
-        dependencies=[Depends(_require_auth)],
-    )
-    def update_agent_knowledge_bases(
-        agent_id: str,
-        payload: AgentKnowledgeBasesUpdateIn,
-        rag_service: RagServiceDep,
-    ) -> AgentKnowledgeBasesOut:
-        return rag_service.update_agent_knowledge_bases(agent_id, payload.kb_ids)
 
     @app.get("/api/v1/events", dependencies=[Depends(_require_auth)])
     async def events(

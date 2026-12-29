@@ -48,10 +48,6 @@ class StoragePaths:
         return self.root / "notes"
 
     @property
-    def rag(self) -> Path:
-        return self.root / "rag"
-
-    @property
     def data(self) -> Path:
         return self.root / "data"
 
@@ -78,7 +74,6 @@ class StoragePaths:
             self.agents,
             self.memory,
             self.notes,
-            self.rag,
             self.data,
             self.logs,
             self.cache,

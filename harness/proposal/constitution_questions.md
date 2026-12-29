@@ -1,3 +1,5 @@
+> **范围更新（2026-12-29）**：RAG、知识库和笔记相关问题已被条款 X 取代，本文仅保留历史背景。
+
 # freestudio 宪法（AGENTS.md）待澄清问题清单
 
 > 基于 `harness/proposal/why_this_project.md` 生成，共 100 个问题。

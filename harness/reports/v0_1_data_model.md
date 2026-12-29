@@ -211,9 +211,9 @@
 - 字段规划：id、agent_id、cron（五段式）、timezone、prompt、enabled、next_run_at、last_run_at、last_status、created_at/updated_at。
 - 数据模型与约束先预留，API/调度在后续里程碑实现。
 
-### 2.14 记忆/笔记表
-- RAG 首版（schemaVersion 7）已新增 `knowledge_bases`、`rag_documents`、`rag_chunks`、`rag_chunks_fts`（FTS5 trigram）、`rag_embeddings`（sqlite-vec 距离函数）、`rag_agent_mounts`；知识库另有 `retrieval_strategy`、`parser_strategy`、`reranker_model_pk`、`allow_remote_reranker`、`candidate_k` 等字段；源文档文件存放于存储根固定 `rag/` 目录，详见 `rag_mvp_strategy.md` 与 `rag_reranker_ui_update.md`；
-- 笔记表（`notes` 等）与 `store_items` 仍留待 NOTE-01 与记忆 Store 阶段实现。
+### 2.14 记忆/笔记表（已取消）
+- 当前项目不实现 RAG 知识库、向量检索或笔记表，不引入 `knowledge_bases`、`documents`、`chunks`、`embeddings` 或 FTS5 RAG 索引；
+- Store 命名空间数据仅作为 runtime 内部结构化状态，不作为 RAG 或笔记功能。
 
 ## 3. Checkpoint 与持久化
 
@@ -231,6 +231,6 @@
 ## 5. Agent 独立导出包中的 SQLite 数据
 
 - 默认定义包不含运行时 SQLite；需要完整迁移时，在用户显式勾选后从主库按 `agent_id` 以只读事务/一致性快照导出 `data/agent.sqlite3`。
-- 导出范围（按选择）：`sessions`、`messages`、`runs`、`events`、`tool_calls`、`interactions`、该 Agent 的 Store 命名空间数据、Agent 私有知识库相关表、默认工作区（可选）；
-- 不导出：全局笔记、全局知识库、凭据密钥、Runtime 全局配置；FTS5/sqlite-vec 索引不原样导出，导入后重建。
+- 导出范围（按选择）：`sessions`、`messages`、`runs`、`events`、`tool_calls`、`interactions`、该 Agent 的 Store 命名空间数据、默认工作区（可选）；
+- 不导出：RAG 知识库、笔记、凭据密钥、Runtime 全局配置及相关检索索引。
 - 导入：校验 `manifest.json` 格式版本与 `schemaVersion`；安全解压 Agent 目录到 `agents/<id>/`；`agent.sqlite3` 在单一事务中校验并合并进 `data/freestudio.db`；ID 冲突重映射并记录映射，禁止覆盖其他 Agent；完成后清理临时 `agent.sqlite3`。

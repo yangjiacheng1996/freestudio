@@ -22,7 +22,6 @@ const KNOWN_RENDER_TYPES = new Set([
   "browser",
   "subagent",
   "interaction",
-  "rag",
   "generic",
 ]);
 

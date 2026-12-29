@@ -1,3 +1,5 @@
+> **范围更新（2026-12-29）**：`kb_*` 与 `notes_*` 工具已取消，不作为 freestudio 当前实现依据；本文仅保留上游中间件调研历史。
+
 # freechain 中间件与工具清单调研报告
 
 > 调研对象：本地 `/home/ctyun/workspace/github/freechain`（freechain 0.1.2，Python ≥ 3.11）
