@@ -71,6 +71,7 @@ export class BrowserHost {
       width: 1100,
       height: 800,
       title: "freestudio 浏览器",
+      autoHideMenuBar: true,
       webPreferences: {
         contextIsolation: true,
         sandbox: true,
@@ -78,6 +79,7 @@ export class BrowserHost {
         webviewTag: false,
       },
     });
+    window.removeMenu();
     const address = new WebContentsView({
       webPreferences: {
         preload: path.join(__dirname, "browser_controller_preload.js"),

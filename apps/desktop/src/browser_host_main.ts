@@ -1,6 +1,6 @@
 import fs from "node:fs";
 
-import { app } from "electron";
+import { app, Menu } from "electron";
 
 import { BrowserHost, createBrowserHostServer } from "./browser_host";
 
@@ -9,6 +9,8 @@ const readyPath = process.env.FREESTUDIO_BROWSER_HOST_READY || "";
 if (!token) {
   throw new Error("FREESTUDIO_BROWSER_HOST_TOKEN is required");
 }
+
+Menu.setApplicationMenu(null);
 
 const host = new BrowserHost();
 host.registerControllerIpc();

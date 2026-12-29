@@ -13,6 +13,7 @@ import {
   clipboard,
   dialog,
   ipcMain,
+  Menu,
   shell,
   type OpenDialogOptions,
 } from "electron";
@@ -34,6 +35,8 @@ let connectionPromise: Promise<RuntimeConnection> | null = null;
 let bridgeServer: http.Server | null = null;
 let bridgePort = 0;
 const bridgeToken = randomBytes(32).toString("hex");
+Menu.setApplicationMenu(null);
+
 const browserHost = new BrowserHost();
 browserHost.registerControllerIpc();
 
@@ -248,6 +251,7 @@ function createWindow(): void {
   const window = new BrowserWindow({
     width: 1280,
     height: 800,
+    autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
@@ -256,6 +260,7 @@ function createWindow(): void {
       webviewTag: false,
     },
   });
+  window.removeMenu();
 
   window.webContents.setWindowOpenHandler(({ url }) => {
     void shell.openExternal(url);
