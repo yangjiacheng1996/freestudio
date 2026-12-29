@@ -8,7 +8,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 
 class SchemaVersionError(RuntimeError):
@@ -355,6 +355,19 @@ CREATE INDEX IF NOT EXISTS idx_rag_agent_mounts_agent ON rag_agent_mounts(agent_
 """
 
 
+MIGRATION_V7 = """
+ALTER TABLE knowledge_bases ADD COLUMN retrieval_strategy TEXT NOT NULL DEFAULT 'keyword'
+  CHECK (retrieval_strategy IN ('keyword', 'semantic', 'hybrid'));
+ALTER TABLE knowledge_bases ADD COLUMN parser_strategy TEXT NOT NULL DEFAULT 'auto'
+  CHECK (parser_strategy IN ('auto', 'text', 'markdown', 'html', 'pdf', 'docx'));
+ALTER TABLE knowledge_bases ADD COLUMN reranker_model_pk TEXT REFERENCES models(id)
+  ON DELETE SET NULL;
+ALTER TABLE knowledge_bases ADD COLUMN allow_remote_reranker INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE knowledge_bases ADD COLUMN candidate_k INTEGER NOT NULL DEFAULT 20
+  CHECK (candidate_k >= 5 AND candidate_k <= 100);
+"""
+
+
 class Database:
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -437,6 +450,9 @@ class Database:
                 if current == 5:
                     conn.executescript(MIGRATION_V6)
                     current = 6
+                if current == 6:
+                    conn.executescript(MIGRATION_V7)
+                    current = 7
                 if current != SCHEMA_VERSION:
                     raise SchemaVersionError(
                         f"无法从数据库 schemaVersion={current} 迁移到 {SCHEMA_VERSION}"

@@ -3775,3 +3775,47 @@ button.secondary.danger {
     max-height: none;
   }
 }
+
+/* Knowledge base management mirrors agent management ---------------- */
+.knowledge-page {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.knowledge-sidebar-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.knowledge-row .list-item {
+  min-width: 0;
+}
+
+.knowledge-row .list-item span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.knowledge-row .list-item small {
+  flex: 0 0 auto;
+}
+
+.form-row-three {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.55rem;
+}
+
+.delete-knowledge-base-form code {
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 700px) {
+  .form-row-three {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

@@ -212,7 +212,7 @@
 - 数据模型与约束先预留，API/调度在后续里程碑实现。
 
 ### 2.14 记忆/笔记表
-- RAG 首版（schemaVersion 6）已新增 `knowledge_bases`、`rag_documents`、`rag_chunks`、`rag_chunks_fts`（FTS5 trigram）、`rag_embeddings`（sqlite-vec 距离函数）、`rag_agent_mounts`；源文档文件存放于存储根固定 `rag/` 目录，详见 `rag_mvp_strategy.md`；
+- RAG 首版（schemaVersion 7）已新增 `knowledge_bases`、`rag_documents`、`rag_chunks`、`rag_chunks_fts`（FTS5 trigram）、`rag_embeddings`（sqlite-vec 距离函数）、`rag_agent_mounts`；知识库另有 `retrieval_strategy`、`parser_strategy`、`reranker_model_pk`、`allow_remote_reranker`、`candidate_k` 等字段；源文档文件存放于存储根固定 `rag/` 目录，详见 `rag_mvp_strategy.md` 与 `rag_reranker_ui_update.md`；
 - 笔记表（`notes` 等）与 `store_items` 仍留待 NOTE-01 与记忆 Store 阶段实现。
 
 ## 3. Checkpoint 与持久化
