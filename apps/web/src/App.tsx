@@ -39,6 +39,7 @@ import { Modal } from "./Modal";
 import { ProviderLogo } from "./ProviderLogo";
 import { RenameSessionModal } from "./RenameSessionModal";
 import { KnowledgePage } from "./KnowledgePage";
+import { KnowledgeSidebar } from "./KnowledgeSidebar";
 import { SettingsPage } from "./SettingsPage";
 import {
   matchSubagentChild,
@@ -1682,6 +1683,8 @@ export function App(): ReactElement {
             ) : null}
           </>
         ) : null}
+
+        {activeView === "knowledge" ? <KnowledgeSidebar client={client} /> : null}
 
         <div
           className="sidebar-resizer"

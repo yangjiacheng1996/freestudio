@@ -115,7 +115,7 @@ export function ToolResultView({
     return (
       <div className="tool-result-render tool-result-rag">
         <span className="tool-call-label">
-          知识库检索{mode ? ` · ${mode === "semantic" ? "语义" : "关键词"}` : ""}
+          知识库检索{mode ? ` · ${mode === "semantic" ? "语义" : mode === "hybrid" ? "混合 + Reranker" : "关键词"}` : ""}
           {query ? ` · ${query}` : ""}
         </span>
         {data ? (

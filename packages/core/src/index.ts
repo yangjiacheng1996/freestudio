@@ -479,6 +479,8 @@ export interface RagKnowledgeBaseApiModel {
   scope: "global" | "agent";
   owner_agent_id: string | null;
   description: string;
+  retrieval_strategy: "keyword" | "semantic" | "hybrid";
+  parser_strategy: "auto" | "text" | "markdown" | "html" | "pdf" | "docx";
   embedding_model_pk: string | null;
   embedding_model_id: string | null;
   embedding_model_name: string | null;
@@ -486,9 +488,17 @@ export interface RagKnowledgeBaseApiModel {
   embedding_provider_name: string | null;
   embedding_provider_is_local: boolean;
   embedding_dimension: number | null;
+  reranker_model_pk: string | null;
+  reranker_model_id: string | null;
+  reranker_model_name: string | null;
+  reranker_provider_id: string | null;
+  reranker_provider_name: string | null;
+  reranker_provider_is_local: boolean;
   allow_remote_embedding: boolean;
+  allow_remote_reranker: boolean;
   chunk_size: number;
   chunk_overlap: number;
+  candidate_k: number;
   document_count: number;
   chunk_count: number;
   mounted_agent_ids: string[];
@@ -503,19 +513,29 @@ export interface CreateKnowledgeBaseInput {
   scope?: "global" | "agent";
   owner_agent_id?: string | null;
   description?: string;
+  retrieval_strategy?: "keyword" | "semantic" | "hybrid";
+  parser_strategy?: "auto" | "text" | "markdown" | "html" | "pdf" | "docx";
   embedding_model_pk?: string | null;
+  reranker_model_pk?: string | null;
   chunk_size?: number;
   chunk_overlap?: number;
+  candidate_k?: number;
   allow_remote_embedding?: boolean;
+  allow_remote_reranker?: boolean;
 }
 
 export interface UpdateKnowledgeBaseInput {
   name?: string;
   description?: string;
+  retrieval_strategy?: "keyword" | "semantic" | "hybrid";
+  parser_strategy?: "auto" | "text" | "markdown" | "html" | "pdf" | "docx";
   embedding_model_pk?: string | null;
+  reranker_model_pk?: string | null;
   chunk_size?: number;
   chunk_overlap?: number;
+  candidate_k?: number;
   allow_remote_embedding?: boolean;
+  allow_remote_reranker?: boolean;
 }
 
 export interface RagDocumentApiModel {
@@ -584,7 +604,7 @@ export interface RagSearchResultApiModel {
 
 export interface RagSearchApiModel {
   query: string;
-  mode: "keyword" | "semantic";
+  mode: "keyword" | "semantic" | "hybrid";
   results: RagSearchResultApiModel[];
   total: number;
   warnings: string[];
@@ -1197,7 +1217,7 @@ export class RuntimeClient {
 
   async searchRag(input: {
     query: string;
-    mode?: "keyword" | "semantic";
+    mode?: "keyword" | "semantic" | "hybrid";
     kb_ids?: string[];
     agent_id?: string | null;
     top_k?: number;
