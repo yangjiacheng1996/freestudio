@@ -807,6 +807,10 @@ class AgentService:
         skills_dir.mkdir(parents=True, exist_ok=True)
         agent_tools_dir(agent_dir)
         config = dict(template_config)
+        # New agents use the novice-friendly standard preset by default,
+        # regardless of the source template's permission defaults.
+        config["permission"] = {"preset": "standard", "rules": []}
+        config.pop("tool_permission", None)
         config.update(
             {
                 "id": agent_id,

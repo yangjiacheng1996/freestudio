@@ -75,3 +75,8 @@ Web/GUI 是全功能端，不能把浏览器能力限定为 Electron Desktop 或
 - 新增 `deb` / `rpm` Linux 打包目标，使用 electron-builder 内置安装后脚本：无用户命名空间时自动执行 `chmod 4755`，支持用户命名空间时使用 `0755`，并附带 AppArmor profile；小白用户不需要手动执行 `chown/chmod` 或关闭 sandbox。
 - 新增 `scripts/prepare-linux-runtime.sh`，通过 uv 准备自包含 Python 3.12 runtime，并解析真实路径避免把开发机符号链接打进安装包。
 - 已实际构建 `freestudio-0.1.0-amd64.deb`，检查安装后脚本并从包中解包运行内嵌 `freestudio_runtime info`，验证无开发机 Python 路径依赖。RPM 构建需要 CI 安装 `rpmbuild` 工具。
+
+## 六、Agent 工具权限页面顺序
+
+- 新建 Agent 默认使用 `standard` 预设，自定义模板不能改变这一默认值；已有 Agent 保留用户已保存的预设和例外规则。
+- 工具权限页顺序调整为“预设 → 内置硬红线 → 例外规则”，避免例外规则变多时把硬红线挤到页面下方。

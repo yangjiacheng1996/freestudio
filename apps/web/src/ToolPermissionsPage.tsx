@@ -190,8 +190,27 @@ export function ToolPermissionsPage({
               ))}
             </div>
             <p className="hint">
-              不可逆操作（删除、移动等）始终需要主会话人工审批，不提供“始终允许”；子智能体继承父会话的预设与规则。
+              新建 Agent 默认使用“标准”；已有 Agent 保留已保存的预设和例外规则。不可逆操作（删除、移动等）始终需要主会话人工审批，不提供“始终允许”；子智能体继承父会话的预设与规则。
             </p>
+          </section>
+
+          <section className="settings-panel">
+            <h3>内置硬红线（只读）</h3>
+            <p className="hint">
+              硬红线最后执行且只能收紧，预设、例外规则与已保存的“始终允许”规则都不能绕过。
+            </p>
+            <div className="permission-guardrail-list">
+              {guardrails.map((rule) => (
+                <div
+                  className="permission-guardrail-row"
+                  key={`${rule.action}-${rule.resource}-${rule.effect}`}
+                >
+                  <span className="permission-tool-name">{rule.action}</span>
+                  <span className="permission-guardrail-resource">{rule.resource}</span>
+                  <span className="badge">{rule.effect}</span>
+                </div>
+              ))}
+            </div>
           </section>
 
           <section className="settings-panel">
@@ -269,25 +288,6 @@ export function ToolPermissionsPage({
               <button type="button" className="secondary" onClick={addRule}>
                 添加例外规则
               </button>
-            </div>
-          </section>
-
-          <section className="settings-panel">
-            <h3>内置硬红线（只读）</h3>
-            <p className="hint">
-              硬红线最后执行且只能收紧，预设、例外规则与已保存的“始终允许”规则都不能绕过。
-            </p>
-            <div className="permission-guardrail-list">
-              {guardrails.map((rule) => (
-                <div
-                  className="permission-guardrail-row"
-                  key={`${rule.action}-${rule.resource}-${rule.effect}`}
-                >
-                  <span className="permission-tool-name">{rule.action}</span>
-                  <span className="permission-guardrail-resource">{rule.resource}</span>
-                  <span className="badge">{rule.effect}</span>
-                </div>
-              ))}
             </div>
           </section>
 
