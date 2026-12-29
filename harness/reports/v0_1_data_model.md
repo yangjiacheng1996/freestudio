@@ -211,9 +211,9 @@
 - 字段规划：id、agent_id、cron（五段式）、timezone、prompt、enabled、next_run_at、last_run_at、last_status、created_at/updated_at。
 - 数据模型与约束先预留，API/调度在后续里程碑实现。
 
-### 2.14 记忆/笔记表（后续模块）
-- 后续按 `three_level_memory.md` 增加 `knowledge_bases`、`documents`、`chunks`、`embeddings`、`store_items`、FTS5 虚表等；
-- v0.1 仅预留迁移空间，不提前实现。
+### 2.14 记忆/笔记表
+- RAG 首版（schemaVersion 6）已新增 `knowledge_bases`、`rag_documents`、`rag_chunks`、`rag_chunks_fts`（FTS5 trigram）、`rag_embeddings`（sqlite-vec 距离函数）、`rag_agent_mounts`；源文档文件存放于存储根固定 `rag/` 目录，详见 `rag_mvp_strategy.md`；
+- 笔记表（`notes` 等）与 `store_items` 仍留待 NOTE-01 与记忆 Store 阶段实现。
 
 ## 3. Checkpoint 与持久化
 

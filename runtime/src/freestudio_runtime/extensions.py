@@ -916,6 +916,8 @@ BUILTIN_TOOL_NAMES: tuple[str, ...] = (
     "browser_screenshot",
     "web_fetch",
     "web_search",
+    "kb_keyword_search",
+    "kb_semantic_search",
 )
 
 _CUSTOM_TOOL_RUNNER = r"""

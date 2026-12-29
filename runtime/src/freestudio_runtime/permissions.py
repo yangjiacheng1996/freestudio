@@ -232,6 +232,8 @@ _PRESET_COMMON_RULES: list[dict[str, str]] = [
     {"action": "web_fetch", "resource": _ANY_KNOWN, "effect": "allow"},
     {"action": "web_search", "resource": _ANY_KNOWN, "effect": "allow"},
     {"action": "browser_snapshot", "resource": "*", "effect": "allow"},
+    {"action": "kb_keyword_search", "resource": _ANY_KNOWN, "effect": "allow"},
+    {"action": "kb_semantic_search", "resource": _ANY_KNOWN, "effect": "allow"},
     {"action": "shell", "resource": "readonly:*", "effect": "allow"},
 ]
 
@@ -940,6 +942,12 @@ def build_analyzers(workspace: Path) -> dict[str, Any]:
             "browser_type": _simple_analyzer("browser_type"),
             "browser_scroll": _simple_analyzer("browser_scroll"),
             "browser_screenshot": _browser_screenshot_analyzer,
+            "kb_keyword_search": _simple_analyzer(
+                "kb_keyword_search", resource_key="query", require_arg=True
+            ),
+            "kb_semantic_search": _simple_analyzer(
+                "kb_semantic_search", resource_key="query", require_arg=True
+            ),
         }
     )
     return analyzers

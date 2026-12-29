@@ -65,6 +65,7 @@ from .permissions import (
 )
 from .providers import ProviderService
 from .questions import FreestudioAskUserQuestionMiddleware, normalize_question_payload
+from .rag import RagService, make_rag_tools
 from .schemas import (
     ContextCompactOut,
     ContextUsageOut,
@@ -209,11 +210,13 @@ class AgentRunner:
         paths: StoragePaths,
         agents: AgentService,
         providers: ProviderService,
+        rag: RagService | None = None,
     ) -> None:
         self.db = db
         self.paths = paths
         self.agents = agents
         self.providers = providers
+        self.rag = rag or RagService(db, paths, providers)
         self._checkpoint_conn = sqlite3.connect(str(db.path), check_same_thread=False)
         saver = SqliteSaver(self._checkpoint_conn).with_registered_types(
             (
@@ -822,9 +825,12 @@ class AgentRunner:
                     hint="\n".join(custom_errors),
                     status_code=422,
                 )
-            tools = [*tools, *custom_tools, *mcp_tools]
+            rag_tools = make_rag_tools(self.rag, agent_id)
+            tools = [*tools, *custom_tools, *mcp_tools, *rag_tools]
             extension_sources.update(custom_sources)
             extension_sources.update(mcp_sources)
+            extension_sources["kb_keyword_search"] = "知识库 · 关键词检索（FTS5 BM25）"
+            extension_sources["kb_semantic_search"] = "知识库 · 语义检索（sqlite-vec）"
             for error in mcp_config_errors:
                 label = f"MCP Server {error.get('server', '')}" if error.get("server") else "MCP"
                 extension_errors.append(f"{label} 配置错误: {error.get('message', '')}")
@@ -1248,6 +1254,13 @@ class AgentRunner:
         elif tool_name in ("glob_search", "grep_search"):
             render_type = "search"
             payload = {"query": args.get("pattern") or "", "content": content}
+        elif tool_name in ("kb_keyword_search", "kb_semantic_search"):
+            render_type = "rag"
+            payload = {
+                "query": args.get("query") or "",
+                "mode": "semantic" if tool_name == "kb_semantic_search" else "keyword",
+                "content": content,
+            }
         elif tool_name in (
             "browser_open",
             "browser_snapshot",
