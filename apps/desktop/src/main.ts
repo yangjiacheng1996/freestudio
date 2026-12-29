@@ -35,6 +35,7 @@ let bridgeServer: http.Server | null = null;
 let bridgePort = 0;
 const bridgeToken = randomBytes(32).toString("hex");
 const browserHost = new BrowserHost();
+browserHost.registerControllerIpc();
 
 function projectRoot(): string {
   return path.resolve(__dirname, "../../..");
@@ -270,9 +271,7 @@ void app.whenReady().then(async () => {
   });
   ipcMain.handle("freestudio:get-connection", () => ensureRuntimeConnection());
   ipcMain.handle("freestudio:open-browser", () => {
-    const window = browserHost.ensureWindow("default");
-    window.show();
-    window.focus();
+    browserHost.ensure("default");
     return true;
   });
   ipcMain.handle("freestudio:write-clipboard", (_event, text: unknown) => {

@@ -56,7 +56,7 @@ Web/GUI 是全功能端，不能把浏览器能力限定为 Electron Desktop 或
 
 ## 三、自动使用方式
 
-- 在 Web 或 Desktop 选择会话后点击左侧栏“浏览器”，runtime 自动启动本地 Electron Chromium 并打开当前会话的空白窗口，不显示手动配对码。
+- 在 Web 或 Desktop 选择会话后点击左侧栏“浏览器”，runtime 自动启动本地 Electron Chromium，并打开当前会话的地址栏窗口；用户可输入 http(s) 网址，主进程校验后直接打开，不显示手动配对码。
 - 智能体调用 `browser_open` 时自动启动或复用宿主，直接打开 Electron Chromium；后续 snapshot/click/type/scroll/screenshot 直接操作当前会话窗口。
 - 可选扩展模式仍支持多会话 owned tabs，但不是打开 Chrome 的必经流程。
 - 内嵌聊天面板、handoff、录制和 network/console 捕获留作后续演进。

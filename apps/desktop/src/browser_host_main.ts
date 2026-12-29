@@ -11,6 +11,7 @@ if (!token) {
 }
 
 const host = new BrowserHost();
+host.registerControllerIpc();
 const server = createBrowserHostServer(host, token);
 
 void app.whenReady().then(async () => {

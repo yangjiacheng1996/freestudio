@@ -1,10 +1,58 @@
 import http from "node:http";
+import path from "node:path";
 
-import { BrowserWindow } from "electron";
+import { BrowserWindow, ipcMain } from "electron";
+
+const CONTROLLER_HTML = `<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>freestudio 地址</title>
+    <style>
+      body { font-family: sans-serif; margin: 16px; color: #1f2937; }
+      .row { display: flex; gap: 8px; }
+      input { flex: 1; padding: 8px; box-sizing: border-box; }
+      button { padding: 8px 16px; cursor: pointer; }
+      #status { margin-top: 8px; color: #64748b; font-size: 12px; }
+    </style>
+  </head>
+  <body>
+    <div class="row">
+      <input id="url" type="url" placeholder="http://localhost:5173/" aria-label="网址" />
+      <button id="open" type="button">打开</button>
+    </div>
+    <div id="status" role="status">输入 http(s) 网址后点击打开</div>
+    <script>
+      const input = document.querySelector("#url");
+      const button = document.querySelector("#open");
+      const status = document.querySelector("#status");
+      async function openPage() {
+        button.disabled = true;
+        status.textContent = "正在打开...";
+        try {
+          const result = await window.freestudioBrowser.navigate(input.value);
+          if (!result.ok) throw new Error(result.error || "打开失败");
+          status.textContent = "已打开";
+        } catch (error) {
+          status.textContent = error instanceof Error ? error.message : String(error);
+        } finally {
+          button.disabled = false;
+        }
+      }
+      button.addEventListener("click", () => void openPage());
+      input.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") void openPage();
+      });
+    </script>
+  </body>
+</html>`;
 
 /** A session-scoped Electron Chromium host that can run in the desktop app or a helper process. */
 export class BrowserHost {
   private readonly windows = new Map<string, BrowserWindow>();
+  private readonly controllers = new Map<string, BrowserWindow>();
+  private readonly controllerSessions = new Map<number, string>();
 
   ensureWindow(sessionId = "default"): BrowserWindow {
     const existing = this.windows.get(sessionId);
@@ -39,7 +87,69 @@ export class BrowserHost {
     return window;
   }
 
+  ensure(sessionId = "default"): BrowserWindow {
+    const window = this.ensureWindow(sessionId);
+    const controller = this.ensureController(sessionId);
+    window.show();
+    controller.show();
+    controller.focus();
+    return window;
+  }
+
+  private ensureController(sessionId: string): BrowserWindow {
+    const existing = this.controllers.get(sessionId);
+    if (existing && !existing.isDestroyed()) {
+      return existing;
+    }
+    const window = new BrowserWindow({
+      width: 720,
+      height: 120,
+      title: "freestudio 地址",
+      webPreferences: {
+        preload: path.join(__dirname, "browser_controller_preload.js"),
+        contextIsolation: true,
+        sandbox: true,
+        nodeIntegration: false,
+        webviewTag: false,
+      },
+    });
+    window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    this.controllers.set(sessionId, window);
+    this.controllerSessions.set(window.webContents.id, sessionId);
+    window.on("closed", () => {
+      this.controllers.delete(sessionId);
+      this.controllerSessions.delete(window.webContents.id);
+    });
+    void window.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(CONTROLLER_HTML)}`);
+    return window;
+  }
+
+  registerControllerIpc(): void {
+    ipcMain.handle("freestudio:browser-navigate", async (event, url: unknown) => {
+      const sessionId = this.controllerSessions.get(event.sender.id);
+      if (!sessionId) {
+        return { ok: false, error: "invalid browser controller" };
+      }
+      if (typeof url !== "string" || !url.trim()) {
+        return { ok: false, error: "请输入网址" };
+      }
+      try {
+        await this.handle("open", { url: url.trim(), sessionId });
+        return { ok: true };
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error) };
+      }
+    });
+  }
+
   close(): void {
+    for (const window of this.controllers.values()) {
+      if (!window.isDestroyed()) {
+        window.close();
+      }
+    }
+    this.controllers.clear();
+    this.controllerSessions.clear();
     for (const window of this.windows.values()) {
       if (!window.isDestroyed()) {
         window.close();
@@ -159,8 +269,7 @@ export class BrowserHost {
     const window = this.ensureWindow(sessionId);
     switch (action) {
       case "ensure":
-        window.show();
-        window.focus();
+        this.ensure(sessionId);
         return { sessionId };
       case "open": {
         const url = this.stringParam(params, "url");
