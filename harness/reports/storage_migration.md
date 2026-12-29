@@ -6,7 +6,7 @@
 
 - 在 `runtime/src/freestudio_runtime/storage_migration.py` 实现单一存储根目录迁移服务。
 - 新增 authenticated API：`POST /api/v1/storage/migrate`。
-- 在模型管理页顶部加入“存储与安全”面板，用于查看当前目录、输入目标路径、选择非空目录处理策略并发起迁移。
+- 在左侧导航新增独立的“存储与安全”入口，用于查看当前目录、输入目标路径、选择非空目录处理策略并发起迁移；已实际点击验证面板可见。
 - 迁移成功后返回 `restartRequired: true`，前端提示用户重启 runtime；不假装当前进程已经完成热切换。
 
 ## 安全与可靠性
