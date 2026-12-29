@@ -197,6 +197,22 @@ class TemplateUpdateIn(ApiModel):
     config: dict[str, Any] | None = None
 
 
+class AgentExportOut(ApiModel):
+    filename: str
+    package_base64: str
+    manifest: dict[str, Any]
+
+
+class AgentImportIn(ApiModel):
+    package_base64: str = Field(min_length=1, max_length=140_000_000)
+
+
+class AgentImportCheckOut(ApiModel):
+    agentName: str
+    conflictAgentId: str | None = None
+    conflictAgentName: str | None = None
+
+
 class AgentCloneIn(ApiModel):
     name: str = Field(min_length=1, max_length=128)
 
@@ -332,6 +348,11 @@ class AgentOut(ApiModel):
     enabled: bool
     created_at: str
     updated_at: str
+
+
+class AgentImportOut(ApiModel):
+    agent: AgentOut
+    id_mapping: dict[str, Any] = Field(default_factory=dict)
 
 
 class AgentDetailOut(AgentOut):

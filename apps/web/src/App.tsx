@@ -28,6 +28,7 @@ import {
   SLASH_COMMANDS,
 } from "./composerCommands";
 import { resizeComposerTextarea } from "./composerTextarea";
+import { AgentIOSection } from "./AgentIOSection";
 import { CreateAgentModal } from "./CreateAgentModal";
 import { DeleteAgentModal } from "./DeleteAgentModal";
 import { EditAgentModal, type AgentEditTab } from "./EditAgentModal";
@@ -903,6 +904,8 @@ export function App(): ReactElement {
   const [bootstrapAttempt, setBootstrapAttempt] = useState(0);
   const [activeView, setActiveView] = useState<"agents" | "models">("agents");
   const [showCreateAgent, setShowCreateAgent] = useState(false);
+  const [showImportAgent, setShowImportAgent] = useState(false);
+  const [exportAgentId, setExportAgentId] = useState<string | null>(null);
   const [editAgentId, setEditAgentId] = useState<string | null>(null);
   const [editAgentInitialTab, setEditAgentInitialTab] = useState<AgentEditTab>("basic");
   const [editAgentInitialExtensionSection, setEditAgentInitialExtensionSection] =
@@ -1445,6 +1448,7 @@ export function App(): ReactElement {
   const parentSessionId = activeSession?.parent_session_id ?? null;
   const editAgentTarget = agents.find((agent) => agent.id === editAgentId);
   const deleteAgentTarget = agents.find((agent) => agent.id === deleteAgentId);
+  const exportAgentTarget = agents.find((agent) => agent.id === exportAgentId);
   const renameTarget = sessions.find((session) => session.id === renameSessionId);
   const deleteTarget = sessions.find((session) => session.id === deleteSessionId);
   const sessionsDisabled = !activeAgentId;
@@ -1587,6 +1591,14 @@ export function App(): ReactElement {
                       <button
                         type="button"
                         className="icon-button"
+                        title="导出 Agent"
+                        onClick={() => setExportAgentId(agent.id)}
+                      >
+                        导出
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-button"
                         title="编辑 Agent"
                         onClick={() => {
                           setEditAgentInitialTab("basic");
@@ -1609,9 +1621,14 @@ export function App(): ReactElement {
                 ))}
                 {agents.length === 0 ? <p className="hint">暂无 Agent，请先创建。</p> : null}
               </div>
-              <button type="button" onClick={() => setShowCreateAgent(true)}>
-                创建 Agent
-              </button>
+              <div className="modal-actions">
+                <button type="button" onClick={() => setShowCreateAgent(true)}>
+                  创建 Agent
+                </button>
+                <button type="button" className="secondary" onClick={() => setShowImportAgent(true)}>
+                  导入 Agent
+                </button>
+              </div>
             </section>
 
             {activeView === "agents" ? (
@@ -2373,6 +2390,29 @@ export function App(): ReactElement {
             );
           }}
         />
+      ) : null}
+
+      {showImportAgent ? (
+        <Modal title="导入 Agent" onClose={() => setShowImportAgent(false)}>
+          <AgentIOSection
+            client={client}
+            mode="import"
+            onImported={async () => {
+              await refreshAgents();
+              setShowImportAgent(false);
+            }}
+            onConflict={(conflictAgent) => {
+              setEditAgentId(conflictAgent.id);
+              setShowImportAgent(false);
+            }}
+          />
+        </Modal>
+      ) : null}
+
+      {exportAgentTarget ? (
+        <Modal title="导出 Agent" onClose={() => setExportAgentId(null)}>
+          <AgentIOSection client={client} agent={exportAgentTarget} mode="export" />
+        </Modal>
       ) : null}
 
       {editAgentTarget ? (

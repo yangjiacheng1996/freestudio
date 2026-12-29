@@ -56,7 +56,7 @@
 
 ---
 
-## B. 工具扩展：Skills、MCP、自定义工具、模板
+## B. 工具扩展：Skills、MCP、自定义工具、模板 (Done)
 
 ### SKILL-01 Agent Skills 格式与加载
 - 条款：67、68、75
@@ -85,7 +85,7 @@
 
 ---
 
-## C. 模型、权限之外的核心交互能力
+## C. 模型、权限之外的核心交互能力 (Done)
 
 ### MOD-01 模型 fallback 链与会话内临时切换
 - 条款：54
@@ -138,8 +138,8 @@
 
 ### AGENT-IO-01 Agent 导入导出
 - 条款：43
-- 状态：未开始
-- 说明：定义包/完整迁移包导出、manifest 与 schemaVersion 校验、防路径穿越/大小写安全解压、按 `agent_id` 导出便携 `agent.sqlite3` 并在导入时单事务合并、ID 冲突重分配。
+- 状态：已完成
+- 说明：始终导出完整迁移包，必须包含 `default_workspace` 和 `data/agent.sqlite3`，不再提供定义包选项；manifest 与 schemaVersion 校验、防路径穿越/大小写安全解压、凭据剔除、按 `agent_id` 导出便携 SQLite、导入时单事务合并及 ID 重分配；Agent 有运行中或等待审批的会话时禁止导出并提示等待空闲；导入先调用 `/agents/import/check` 校验 ZIP，同名时拒绝并提示先将本地 Agent 改名，可跳转到本地 Agent 编辑页重命名。导入导出入口统一在智能体菜单，编辑 Agent 页只负责编辑。详见 `runtime/src/freestudio_runtime/agent_io.py` 与 `runtime/tests/test_agent_io.py`。
 
 ### STOR-01 存储目录迁移与切换
 - 条款：41

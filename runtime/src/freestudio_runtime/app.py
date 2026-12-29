@@ -15,6 +15,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from . import LOCKED_FREECHAIN_VERSION, __version__
+from .agent_io import AgentIOService
 from .agents import AgentService
 from .clipboard import LocalClipboard
 from .config import StoragePaths, ensure_storage, pointer_path, update_runtime_endpoint
@@ -28,6 +29,10 @@ from .schemas import (
     AgentCloneIn,
     AgentCreate,
     AgentDetailOut,
+    AgentExportOut,
+    AgentImportCheckOut,
+    AgentImportIn,
+    AgentImportOut,
     AgentOut,
     AgentToolsOut,
     AgentUpdate,
@@ -119,9 +124,15 @@ def _agent_runner(request: Request) -> AgentRunner:
     return runner
 
 
+def _agent_io_service(request: Request) -> AgentIOService:
+    service: AgentIOService = request.app.state.agent_io
+    return service
+
+
 ProviderServiceDep = Annotated[ProviderService, Depends(_provider_service)]
 AgentServiceDep = Annotated[AgentService, Depends(_agent_service)]
 AgentRunnerDep = Annotated[AgentRunner, Depends(_agent_runner)]
+AgentIOServiceDep = Annotated[AgentIOService, Depends(_agent_io_service)]
 
 
 def create_app(
@@ -141,6 +152,7 @@ def create_app(
     providers = ProviderService(db, cipher)
     agents = AgentService(db, paths, cipher)
     agents.seed_builtin_templates()
+    agent_io = AgentIOService(db, paths, agents)
     runner = AgentRunner(db, paths, agents, providers)
     auth_guard = AuthGuard(instance_id=identity.instance_id, token=identity.token)
     clipboard_service = LocalClipboard()
@@ -159,6 +171,7 @@ def create_app(
     app.state.storage_paths = paths
     app.state.providers = providers
     app.state.agents = agents
+    app.state.agent_io = agent_io
     app.state.runner = runner
     app.state.clipboard = clipboard_service
     app.state.auth_guard = auth_guard
@@ -502,6 +515,40 @@ def create_app(
     )
     def get_agent(agent_id: str, agent_service: AgentServiceDep) -> AgentOut:
         return agent_service.get_agent(agent_id)
+
+    @app.post(
+        "/api/v1/agents/{agent_id}/export",
+        response_model=AgentExportOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def export_agent(
+        agent_id: str,
+        agent_io: AgentIOServiceDep,
+    ) -> AgentExportOut:
+        return agent_io.export_agent(agent_id)
+
+    @app.post(
+        "/api/v1/agents/import/check",
+        response_model=AgentImportCheckOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def check_agent_import(
+        payload: AgentImportIn,
+        agent_io: AgentIOServiceDep,
+    ) -> AgentImportCheckOut:
+        return agent_io.check_agent_package(payload)
+
+    @app.post(
+        "/api/v1/agents/import",
+        response_model=AgentImportOut,
+        status_code=status.HTTP_201_CREATED,
+        dependencies=[Depends(_require_auth)],
+    )
+    def import_agent(
+        payload: AgentImportIn,
+        agent_io: AgentIOServiceDep,
+    ) -> AgentImportOut:
+        return agent_io.import_agent(payload)
 
     @app.post(
         "/api/v1/agents/{agent_id}/clone",

@@ -94,6 +94,23 @@ export interface AgentApiModel {
   updated_at: string;
 }
 
+export interface AgentExportApiModel {
+  filename: string;
+  package_base64: string;
+  manifest: Record<string, unknown>;
+}
+
+export interface AgentImportApiModel {
+  agent: AgentApiModel;
+  id_mapping: Record<string, unknown>;
+}
+
+export interface AgentImportCheckApiModel {
+  agentName: string;
+  conflictAgentId: string | null;
+  conflictAgentName: string | null;
+}
+
 export interface SystemPromptVersionApiModel {
   content: string;
   saved_at: string;
@@ -671,6 +688,26 @@ export class RuntimeClient {
 
   async getAgentDetail(agentId: string): Promise<AgentDetailApiModel> {
     return this.request<AgentDetailApiModel>(`/agents/${agentId}/config`);
+  }
+
+  async exportAgent(agentId: string): Promise<AgentExportApiModel> {
+    return this.request<AgentExportApiModel>(`/agents/${agentId}/export`, {
+      method: "POST",
+    });
+  }
+
+  async checkAgentImport(packageBase64: string): Promise<AgentImportCheckApiModel> {
+    return this.request<AgentImportCheckApiModel>("/agents/import/check", {
+      method: "POST",
+      body: JSON.stringify({ package_base64: packageBase64 }),
+    });
+  }
+
+  async importAgent(packageBase64: string): Promise<AgentImportApiModel> {
+    return this.request<AgentImportApiModel>("/agents/import", {
+      method: "POST",
+      body: JSON.stringify({ package_base64: packageBase64 }),
+    });
   }
 
   async cloneAgent(agentId: string, name: string): Promise<AgentApiModel> {
