@@ -1134,13 +1134,7 @@ export function App(): ReactElement {
       return;
     }
     try {
-      const result = await client.ensureBrowser(activeSessionId);
-      useAppStore.setState({
-        alertMessage:
-          result.status === "electron"
-            ? "当前会话的本地 Chromium 已自动打开。智能体可直接导航和操作，无需手动配对。"
-            : "当前会话的浏览器已连接。智能体可直接操作，无需重新配对。",
-      });
+      await client.ensureBrowser(activeSessionId);
     } catch (error) {
       useAppStore.setState({
         alertMessage: `无法自动启动当前会话的 Chromium：${error instanceof Error ? error.message : String(error)}`,

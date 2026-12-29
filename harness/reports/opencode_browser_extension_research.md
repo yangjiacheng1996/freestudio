@@ -56,7 +56,7 @@ Web/GUI 是全功能端，不能把浏览器能力限定为 Electron Desktop 或
 
 ## 三、自动使用方式
 
-- 在 Web 或 Desktop 选择会话后点击左侧栏“浏览器”，runtime 自动启动本地 Electron Chromium；地址栏和页面位于**同一个原生窗口**的两个 `WebContentsView` 中。用户可输入 `www.baidu.com`、`localhost:5173` 等网址，主进程自动补全协议并导航，不显示手动配对码。
+- 在 Web 或 Desktop 选择会话后点击左侧栏“浏览器”，runtime 自动启动本地 Electron Chromium；地址栏和页面位于**同一个原生窗口**的两个 `WebContentsView` 中。用户可输入 `www.baidu.com`、`localhost:5173` 等网址，主进程自动补全协议并导航，不显示手动配对码；成功时不弹出提示，仅失败时显示错误。
 - 智能体调用 `browser_open` 时自动启动或复用宿主，直接打开 Electron Chromium；后续 snapshot/click/type/scroll/screenshot 直接操作当前会话窗口。
 - 可选扩展模式仍支持多会话 owned tabs，但不是打开 Chrome 的必经流程。
 - 内嵌聊天面板、handoff、录制和 network/console 捕获留作后续演进。
