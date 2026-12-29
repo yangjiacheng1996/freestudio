@@ -1522,26 +1522,49 @@ button.secondary.danger {
   display: inline-block;
   flex: 0 0 auto;
   object-fit: contain;
-  border-radius: 0.35rem;
+  border-radius: 0.45rem;
   background: #fff;
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--border) 80%, transparent),
+    0 2px 6px rgba(15, 23, 42, 0.08);
 }
 
 .provider-logo-fallback {
   display: inline-grid;
   place-items: center;
-  background: color-mix(in srgb, var(--accent) 16%, var(--panel));
+  background: linear-gradient(
+    145deg,
+    color-mix(in srgb, var(--accent) 22%, var(--panel)),
+    color-mix(in srgb, var(--accent) 10%, var(--panel))
+  );
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, transparent);
   color: var(--accent);
-  font-weight: 700;
+  font-weight: 800;
   line-height: 1;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.35);
 }
 
-.provider-sidebar-list .list-item span {
-  flex: 1;
-  text-align: left;
+.provider-sidebar-list .list-item {
+  justify-content: flex-start;
   min-width: 0;
+}
+
+.provider-sidebar-list .list-item .provider-logo {
+  flex: 0 0 auto;
+}
+
+.provider-sidebar-list .list-item .provider-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: left;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.provider-sidebar-list .list-item .provider-location {
+  flex: 0 0 auto;
+  margin-left: auto;
 }
 
 .provider-title {
