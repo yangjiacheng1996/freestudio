@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
+
 import fs from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
@@ -31,7 +32,7 @@ let connectionPromise: Promise<RuntimeConnection> | null = null;
 let bridgeServer: http.Server | null = null;
 let bridgePort = 0;
 const bridgeToken = randomBytes(32).toString("hex");
-let agentBrowserWindow: BrowserWindow | null = null;
+const agentBrowserWindows = new Map<string, BrowserWindow>();
 
 function projectRoot(): string {
   return path.resolve(__dirname, "../../..");
@@ -228,9 +229,10 @@ async function ensureRuntimeConnection(): Promise<RuntimeConnection> {
   }
 }
 
-function ensureAgentBrowserWindow(): BrowserWindow {
-  if (agentBrowserWindow && !agentBrowserWindow.isDestroyed()) {
-    return agentBrowserWindow;
+function ensureAgentBrowserWindow(sessionId = "default"): BrowserWindow {
+  const existing = agentBrowserWindows.get(sessionId);
+  if (existing && !existing.isDestroyed()) {
+    return existing;
   }
   const window = new BrowserWindow({
     width: 1100,
@@ -241,7 +243,7 @@ function ensureAgentBrowserWindow(): BrowserWindow {
       sandbox: true,
       nodeIntegration: false,
       webviewTag: false,
-      partition: "persist:freestudio-agent-browser",
+      partition: `persist:freestudio-agent-browser-${encodeURIComponent(sessionId)}`,
     },
   });
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
@@ -251,10 +253,12 @@ function ensureAgentBrowserWindow(): BrowserWindow {
     }
   });
   window.on("closed", () => {
-    agentBrowserWindow = null;
+    if (agentBrowserWindows.get(sessionId) === window) {
+      agentBrowserWindows.delete(sessionId);
+    }
   });
   void window.loadURL("about:blank");
-  agentBrowserWindow = window;
+  agentBrowserWindows.set(sessionId, window);
   return window;
 }
 
@@ -315,7 +319,11 @@ async function handleBrowserAction(
   action: string,
   params: Record<string, unknown>,
 ): Promise<unknown> {
-  const window = ensureAgentBrowserWindow();
+  const sessionId =
+    typeof params["sessionId"] === "string" && params["sessionId"]
+      ? params["sessionId"]
+      : "default";
+  const window = ensureAgentBrowserWindow(sessionId);
   switch (action) {
     case "open": {
       const url = stringParam(params, "url");
@@ -397,42 +405,62 @@ function sendJson(response: http.ServerResponse, statusCode: number, payload: un
   response.end(body);
 }
 
-async function handleBridgeRequest(
-  request: http.IncomingMessage,
-  response: http.ServerResponse,
-): Promise<void> {
-  if (request.method !== "POST" || request.url !== "/command") {
-    sendJson(response, 404, { ok: false, error: "not found" });
-    return;
+function isLoopbackHost(hostHeader: string | undefined): boolean {
+  if (!hostHeader) {
+    return true;
   }
-  if (request.headers.authorization !== `Bearer ${bridgeToken}`) {
-    sendJson(response, 401, { ok: false, error: "unauthorized" });
-    return;
+  if (hostHeader.startsWith("[::1]")) {
+    return true;
   }
+  const hostname = hostHeader.split(":")[0];
+  return hostname === "127.0.0.1" || hostname === "localhost" || hostname === "::1";
+}
+
+async function readJsonBody(request: http.IncomingMessage): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = [];
   let total = 0;
   for await (const chunk of request) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     total += buffer.length;
     if (total > 2 * 1024 * 1024) {
-      sendJson(response, 413, { ok: false, error: "request too large" });
-      return;
+      throw new Error("request too large");
     }
     chunks.push(buffer);
   }
+  const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    throw new Error("invalid JSON body");
+  }
+  return body as Record<string, unknown>;
+}
+
+async function handleBridgeRequest(
+  request: http.IncomingMessage,
+  response: http.ServerResponse,
+): Promise<void> {
+  if (!isLoopbackHost(request.headers.host)) {
+    sendJson(response, 403, { ok: false, error: "forbidden host" });
+    return;
+  }
   try {
-    const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
-      action?: unknown;
-      params?: unknown;
-    };
-    if (typeof body.action !== "string") {
+    if (request.method !== "POST" || request.url !== "/command") {
+      sendJson(response, 404, { ok: false, error: "not found" });
+      return;
+    }
+    if (request.headers.authorization !== `Bearer ${bridgeToken}`) {
+      sendJson(response, 401, { ok: false, error: "unauthorized" });
+      return;
+    }
+    const body = await readJsonBody(request);
+    const action = body["action"];
+    if (typeof action !== "string") {
       throw new Error("missing action");
     }
     const params =
-      body.params && typeof body.params === "object" && !Array.isArray(body.params)
-        ? (body.params as Record<string, unknown>)
+      body["params"] && typeof body["params"] === "object" && !Array.isArray(body["params"])
+        ? (body["params"] as Record<string, unknown>)
         : {};
-    const result = await handleBrowserAction(body.action, params);
+    const result = await handleBrowserAction(action, params);
     sendJson(response, 200, { ok: true, result });
   } catch (error) {
     sendJson(response, 400, {

@@ -64,10 +64,12 @@ def main(argv: list[str] | None = None) -> None:
         if bound_port != args.port:
             print(f"port {args.port} is busy, using {bound_port}", file=sys.stderr)
         try:
+            bridge_host = "127.0.0.1" if args.host in {"0.0.0.0", "::"} else args.host
             app = create_app(
                 storage_root=args.storage_dir,
                 runtime_host=args.host,
                 runtime_port=bound_port,
+                browser_bridge_url=f"http://{bridge_host}:{bound_port}",
             )
             _configure_file_logging(app.state.storage_paths.logs)
             server = uvicorn.Server(

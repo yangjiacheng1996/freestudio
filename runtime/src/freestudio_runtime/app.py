@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from . import LOCKED_FREECHAIN_VERSION, __version__
 from .agent_io import AgentIOService
 from .agents import AgentService
+from .browser import BrowserBridgeError, BrowserExtensionService
 from .clipboard import LocalClipboard
 from .config import StoragePaths, ensure_storage, pointer_path, update_runtime_endpoint
 from .credentials import CredentialCipher
@@ -36,6 +37,10 @@ from .schemas import (
     AgentOut,
     AgentToolsOut,
     AgentUpdate,
+    BrowserPairIn,
+    BrowserPairingOut,
+    BrowserPollIn,
+    BrowserResultIn,
     ClipboardWriteIn,
     ClipboardWriteOut,
     ContextCompactIn,
@@ -98,6 +103,31 @@ from .security import (
 PROTOCOL_VERSION = 1
 
 
+def _is_loopback_host(host_header: str | None) -> bool:
+    if not host_header:
+        return True
+    host = host_header.strip()
+    if host.startswith("["):
+        hostname = host[1:].split("]", 1)[0]
+    elif ":" in host:
+        hostname = host.rsplit(":", 1)[0]
+    else:
+        hostname = host
+    return hostname in {"127.0.0.1", "localhost", "::1"}
+
+
+def _bearer_token(request: Request) -> str:
+    scheme, _, value = request.headers.get("authorization", "").partition(" ")
+    return value.strip() if scheme.lower() == "bearer" and value else ""
+
+
+def _bridge_error(exc: BrowserBridgeError) -> JSONResponse:
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"ok": False, "error": str(exc)},
+    )
+
+
 def _require_auth(request: Request) -> None:
     guard: AuthGuard = request.app.state.auth_guard
     client_key = request.client.host if request.client else "unknown"
@@ -140,6 +170,7 @@ def create_app(
     storage_root: Path | None = None,
     runtime_host: str | None = None,
     runtime_port: int | None = None,
+    browser_bridge_url: str | None = None,
 ) -> FastAPI:
     home_dir = (home or Path.home()).expanduser()
     paths: StoragePaths = ensure_storage(home_dir, override_root=storage_root)
@@ -153,7 +184,12 @@ def create_app(
     agents = AgentService(db, paths, cipher)
     agents.seed_builtin_templates()
     agent_io = AgentIOService(db, paths, agents)
-    runner = AgentRunner(db, paths, agents, providers)
+    bridge_host = runtime_host or "127.0.0.1"
+    if bridge_host in {"0.0.0.0", "::"}:
+        bridge_host = "127.0.0.1"
+    bridge_url = browser_bridge_url or f"http://{bridge_host}:{runtime_port or 20001}"
+    browser_extensions = BrowserExtensionService(bridge_url)
+    runner = AgentRunner(db, paths, agents, providers, browser_extensions=browser_extensions)
     auth_guard = AuthGuard(instance_id=identity.instance_id, token=identity.token)
     clipboard_service = LocalClipboard()
     pointer = pointer_path(home_dir)
@@ -162,6 +198,7 @@ def create_app(
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         yield
         clipboard_service.close()
+        browser_extensions.close()
         runner.close()
         db.close()
 
@@ -173,6 +210,7 @@ def create_app(
     app.state.agents = agents
     app.state.agent_io = agent_io
     app.state.runner = runner
+    app.state.browser_extensions = browser_extensions
     app.state.clipboard = clipboard_service
     app.state.auth_guard = auth_guard
 
@@ -213,6 +251,7 @@ def create_app(
     async def auth_headers_and_origin(request: Request, call_next):  # type: ignore[no-untyped-def]
         origin = request.headers.get("origin")
         is_api = request.url.path.startswith("/api/")
+        is_bridge = request.url.path.startswith("/browser-bridge/")
         if is_api and not is_allowed_origin(origin):
             error = origin_rejected_error()
             return JSONResponse(
@@ -220,10 +259,17 @@ def create_app(
                 content=error.to_payload(),
                 headers={INSTANCE_HEADER: identity.instance_id},
             )
-        is_preflight = request.method == "OPTIONS" and is_api
+        is_preflight = request.method == "OPTIONS" and (is_api or is_bridge)
         response: Response = Response(status_code=204) if is_preflight else await call_next(request)
         response.headers[INSTANCE_HEADER] = identity.instance_id
-        if origin is not None and is_allowed_origin(origin):
+        if is_bridge:
+            # The bridge is loopback-only and uses a per-session bearer token.
+            # Extension origins are not runtime API origins and need separate CORS handling.
+            response.headers["Access-Control-Allow-Origin"] = "*"
+            response.headers["Access-Control-Allow-Methods"] = "POST, OPTIONS"
+            response.headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type"
+            response.headers["Access-Control-Max-Age"] = "600"
+        elif origin is not None and is_allowed_origin(origin):
             response.headers["Access-Control-Allow-Origin"] = origin
             response.headers["Vary"] = "Origin"
             response.headers["Access-Control-Expose-Headers"] = INSTANCE_HEADER
@@ -241,6 +287,46 @@ def create_app(
     @app.get("/api/v1/ping")
     def ping() -> dict[str, str]:
         return {"status": "ok"}
+
+    @app.post("/browser-bridge/pair")
+    def browser_bridge_pair(request: Request, payload: BrowserPairIn) -> Response:
+        if not _is_loopback_host(request.headers.get("host")):
+            return JSONResponse(status_code=403, content={"ok": False, "error": "forbidden host"})
+        service: BrowserExtensionService = request.app.state.browser_extensions
+        try:
+            result = service.pair(payload.code)
+        except BrowserBridgeError as exc:
+            return _bridge_error(exc)
+        return JSONResponse(content={"ok": True, "result": result})
+
+    @app.post("/browser-bridge/poll")
+    def browser_bridge_poll(request: Request, payload: BrowserPollIn) -> Response:
+        if not _is_loopback_host(request.headers.get("host")):
+            return JSONResponse(status_code=403, content={"ok": False, "error": "forbidden host"})
+        service: BrowserExtensionService = request.app.state.browser_extensions
+        try:
+            result = service.poll(_bearer_token(request), payload.clientId)
+        except BrowserBridgeError as exc:
+            return _bridge_error(exc)
+        return JSONResponse(content={"ok": True, "result": result})
+
+    @app.post("/browser-bridge/result")
+    def browser_bridge_result(request: Request, payload: BrowserResultIn) -> Response:
+        if not _is_loopback_host(request.headers.get("host")):
+            return JSONResponse(status_code=403, content={"ok": False, "error": "forbidden host"})
+        service: BrowserExtensionService = request.app.state.browser_extensions
+        try:
+            result = service.result(
+                _bearer_token(request),
+                payload.id,
+                payload.ok,
+                payload.result,
+                payload.error,
+                payload.sessionId,
+            )
+        except BrowserBridgeError as exc:
+            return _bridge_error(exc)
+        return JSONResponse(content={"ok": True, "result": result})
 
     @app.get("/api/v1/health", response_model=HealthOut, dependencies=[Depends(_require_auth)])
     def health() -> HealthOut:
@@ -852,6 +938,20 @@ def create_app(
     )
     def get_session(session_id: str, agent_service: AgentServiceDep) -> SessionOut:
         return agent_service.get_session(session_id)
+
+    @app.get(
+        "/api/v1/sessions/{session_id}/browser/pairing",
+        response_model=BrowserPairingOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def get_browser_pairing(
+        session_id: str,
+        request: Request,
+        agent_service: AgentServiceDep,
+    ) -> dict[str, str]:
+        agent_service.get_session_row(session_id)
+        service: BrowserExtensionService = request.app.state.browser_extensions
+        return service.pairing_info(session_id)
 
     @app.get(
         "/api/v1/sessions/{session_id}/children",

@@ -12,6 +12,8 @@ files:
 extraResources:
   - from: build/runtime
     to: runtime
+  - from: extension
+    to: extension
 
 win:
   target:

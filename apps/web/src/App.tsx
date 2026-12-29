@@ -196,7 +196,7 @@ function formatTokenCount(value: number): string {
 
 const CONTEXT_BREAKDOWN_META: Array<{ key: string; label: string; colorClass: string }> = [
   { key: "system", label: "系统提示词", colorClass: "system" },
-  { key: "tools", label: "工具定义", colorClass: "tools" },
+  { key: "tools", label: "工具说明书", colorClass: "tools" },
   { key: "user", label: "用户消息", colorClass: "user" },
   { key: "assistant", label: "助手回复", colorClass: "assistant" },
   { key: "tool_outputs", label: "工具输出", colorClass: "tool-outputs" },
@@ -1126,6 +1126,25 @@ export function App(): ReactElement {
     runActivity?.phase,
   ]);
 
+  async function showBrowserPairing(): Promise<void> {
+    if (!client || !activeSessionId) {
+      useAppStore.setState({
+        alertMessage: "请先连接 runtime 并选择或创建一个会话，再配对浏览器扩展。",
+      });
+      return;
+    }
+    try {
+      const pairing = await client.getBrowserPairing(activeSessionId);
+      useAppStore.setState({
+        alertMessage: `当前会话的浏览器扩展配对码：${pairing.code}\nBridge URL：${pairing.bridgeUrl}\n请在 Chrome 扩展的“选项”页面输入配对码和 Bridge URL完成配对。切换会话后需要重新配对。`,
+      });
+    } catch (error) {
+      useAppStore.setState({
+        alertMessage: `无法获取当前会话的浏览器配对信息：${error instanceof Error ? error.message : String(error)}`,
+      });
+    }
+  }
+
   function handleManualConnect(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
     const currentToken = token;
@@ -1529,15 +1548,14 @@ export function App(): ReactElement {
           >
             模型管理
           </button>
-          {window.freestudio?.openBrowser ? (
-            <button
-              type="button"
-              className="nav-button"
-              onClick={() => void window.freestudio?.openBrowser?.()}
-            >
-              浏览器
-            </button>
-          ) : null}
+          <button
+            type="button"
+            className="nav-button"
+            title="当前会话的浏览器扩展配对"
+            onClick={() => void showBrowserPairing()}
+          >
+            浏览器
+          </button>
         </nav>
 
         {activeView === "models" ? (

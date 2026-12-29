@@ -1,10 +1,17 @@
-"""Browser/network tools backed by the Electron Chromium BrowserBridge."""
+"""Session-scoped Chromium extension bridge and browser tools."""
 
 from __future__ import annotations
 
 import base64
 import json
 import os
+import secrets
+import threading
+import time
+import uuid
+from collections import deque
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -13,17 +20,35 @@ from freechain.tools import Tool, ToolException, tool
 
 BRIDGE_URL_ENV = "FREESTUDIO_BRIDGE_URL"
 BRIDGE_TOKEN_ENV = "FREESTUDIO_BRIDGE_TOKEN"
+TAB_ACTIONS = {"snapshot", "click", "type", "scroll", "screenshot"}
 
 
-def _bridge_call(action: str, params: dict[str, Any] | None = None) -> Any:
+class BrowserBridgeError(Exception):
+    """A browser bridge error that can be returned to the extension or a tool."""
+
+    def __init__(self, message: str, status_code: int = 400) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def _bridge_call(
+    action: str,
+    params: dict[str, Any] | None = None,
+    *,
+    session_id: str | None = None,
+) -> Any:
+    """Call the legacy Electron fallback bridge when one is configured."""
     bridge_url = os.environ.get(BRIDGE_URL_ENV, "").strip()
     bridge_token = os.environ.get(BRIDGE_TOKEN_ENV, "").strip()
     if not bridge_url or not bridge_token:
-        raise ToolException("浏览器能力不可用：未检测到 Electron BrowserBridge（请在桌面端运行）")
+        raise ToolException("浏览器能力不可用：请先在界面中配对浏览器扩展")
+    fallback_params = dict(params or {})
+    if session_id:
+        fallback_params["sessionId"] = session_id
     try:
         response = httpx.post(
             f"{bridge_url.rstrip('/')}/command",
-            json={"action": action, "params": params or {}},
+            json={"action": action, "params": fallback_params},
             headers={"Authorization": f"Bearer {bridge_token}"},
             timeout=90.0,
         )
@@ -32,88 +57,355 @@ def _bridge_call(action: str, params: dict[str, Any] | None = None) -> Any:
     try:
         payload = response.json()
     except ValueError as exc:
-        raise ToolException(f"浏览器桥接返回非法响应 (HTTP {response.status_code})") from exc
+        raise ToolException("浏览器桥接返回非法响应") from exc
     if response.status_code >= 400 or not payload.get("ok"):
         message = payload.get("error") or payload.get("message") or "未知错误"
         raise ToolException(f"浏览器操作失败: {message}")
     return payload.get("result")
 
 
+@dataclass
+class _QueueItem:
+    id: str
+    action: str
+    params: dict[str, Any]
+    done: threading.Event = field(default_factory=threading.Event)
+    result: Any = None
+    error: str | None = None
+
+
+@dataclass
+class _SessionBrowser:
+    session_id: str
+    instance_id: str
+    token: str = field(default_factory=lambda: secrets.token_urlsafe(32))
+    pairing_code: str | None = None
+    pairing_expires: float = 0.0
+    pairing_attempts: int = 0
+    paired: bool = False
+    client_id: str | None = None
+    current_tab_id: str | None = None
+    tab_ids: set[str] = field(default_factory=set)
+    queue: deque[_QueueItem] = field(default_factory=deque)
+    pending: dict[str, _QueueItem] = field(default_factory=dict)
+    closed: bool = False
+
+
+class BrowserExtensionService:
+    """Manage one independent browser instance and extension connection per session."""
+
+    def __init__(
+        self,
+        bridge_url: str,
+        *,
+        pairing_ttl_seconds: float = 600.0,
+        action_timeout_seconds: float = 90.0,
+    ) -> None:
+        self.bridge_url = bridge_url.rstrip("/")
+        self.pairing_ttl_seconds = pairing_ttl_seconds
+        self.action_timeout_seconds = action_timeout_seconds
+        self._lock = threading.RLock()
+        self._sessions: dict[str, _SessionBrowser] = {}
+        self._pairings: dict[str, str] = {}
+
+    def _state(self, session_id: str) -> _SessionBrowser:
+        if not session_id:
+            raise BrowserBridgeError("missing session id")
+        with self._lock:
+            state = self._sessions.get(session_id)
+            if state is None:
+                state = _SessionBrowser(
+                    session_id=session_id,
+                    instance_id=f"browser_{uuid.uuid4().hex}",
+                )
+                self._sessions[session_id] = state
+            if state.closed:
+                raise BrowserBridgeError("browser instance is closed", 503)
+            return state
+
+    def _invalidate_pairing_locked(self, state: _SessionBrowser) -> None:
+        if state.pairing_code:
+            self._pairings.pop(state.pairing_code, None)
+        state.pairing_code = None
+        state.pairing_expires = 0.0
+        state.pairing_attempts = 0
+
+    def pairing_info(self, session_id: str) -> dict[str, str]:
+        with self._lock:
+            state = self._state(session_id)
+            now = time.monotonic()
+            if state.pairing_code and state.pairing_expires <= now:
+                self._invalidate_pairing_locked(state)
+            if state.pairing_code is None:
+                code = secrets.token_hex(4).upper()
+                code = f"{code[:4]}-{code[4:]}"
+                while code in self._pairings:
+                    code = secrets.token_hex(4).upper()
+                    code = f"{code[:4]}-{code[4:]}"
+                state.pairing_code = code
+                state.pairing_expires = now + self.pairing_ttl_seconds
+                state.pairing_attempts = 0
+                self._pairings[code] = session_id
+            return {
+                "sessionId": session_id,
+                "browserInstanceId": state.instance_id,
+                "code": str(state.pairing_code),
+                "bridgeUrl": self.bridge_url,
+            }
+
+    def pair(self, code: str) -> dict[str, str]:
+        normalized = code.strip()
+        with self._lock:
+            session_id = self._pairings.get(normalized)
+            state = self._sessions.get(session_id or "")
+            if state is None:
+                raise BrowserBridgeError("invalid or expired pairing code")
+            if state.pairing_code != normalized:
+                state.pairing_attempts += 1
+                if state.pairing_attempts >= 5:
+                    self._invalidate_pairing_locked(state)
+                raise BrowserBridgeError("invalid or expired pairing code")
+            if state.pairing_expires <= time.monotonic():
+                self._invalidate_pairing_locked(state)
+                raise BrowserBridgeError("invalid or expired pairing code")
+            self._pairings.pop(normalized, None)
+            state.pairing_code = None
+            state.pairing_expires = 0.0
+            state.pairing_attempts = 0
+            state.token = secrets.token_urlsafe(32)
+            state.paired = True
+            state.client_id = None
+            return {
+                "sessionId": state.session_id,
+                "browserInstanceId": state.instance_id,
+                "bridgeUrl": self.bridge_url,
+                "token": state.token,
+            }
+
+    def _state_for_token(self, token: str) -> _SessionBrowser:
+        with self._lock:
+            for state in self._sessions.values():
+                if not state.closed and secrets.compare_digest(token, state.token):
+                    return state
+            raise BrowserBridgeError("unauthorized", 401)
+
+    def poll(self, token: str, client_id: str) -> dict[str, Any] | None:
+        if not client_id:
+            raise BrowserBridgeError("missing clientId")
+        with self._lock:
+            state = self._state_for_token(token)
+            if state.client_id is not None and state.client_id != client_id:
+                raise BrowserBridgeError("another extension is already connected", 409)
+            state.client_id = client_id
+            if not state.queue:
+                return None
+            item = state.queue.popleft()
+            state.pending[item.id] = item
+            return {
+                "id": item.id,
+                "action": item.action,
+                "params": item.params,
+                "sessionId": state.session_id,
+                "browserInstanceId": state.instance_id,
+            }
+
+    def result(
+        self,
+        token: str,
+        action_id: str,
+        ok: bool,
+        result: Any,
+        error: str | None = None,
+        session_id: str | None = None,
+    ) -> bool:
+        with self._lock:
+            state = self._state_for_token(token)
+            if session_id is not None and session_id != state.session_id:
+                raise BrowserBridgeError("task session does not match connection", 403)
+            item = state.pending.pop(action_id, None)
+            if item is None:
+                raise BrowserBridgeError("unknown action id")
+            item.result = result
+            item.error = None if ok else error or "extension action failed"
+            item.done.set()
+            return True
+
+    def dispatch(
+        self,
+        session_id: str,
+        action: str,
+        params: dict[str, Any],
+        fallback: Callable[[str, dict[str, Any]], Any] | None = None,
+    ) -> Any:
+        with self._lock:
+            state = self._state(session_id)
+            if not state.paired:
+                connected = False
+                item = None
+                normalized = dict(params)
+            else:
+                connected = True
+                normalized = dict(params)
+                if action in TAB_ACTIONS:
+                    tab_id = normalized.get("tabId") or state.current_tab_id
+                    if not tab_id:
+                        raise BrowserBridgeError("请先打开或选择一个浏览器标签")
+                    tab_id = str(tab_id)
+                    if tab_id not in state.tab_ids:
+                        raise BrowserBridgeError("tab does not belong to this session", 403)
+                    normalized["tabId"] = tab_id
+                item = _QueueItem(
+                    id=uuid.uuid4().hex,
+                    action=action,
+                    params=normalized,
+                )
+                state.queue.append(item)
+
+        if not connected:
+            if fallback is None:
+                raise BrowserBridgeError("浏览器扩展尚未配对，请先在界面中完成配对", 503)
+            return fallback(action, params)
+
+        assert item is not None
+        if not item.done.wait(self.action_timeout_seconds):
+            with self._lock:
+                if item in state.queue:
+                    state.queue.remove(item)
+                state.pending.pop(item.id, None)
+            raise BrowserBridgeError("extension action timeout", 504)
+        if item.error:
+            raise BrowserBridgeError(item.error, 502)
+        with self._lock:
+            tab_id = normalized.get("tabId")
+            if isinstance(item.result, dict) and item.result.get("tabId"):
+                tab_id = item.result["tabId"]
+                state.tab_ids.add(str(tab_id))
+            if action == "tabs" and isinstance(item.result, list):
+                item.result = [
+                    tab
+                    for tab in item.result
+                    if isinstance(tab, dict) and str(tab.get("tabId")) in state.tab_ids
+                ]
+            if tab_id:
+                state.current_tab_id = str(tab_id)
+        return item.result
+
+    def close(self) -> None:
+        with self._lock:
+            for state in self._sessions.values():
+                state.closed = True
+                state.client_id = None
+                state.tab_ids.clear()
+                items = [*state.queue, *state.pending.values()]
+                state.queue.clear()
+                state.pending.clear()
+                for item in items:
+                    item.error = "extension bridge closed"
+                    item.done.set()
+            self._pairings.clear()
+
+
 def _as_json(data: Any) -> str:
     return json.dumps(data, ensure_ascii=False, sort_keys=True)
 
 
-def make_browser_tools(workspace: Path) -> list[Tool]:
-    """Create the per-agent browser/web tool set."""
+def make_browser_tools(
+    workspace: Path,
+    *,
+    session_id: str | None = None,
+    extension_service: BrowserExtensionService | None = None,
+) -> list[Tool]:
+    """Create browser tools bound to one session's browser instance."""
 
-    workspace_root = workspace.resolve()
+    def call(action: str, params: dict[str, Any]) -> Any:
+        if extension_service is not None and session_id:
+            try:
+                return extension_service.dispatch(
+                    session_id,
+                    action,
+                    params,
+                    fallback=lambda fallback_action, fallback_params: _bridge_call(
+                        fallback_action,
+                        fallback_params,
+                        session_id=session_id,
+                    ),
+                )
+            except BrowserBridgeError as exc:
+                raise ToolException(str(exc)) from exc
+        return _bridge_call(action, params)
+
+    def tab_params(tab_id: str | None) -> dict[str, Any]:
+        return {"tabId": tab_id} if tab_id else {}
 
     @tool
     def browser_open(url: str) -> str:
-        """Open an HTTP(S) URL in the visible agent Chromium browser window."""
-        result = _bridge_call("open", {"url": url})
-        return _as_json(result)
+        """Open an HTTP(S) URL in this session's Chromium browser and return its tab ID."""
+        return _as_json(call("open", {"url": url}))
 
     @tool
-    def browser_snapshot() -> str:
-        """Read current page title, URL, visible text and interactive elements."""
-        result = _bridge_call("snapshot")
-        return _as_json(result)
+    def browser_snapshot(tab_id: str | None = None) -> str:
+        """Read a tab's title, URL, visible text and interactive elements."""
+        return _as_json(call("snapshot", tab_params(tab_id)))
 
     @tool
-    def browser_click(selector: str) -> str:
-        """Click an element by CSS selector (use selectors from browser_snapshot)."""
-        result = _bridge_call("click", {"selector": selector})
-        return _as_json(result)
+    def browser_click(selector: str, tab_id: str | None = None) -> str:
+        """Click an element in a tab using a selector from browser_snapshot."""
+        return _as_json(call("click", {**tab_params(tab_id), "selector": selector}))
 
     @tool
-    def browser_type(selector: str, text: str, submit: bool = False) -> str:
-        """Type text into an input/textarea element by CSS selector."""
-        result = _bridge_call("type", {"selector": selector, "text": text, "submit": submit})
-        return _as_json(result)
+    def browser_type(
+        selector: str,
+        text: str,
+        submit: bool = False,
+        tab_id: str | None = None,
+    ) -> str:
+        """Type into an input or textarea in a tab."""
+        params = {**tab_params(tab_id), "selector": selector, "text": text, "submit": submit}
+        return _as_json(call("type", params))
 
     @tool
-    def browser_scroll(delta_y: int = 600) -> str:
-        """Scroll the current page vertically by delta_y pixels."""
-        result = _bridge_call("scroll", {"delta_y": delta_y})
-        return _as_json(result)
+    def browser_scroll(delta_y: int = 600, tab_id: str | None = None) -> str:
+        """Scroll a tab vertically."""
+        return _as_json(call("scroll", {**tab_params(tab_id), "delta_y": delta_y}))
 
     @tool
-    def browser_screenshot(path: str = "browser_screenshot.png") -> str:
-        """Capture a PNG screenshot of the current page into the workspace."""
-        result = _bridge_call("screenshot")
+    def browser_screenshot(path: str = "browser_screenshot.png", tab_id: str | None = None) -> str:
+        """Capture a tab screenshot into the current workspace."""
+        result = call("screenshot", tab_params(tab_id))
         if not isinstance(result, dict) or not isinstance(result.get("png_base64"), str):
             raise ToolException("截图响应缺少图像数据")
-        target = (workspace_root / path).resolve()
+        target = (workspace / path).resolve()
         try:
-            target.relative_to(workspace_root)
+            target.relative_to(workspace.resolve())
         except ValueError as exc:
             raise ToolException("截图路径必须位于工作区内") from exc
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(base64.b64decode(result["png_base64"]))
-        return f"截图已保存到 {target.relative_to(workspace_root).as_posix()}"
+        return f"截图已保存到 {target.relative_to(workspace.resolve()).as_posix()}"
 
     @tool
     def web_fetch(url: str) -> str:
         """Fetch an HTTP(S) page with Chromium and return readable content."""
-        result = _bridge_call("fetch", {"url": url})
+        result = call("fetch", {"url": url})
         if isinstance(result, dict):
             result = {
                 "url": result.get("url"),
                 "title": result.get("title"),
-                "text": str(result.get("text", ""))[:12000],
+                "text": str(result.get("text") or "")[:12000],
+                "tabId": result.get("tabId"),
             }
         return _as_json(result)
 
     @tool
     def web_search(query: str) -> str:
         """Run a web search through Chromium and return readable results."""
-        result = _bridge_call("search", {"query": query})
+        result = call("search", {"query": query})
         if isinstance(result, dict):
             result = {
                 "url": result.get("url"),
                 "title": result.get("title"),
-                "text": str(result.get("text", ""))[:12000],
+                "text": str(result.get("text") or "")[:12000],
+                "tabId": result.get("tabId"),
             }
         return _as_json(result)
 

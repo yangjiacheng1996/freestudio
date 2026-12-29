@@ -65,6 +65,29 @@ class StorageOut(ApiModel):
     schemaVersion: int
 
 
+class BrowserPairingOut(ApiModel):
+    sessionId: str
+    browserInstanceId: str
+    code: str
+    bridgeUrl: str
+
+
+class BrowserPairIn(ApiModel):
+    code: str = Field(min_length=1, max_length=64)
+
+
+class BrowserPollIn(ApiModel):
+    clientId: str = Field(min_length=1, max_length=256)
+
+
+class BrowserResultIn(ApiModel):
+    id: str = Field(min_length=1, max_length=256)
+    ok: bool
+    result: Any = None
+    error: str | None = None
+    sessionId: str | None = None
+
+
 class ProviderCreate(ApiModel):
     name: str = Field(min_length=1, max_length=128)
     base_url: str = Field(min_length=1, max_length=2048)
