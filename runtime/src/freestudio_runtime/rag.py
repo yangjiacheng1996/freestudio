@@ -21,7 +21,7 @@ import uuid
 import zipfile
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from html.parser import HTMLParser
 from pathlib import Path
@@ -162,9 +162,24 @@ class _HtmlTextExtractor(HTMLParser):
         return "\n".join(cleaned).strip()
 
 
-def parse_document(filename: str, raw: bytes) -> str:
+def parse_document(filename: str, raw: bytes, parser_strategy: str = "auto") -> str:
     """Extract plain text from a supported document format."""
-    suffix = Path(filename).suffix.lower()
+    parser_suffixes = {
+        "text": ".txt",
+        "markdown": ".md",
+        "html": ".html",
+        "pdf": ".pdf",
+        "docx": ".docx",
+    }
+    suffix = (
+        parser_suffixes.get(parser_strategy, Path(filename).suffix.lower())
+        if parser_strategy != "auto"
+        else Path(filename).suffix.lower()
+    )
+    if parser_strategy != "auto" and parser_strategy not in parser_suffixes:
+        raise ApiError(
+            code="validation", message=f"未知的解析策略: {parser_strategy}", status_code=422
+        )
     if suffix not in SUPPORTED_EXTENSIONS:
         raise ApiError(code="validation", message=f"不支持的文档格式: {suffix}", status_code=422)
     if len(raw) > MAX_DOCUMENT_BYTES:
@@ -413,6 +428,27 @@ class ProviderEmbeddingProvider(EmbeddingProvider):
         return self.providers.embed_texts(self.model_pk, list(texts))
 
 
+class RerankerProvider(ABC):
+    """Query/document relevance ranking abstraction."""
+
+    model_pk: str
+
+    @abstractmethod
+    def rerank(self, query: str, documents: Sequence[str], top_n: int) -> list[tuple[int, float]]:
+        raise NotImplementedError
+
+
+class ProviderRerankerProvider(RerankerProvider):
+    """OpenAI-compatible rerank provider backed by ProviderService."""
+
+    def __init__(self, providers: ProviderService, model_pk: str) -> None:
+        self.providers = providers
+        self.model_pk = model_pk
+
+    def rerank(self, query: str, documents: Sequence[str], top_n: int) -> list[tuple[int, float]]:
+        return self.providers.rerank_texts(self.model_pk, query, list(documents), top_n)
+
+
 # -- SQLite FTS5 implementation ---------------------------------------------
 
 
@@ -658,6 +694,7 @@ class RagService:
         keyword_search: KeywordSearch | None = None,
         vector_store: VectorStore | None = None,
         embedding_provider_factory: Callable[[str], EmbeddingProvider] | None = None,
+        reranker_provider_factory: Callable[[str], RerankerProvider] | None = None,
     ) -> None:
         self.db = db
         self.paths = paths
@@ -666,6 +703,9 @@ class RagService:
         self.vector_store = vector_store or SqliteVecVectorStore(db)
         self.embedding_provider_factory = embedding_provider_factory or (
             lambda model_pk: ProviderEmbeddingProvider(self.providers, model_pk)
+        )
+        self.reranker_provider_factory = reranker_provider_factory or (
+            lambda model_pk: ProviderRerankerProvider(self.providers, model_pk)
         )
 
     # -- model / remote egress validation ------------------------------------
@@ -681,7 +721,7 @@ class RagService:
                 (model_pk,),
             ).fetchone()
         if row is None:
-            raise ApiError(code="not_found", message="嵌入模型不存在", status_code=404)
+            raise ApiError(code="not_found", message="模型不存在", status_code=404)
         return row
 
     def _validate_embedding_model(self, model_pk: str | None, allow_remote: bool) -> Any | None:
@@ -713,6 +753,36 @@ class RagService:
                 code="rag.remote_embedding_consent_required",
                 message="该知识库使用远程嵌入模型但尚未确认数据外发",
                 hint="请在知识库设置中确认允许将文档内容与检索查询发送到远程嵌入供应商。",
+                status_code=422,
+            )
+
+    def _validate_reranker_model(self, model_pk: str | None, allow_remote: bool) -> Any | None:
+        if not model_pk:
+            return None
+        row = self._model_info_row(model_pk)
+        if not bool(row["model_enabled"]) or not bool(row["provider_enabled"]):
+            raise ApiError(
+                code="validation", message="Reranker 模型或其所属供应商未启用", status_code=422
+            )
+        if not bool(row["provider_is_local"]) and not allow_remote:
+            raise ApiError(
+                code="rag.remote_reranker_consent_required",
+                message="所选 Reranker 模型属于远程供应商，需要明确确认数据外发",
+                hint="请勾选确认：检索查询与候选片段将发送到对应远程 Reranker 供应商。",
+                status_code=422,
+            )
+        return row
+
+    def _check_remote_reranker_consent(self, kb_row: Any) -> None:
+        model_pk = kb_row["reranker_model_pk"]
+        if not model_pk:
+            return
+        row = self._model_info_row(str(model_pk))
+        if not bool(row["provider_is_local"]) and not bool(kb_row["allow_remote_reranker"]):
+            raise ApiError(
+                code="rag.remote_reranker_consent_required",
+                message="该知识库使用远程 Reranker 模型但尚未确认数据外发",
+                hint="请在知识库设置中确认允许将查询与候选片段发送到远程 Reranker 供应商。",
                 status_code=422,
             )
 
@@ -757,6 +827,12 @@ class RagService:
                 model_info = self._model_info_row(str(row["embedding_model_pk"]))
             except ApiError:
                 model_info = None
+        reranker_info: Any | None = None
+        if row["reranker_model_pk"]:
+            try:
+                reranker_info = self._model_info_row(str(row["reranker_model_pk"]))
+            except ApiError:
+                reranker_info = None
         accessible = True
         mounted = True
         if agent_id:
@@ -773,6 +849,8 @@ class RagService:
             scope=row["scope"],
             owner_agent_id=row["owner_agent_id"],
             description=str(row["description"] or ""),
+            retrieval_strategy=row["retrieval_strategy"],
+            parser_strategy=row["parser_strategy"],
             embedding_model_pk=row["embedding_model_pk"],
             embedding_model_id=str(model_info["model_id"]) if model_info is not None else None,
             embedding_model_name=(
@@ -788,9 +866,27 @@ class RagService:
                 bool(model_info["provider_is_local"]) if model_info is not None else True
             ),
             embedding_dimension=row["embedding_dimension"],
+            reranker_model_pk=row["reranker_model_pk"],
+            reranker_model_id=(
+                str(reranker_info["model_id"]) if reranker_info is not None else None
+            ),
+            reranker_model_name=(
+                str(reranker_info["display_name"]) if reranker_info is not None else None
+            ),
+            reranker_provider_id=(
+                str(reranker_info["provider_id"]) if reranker_info is not None else None
+            ),
+            reranker_provider_name=(
+                str(reranker_info["provider_name"]) if reranker_info is not None else None
+            ),
+            reranker_provider_is_local=(
+                bool(reranker_info["provider_is_local"]) if reranker_info is not None else True
+            ),
             allow_remote_embedding=bool(row["allow_remote_embedding"]),
+            allow_remote_reranker=bool(row["allow_remote_reranker"]),
             chunk_size=int(row["chunk_size"]),
             chunk_overlap=int(row["chunk_overlap"]),
+            candidate_k=int(row["candidate_k"]),
             document_count=document_count,
             chunk_count=chunk_count,
             mounted_agent_ids=mounted_agent_ids,
@@ -856,14 +952,17 @@ class RagService:
                 if agent is None:
                     raise ApiError(code="not_found", message="所属 Agent 不存在", status_code=404)
         self._validate_embedding_model(payload.embedding_model_pk, payload.allow_remote_embedding)
+        self._validate_reranker_model(payload.reranker_model_pk, payload.allow_remote_reranker)
         kb_id = f"kb_{uuid.uuid4().hex[:16]}"
         now = _now()
         with self.db.connection() as conn:
             conn.execute(
                 "INSERT INTO knowledge_bases("
-                "id, name, name_key, scope, owner_agent_id, description, embedding_model_pk, "
-                "embedding_dimension, allow_remote_embedding, chunk_size, chunk_overlap, "
-                "created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)",
+                "id, name, name_key, scope, owner_agent_id, description, retrieval_strategy, "
+                "parser_strategy, embedding_model_pk, reranker_model_pk, embedding_dimension, "
+                "allow_remote_embedding, allow_remote_reranker, chunk_size, chunk_overlap, "
+                "candidate_k, created_at, updated_at) "
+                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     kb_id,
                     name,
@@ -871,10 +970,15 @@ class RagService:
                     payload.scope,
                     payload.owner_agent_id if payload.scope == "agent" else None,
                     payload.description.strip(),
+                    payload.retrieval_strategy,
+                    payload.parser_strategy,
                     payload.embedding_model_pk,
+                    payload.reranker_model_pk,
                     1 if payload.allow_remote_embedding else 0,
+                    1 if payload.allow_remote_reranker else 0,
                     payload.chunk_size,
                     payload.chunk_overlap,
+                    payload.candidate_k,
                     now,
                     now,
                 ),
@@ -911,15 +1015,33 @@ class RagService:
             if "description" in fields and payload.description is not None
             else str(row["description"] or "")
         )
+        retrieval_strategy = (
+            payload.retrieval_strategy
+            if "retrieval_strategy" in fields and payload.retrieval_strategy is not None
+            else row["retrieval_strategy"]
+        )
+        parser_strategy = (
+            payload.parser_strategy
+            if "parser_strategy" in fields and payload.parser_strategy is not None
+            else row["parser_strategy"]
+        )
         embedding_model_pk = (
             payload.embedding_model_pk
             if "embedding_model_pk" in fields
             else row["embedding_model_pk"]
         )
+        reranker_model_pk = (
+            payload.reranker_model_pk if "reranker_model_pk" in fields else row["reranker_model_pk"]
+        )
         allow_remote = (
             bool(payload.allow_remote_embedding)
             if "allow_remote_embedding" in fields and payload.allow_remote_embedding is not None
             else bool(row["allow_remote_embedding"])
+        )
+        allow_remote_reranker = (
+            bool(payload.allow_remote_reranker)
+            if "allow_remote_reranker" in fields and payload.allow_remote_reranker is not None
+            else bool(row["allow_remote_reranker"])
         )
         chunk_size = (
             int(payload.chunk_size) if payload.chunk_size is not None else int(row["chunk_size"])
@@ -929,6 +1051,9 @@ class RagService:
             if payload.chunk_overlap is not None
             else int(row["chunk_overlap"])
         )
+        candidate_k = (
+            int(payload.candidate_k) if payload.candidate_k is not None else int(row["candidate_k"])
+        )
         if chunk_overlap >= chunk_size:
             raise ApiError(
                 code="validation",
@@ -936,20 +1061,27 @@ class RagService:
                 status_code=422,
             )
         self._validate_embedding_model(embedding_model_pk, allow_remote)
+        self._validate_reranker_model(reranker_model_pk, allow_remote_reranker)
         now = _now()
         with self.db.connection() as conn:
             conn.execute(
                 "UPDATE knowledge_bases SET name=?, name_key=?, description=?, "
-                "embedding_model_pk=?, allow_remote_embedding=?, chunk_size=?, "
-                "chunk_overlap=?, updated_at=? WHERE id=?",
+                "retrieval_strategy=?, parser_strategy=?, embedding_model_pk=?, "
+                "reranker_model_pk=?, allow_remote_embedding=?, allow_remote_reranker=?, "
+                "chunk_size=?, chunk_overlap=?, candidate_k=?, updated_at=? WHERE id=?",
                 (
                     name,
                     key,
                     description,
+                    retrieval_strategy,
+                    parser_strategy,
                     embedding_model_pk,
+                    reranker_model_pk,
                     1 if allow_remote else 0,
+                    1 if allow_remote_reranker else 0,
                     chunk_size,
                     chunk_overlap,
+                    candidate_k,
                     now,
                     kb_id,
                 ),
@@ -1077,7 +1209,7 @@ class RagService:
     def _prepare_chunks(
         self, kb_row: Any, filename: str, raw: bytes
     ) -> tuple[str, list[ChunkDraft]]:
-        text = parse_document(filename, raw)
+        text = parse_document(filename, raw, str(kb_row["parser_strategy"]))
         drafts = chunk_text(text, int(kb_row["chunk_size"]), int(kb_row["chunk_overlap"]))
         if not drafts:
             raise ApiError(code="validation", message="文档分块结果为空", status_code=422)
@@ -1507,52 +1639,120 @@ class RagService:
                 )
         return expanded
 
+    def _semantic_hits(
+        self, query: str, kb_ids: Sequence[str], top_k: int, warnings: list[str]
+    ) -> list[SearchHit]:
+        if not kb_ids:
+            return []
+        groups: dict[str, list[str]] = {}
+        with self.db.connection() as conn:
+            for kb_id in kb_ids:
+                row = conn.execute("SELECT * FROM knowledge_bases WHERE id=?", (kb_id,)).fetchone()
+                if row is None:
+                    continue
+                model_pk = row["embedding_model_pk"]
+                if not model_pk:
+                    warnings.append(f"知识库 {row['name']} 未配置嵌入模型，已跳过语义检索")
+                    continue
+                try:
+                    self._check_remote_consent(row)
+                except ApiError as exc:
+                    warnings.append(f"知识库 {row['name']}: {exc.message}")
+                    continue
+                groups.setdefault(str(model_pk), []).append(kb_id)
+        hits: list[SearchHit] = []
+        for model_pk, group_kb_ids in groups.items():
+            try:
+                provider = self.embedding_provider_factory(model_pk)
+                vectors = provider.embed([query])
+                if len(vectors) != 1:
+                    raise ValueError("查询嵌入返回数量不是 1")
+                hits.extend(self.vector_store.search(vectors[0], group_kb_ids, model_pk, top_k))
+            except Exception as exc:  # noqa: BLE001
+                message = exc.message if isinstance(exc, ApiError) else str(exc)
+                warnings.append(f"语义检索失败（模型 {model_pk}）: {message}")
+        hits.sort(key=lambda hit: -hit.score)
+        return hits
+
+    @staticmethod
+    def _fuse_hits(
+        keyword_hits: Sequence[SearchHit], semantic_hits: Sequence[SearchHit]
+    ) -> list[SearchHit]:
+        """Fuse two ranked lists with reciprocal rank fusion (RRF)."""
+        fused: dict[str, tuple[SearchHit, float]] = {}
+        for hits in (keyword_hits, semantic_hits):
+            for rank, hit in enumerate(hits, start=1):
+                score = 1.0 / (60.0 + rank)
+                if hit.chunk_id in fused:
+                    original, previous_score = fused[hit.chunk_id]
+                    fused[hit.chunk_id] = (original, previous_score + score)
+                else:
+                    fused[hit.chunk_id] = (hit, score)
+        result = [replace(hit, score=score) for hit, score in fused.values()]
+        result.sort(key=lambda hit: -hit.score)
+        return result
+
+    def _apply_reranker(
+        self, query: str, hits: Sequence[SearchHit], warnings: list[str]
+    ) -> list[SearchHit]:
+        if not hits:
+            return []
+        grouped: dict[str, list[SearchHit]] = {}
+        for hit in hits:
+            grouped.setdefault(hit.kb_id, []).append(hit)
+        result: list[SearchHit] = []
+        reranked_kb_ids: set[str] = set()
+        for kb_id, group in grouped.items():
+            row = self._kb_row(kb_id)
+            model_pk = row["reranker_model_pk"]
+            if not model_pk:
+                result.extend(group)
+                continue
+            try:
+                self._check_remote_reranker_consent(row)
+                provider = self.reranker_provider_factory(str(model_pk))
+                ranked = provider.rerank(query, [hit.content for hit in group], len(group))
+                if len(ranked) != len(group):
+                    raise ValueError("Reranker 返回数量与候选数量不一致")
+                scores = {index: score for index, score in ranked}
+                if set(scores) != set(range(len(group))):
+                    raise ValueError("Reranker 返回的文档索引无效")
+                reranked = [replace(hit, score=scores[index]) for index, hit in enumerate(group)]
+                reranked.sort(key=lambda hit: -hit.score)
+                result.extend(reranked)
+                reranked_kb_ids.add(kb_id)
+            except Exception as exc:  # noqa: BLE001
+                message = exc.message if isinstance(exc, ApiError) else str(exc)
+                warnings.append(f"知识库 {row['name']} Reranker 失败: {message}")
+                result.extend(group)
+        result.sort(key=lambda hit: (hit.kb_id not in reranked_kb_ids, -hit.score))
+        return result
+
     def search(self, payload: RagSearchIn) -> RagSearchOut:
         query = payload.query.strip()
         if not query:
             raise ApiError(code="validation", message="检索关键词不能为空", status_code=422)
         kb_ids, warnings = self._resolve_search_kb_ids(payload.kb_ids, payload.agent_id)
+        candidate_limit = payload.top_k
+        reranker_required = False
+        with self.db.connection() as conn:
+            for kb_id in kb_ids:
+                row = conn.execute("SELECT * FROM knowledge_bases WHERE id=?", (kb_id,)).fetchone()
+                if row is not None and row["reranker_model_pk"]:
+                    reranker_required = True
+                    candidate_limit = max(candidate_limit, int(row["candidate_k"]))
         hits: list[SearchHit] = []
         if payload.mode == "keyword":
             hits = self.keyword_search.search(query, kb_ids, payload.top_k)
+        elif payload.mode == "semantic":
+            hits = self._semantic_hits(query, kb_ids, candidate_limit, warnings)
         else:
-            if not kb_ids:
-                hits = []
-            else:
-                groups: dict[str, list[str]] = {}
-                with self.db.connection() as conn:
-                    for kb_id in kb_ids:
-                        row = conn.execute(
-                            "SELECT * FROM knowledge_bases WHERE id=?", (kb_id,)
-                        ).fetchone()
-                        if row is None:
-                            continue
-                        model_pk = row["embedding_model_pk"]
-                        if not model_pk:
-                            warnings.append(f"知识库 {row['name']} 未配置嵌入模型，已跳过语义检索")
-                            continue
-                        try:
-                            self._check_remote_consent(row)
-                        except ApiError as exc:
-                            warnings.append(f"知识库 {row['name']}: {exc.message}")
-                            continue
-                        groups.setdefault(str(model_pk), []).append(kb_id)
-                for model_pk, group_kb_ids in groups.items():
-                    try:
-                        provider = self.embedding_provider_factory(model_pk)
-                        vectors = provider.embed([query])
-                        if len(vectors) != 1:
-                            raise ValueError("查询嵌入返回数量不是 1")
-                        query_vector = vectors[0]
-                        group_hits = self.vector_store.search(
-                            query_vector, group_kb_ids, model_pk, payload.top_k
-                        )
-                        hits.extend(group_hits)
-                    except Exception as exc:  # noqa: BLE001
-                        message = exc.message if isinstance(exc, ApiError) else str(exc)
-                        warnings.append(f"语义检索失败（模型 {model_pk}）: {message}")
-            hits.sort(key=lambda hit: -hit.score)
-            hits = hits[: payload.top_k]
+            keyword_hits = self.keyword_search.search(query, kb_ids, candidate_limit)
+            semantic_hits = self._semantic_hits(query, kb_ids, candidate_limit, warnings)
+            hits = self._fuse_hits(keyword_hits, semantic_hits)
+        if payload.mode in ("semantic", "hybrid") and reranker_required:
+            hits = self._apply_reranker(query, hits, warnings)
+        hits = hits[: payload.top_k]
         if payload.include_neighbors:
             hits = self._expand_neighbors(hits)
         results = [
@@ -1598,14 +1798,22 @@ class RagService:
                 "scope": base.scope,
                 "owner_agent_id": base.owner_agent_id,
                 "description": base.description,
+                "retrieval_strategy": base.retrieval_strategy,
+                "parser_strategy": base.parser_strategy,
                 "embedding_model_pk": base.embedding_model_pk,
                 "embedding_model_id": base.embedding_model_id,
                 "embedding_provider_name": base.embedding_provider_name,
                 "embedding_provider_is_local": base.embedding_provider_is_local,
                 "embedding_dimension": base.embedding_dimension,
+                "reranker_model_pk": base.reranker_model_pk,
+                "reranker_model_id": base.reranker_model_id,
+                "reranker_provider_name": base.reranker_provider_name,
+                "reranker_provider_is_local": base.reranker_provider_is_local,
                 "allow_remote_embedding": base.allow_remote_embedding,
+                "allow_remote_reranker": base.allow_remote_reranker,
                 "chunk_size": base.chunk_size,
                 "chunk_overlap": base.chunk_overlap,
+                "candidate_k": base.candidate_k,
                 "created_at": base.created_at,
                 "updated_at": base.updated_at,
             },

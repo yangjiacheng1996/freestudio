@@ -16,6 +16,7 @@ from freestudio_runtime.rag import (
     EmbeddingProvider,
     KeywordSearch,
     ProviderEmbeddingProvider,
+    RerankerProvider,
     SqliteFts5KeywordSearch,
     SqliteVecVectorStore,
     VectorStore,
@@ -135,6 +136,20 @@ class _FakeEmbedding(EmbeddingProvider):
             else:
                 vectors.append([0.0, 0.0, 1.0, 0.0])
         return vectors
+
+
+class _FakeReranker(RerankerProvider):
+    def __init__(self, model_pk: str) -> None:
+        self.model_pk = model_pk
+
+    def rerank(self, query, documents, top_n):
+        del query
+        ranked = [
+            (index, 1.0 if "苹果" in document or "apple" in document.lower() else 0.0)
+            for index, document in enumerate(documents)
+        ]
+        ranked.sort(key=lambda item: item[1], reverse=True)
+        return ranked[:top_n]
 
 
 def _upload(
@@ -639,3 +654,99 @@ def test_migration_failure_rolls_back_to_previous_schema(tmp_path: Path, monkeyp
         assert row is None
     finally:
         broken.close()
+
+
+def test_hybrid_retrieval_reranker_and_remote_consent(tmp_path: Path) -> None:
+    app, headers, _home = _setup_runtime(tmp_path)
+    with TestClient(app) as client:
+        _provider, embedding_model = _create_provider_model(client, headers)
+        _reranker_provider, reranker_model = _create_provider_model(
+            client, headers, name="Reranker", model_id="rerank-model"
+        )
+        app.state.rag.embedding_provider_factory = lambda model_pk: _FakeEmbedding(model_pk)
+        app.state.rag.reranker_provider_factory = lambda model_pk: _FakeReranker(model_pk)
+        created = client.post(
+            "/api/v1/rag/knowledge-bases",
+            headers=headers,
+            json={
+                "name": "高精度知识库",
+                "retrieval_strategy": "hybrid",
+                "parser_strategy": "auto",
+                "embedding_model_pk": embedding_model["id"],
+                "reranker_model_pk": reranker_model["id"],
+                "candidate_k": 20,
+            },
+        )
+        assert created.status_code == 201, created.text
+        kb = created.json()
+        assert kb["retrieval_strategy"] == "hybrid"
+        assert kb["reranker_model_id"] == "rerank-model"
+        assert kb["candidate_k"] == 20
+        assert (
+            _upload(client, headers, kb["id"], "apple.md", "苹果项目配置。".encode()).status_code
+            == 201
+        )
+        assert (
+            _upload(client, headers, kb["id"], "banana.md", "香蕉项目说明。".encode()).status_code
+            == 201
+        )
+        response = client.post(
+            "/api/v1/rag/search",
+            headers=headers,
+            json={"query": "apple", "mode": "hybrid", "kb_ids": [kb["id"]], "top_k": 2},
+        )
+        assert response.status_code == 200, response.text
+        data = response.json()
+        assert data["mode"] == "hybrid"
+        assert data["total"] >= 1
+        assert data["results"][0]["document_title"] == "apple"
+        assert data["results"][0]["score"] == 1.0
+
+        updated = client.patch(
+            f"/api/v1/rag/knowledge-bases/{kb['id']}",
+            headers=headers,
+            json={"retrieval_strategy": "semantic", "candidate_k": 30},
+        )
+        assert updated.status_code == 200, updated.text
+        assert updated.json()["retrieval_strategy"] == "semantic"
+        assert updated.json()["candidate_k"] == 30
+
+        _remote_provider, remote_reranker = _create_provider_model(
+            client,
+            headers,
+            name="Remote Reranker",
+            base_url="http://remote.invalid/v1",
+            model_id="remote-rerank",
+            is_local=False,
+        )
+        rejected = client.post(
+            "/api/v1/rag/knowledge-bases",
+            headers=headers,
+            json={
+                "name": "远程重排库",
+                "embedding_model_pk": embedding_model["id"],
+                "reranker_model_pk": remote_reranker["id"],
+                "allow_remote_reranker": False,
+            },
+        )
+        assert rejected.status_code == 422, rejected.text
+        assert rejected.json()["error"]["code"] == "rag.remote_reranker_consent_required"
+        accepted = client.post(
+            "/api/v1/rag/knowledge-bases",
+            headers=headers,
+            json={
+                "name": "远程重排库",
+                "embedding_model_pk": embedding_model["id"],
+                "reranker_model_pk": remote_reranker["id"],
+                "allow_remote_reranker": True,
+            },
+        )
+        assert accepted.status_code == 201, accepted.text
+        assert accepted.json()["allow_remote_reranker"] is True
+        assert _remote_provider["enabled"] is True
+
+
+def test_parser_strategy_override(tmp_path: Path) -> None:
+    raw = "<html><body><p>你好</p></body></html>".encode()
+    assert parse_document("note.html", raw, "text") == raw.decode()
+    assert parse_document("note.html", raw, "html").strip() == "你好"

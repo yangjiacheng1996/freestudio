@@ -39,6 +39,7 @@ import { Modal } from "./Modal";
 import { ProviderLogo } from "./ProviderLogo";
 import { RenameSessionModal } from "./RenameSessionModal";
 import { KnowledgePage } from "./KnowledgePage";
+import { KnowledgeSidebar } from "./KnowledgeSidebar";
 import { SettingsPage } from "./SettingsPage";
 import {
   matchSubagentChild,
@@ -1560,10 +1561,12 @@ export function App(): ReactElement {
                   <ProviderLogo
                     name={provider.name}
                     baseUrl={provider.base_url}
-                    size={18}
+                    size={24}
                   />
-                  <span>{provider.name}</span>
-                  <small>{provider.is_local ? "本地" : "远程"}</small>
+                  <span className="provider-name">{provider.name}</span>
+                  <small className="provider-location">
+                    {provider.is_local ? "本地" : "远程"}
+                  </small>
                 </button>
               ))}
               {providers.length === 0 ? <p className="hint">暂无供应商</p> : null}
@@ -1680,6 +1683,8 @@ export function App(): ReactElement {
             ) : null}
           </>
         ) : null}
+
+        {activeView === "knowledge" ? <KnowledgeSidebar client={client} /> : null}
 
         <div
           className="sidebar-resizer"

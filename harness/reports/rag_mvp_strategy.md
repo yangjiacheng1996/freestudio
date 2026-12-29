@@ -2,6 +2,8 @@
 
 > 依据：`AGENTS.md` 条款 58–64、`harness/reports/three_level_memory.md` 与 MEM-01 ~ MEM-04 验收要求。
 > 结论：首版只做“可靠、可维护、可重建的工具化 RAG”，不追求 22 种高级策略全量堆叠。
+>
+> **2026-12-29 更新**：人类明确要求高精度知识库必须使用 Reranker，并要求知识库管理界面与 Agent 管理界面一致。该要求已通过 `rag_reranker_ui_update.md` 记录，后续实现以该更新为准；原报告中的“Reranker 暂缓”仅适用于之前的首版范围。
 
 ## 一、存储布局与数据模型
 

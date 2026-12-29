@@ -592,10 +592,15 @@ class RagKnowledgeBaseCreateIn(ApiModel):
     scope: Literal["global", "agent"] = "global"
     owner_agent_id: str | None = None
     description: str = Field(default="", max_length=2048)
+    retrieval_strategy: Literal["keyword", "semantic", "hybrid"] = "hybrid"
+    parser_strategy: Literal["auto", "text", "markdown", "html", "pdf", "docx"] = "auto"
     embedding_model_pk: str | None = None
+    reranker_model_pk: str | None = None
     chunk_size: int = Field(default=800, ge=100, le=4000)
     chunk_overlap: int = Field(default=120, ge=0, le=3999)
+    candidate_k: int = Field(default=20, ge=5, le=100)
     allow_remote_embedding: bool = False
+    allow_remote_reranker: bool = False
 
     @model_validator(mode="after")
     def validate_chunks(self) -> RagKnowledgeBaseCreateIn:
@@ -609,10 +614,15 @@ class RagKnowledgeBaseCreateIn(ApiModel):
 class RagKnowledgeBaseUpdateIn(ApiModel):
     name: str | None = Field(default=None, min_length=1, max_length=128)
     description: str | None = Field(default=None, max_length=2048)
+    retrieval_strategy: Literal["keyword", "semantic", "hybrid"] | None = None
+    parser_strategy: Literal["auto", "text", "markdown", "html", "pdf", "docx"] | None = None
     embedding_model_pk: str | None = None
+    reranker_model_pk: str | None = None
     chunk_size: int | None = Field(default=None, ge=100, le=4000)
     chunk_overlap: int | None = Field(default=None, ge=0, le=3999)
+    candidate_k: int | None = Field(default=None, ge=5, le=100)
     allow_remote_embedding: bool | None = None
+    allow_remote_reranker: bool | None = None
 
 
 class RagKnowledgeBaseOut(ApiModel):
@@ -621,6 +631,8 @@ class RagKnowledgeBaseOut(ApiModel):
     scope: Literal["global", "agent"]
     owner_agent_id: str | None = None
     description: str = ""
+    retrieval_strategy: Literal["keyword", "semantic", "hybrid"] = "hybrid"
+    parser_strategy: Literal["auto", "text", "markdown", "html", "pdf", "docx"] = "auto"
     embedding_model_pk: str | None = None
     embedding_model_id: str | None = None
     embedding_model_name: str | None = None
@@ -628,9 +640,17 @@ class RagKnowledgeBaseOut(ApiModel):
     embedding_provider_name: str | None = None
     embedding_provider_is_local: bool = True
     embedding_dimension: int | None = None
+    reranker_model_pk: str | None = None
+    reranker_model_id: str | None = None
+    reranker_model_name: str | None = None
+    reranker_provider_id: str | None = None
+    reranker_provider_name: str | None = None
+    reranker_provider_is_local: bool = True
     allow_remote_embedding: bool = False
+    allow_remote_reranker: bool = False
     chunk_size: int
     chunk_overlap: int
+    candidate_k: int = 20
     document_count: int = 0
     chunk_count: int = 0
     mounted_agent_ids: list[str] = Field(default_factory=list)
@@ -693,7 +713,7 @@ class RagReindexOut(ApiModel):
 
 class RagSearchIn(ApiModel):
     query: str = Field(min_length=1, max_length=2000)
-    mode: Literal["keyword", "semantic"] = "keyword"
+    mode: Literal["keyword", "semantic", "hybrid"] = "keyword"
     kb_ids: list[str] = Field(default_factory=list, max_length=100)
     agent_id: str | None = None
     top_k: int = Field(default=5, ge=1, le=50)
@@ -715,7 +735,7 @@ class RagSearchResultOut(ApiModel):
 
 class RagSearchOut(ApiModel):
     query: str
-    mode: Literal["keyword", "semantic"]
+    mode: Literal["keyword", "semantic", "hybrid"]
     results: list[RagSearchResultOut] = Field(default_factory=list)
     total: int = 0
     warnings: list[str] = Field(default_factory=list)

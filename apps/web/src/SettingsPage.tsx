@@ -879,7 +879,7 @@ export function SettingsPage({ client }: SettingsPageProps): ReactElement {
               <ProviderLogo
                 name={selectedProvider.name}
                 baseUrl={selectedProvider.base_url}
-                size={36}
+                size={40}
               />
               <div>
                 <h3>{selectedProvider.name}</h3>
@@ -1003,7 +1003,7 @@ export function SettingsPage({ client }: SettingsPageProps): ReactElement {
                 <ProviderLogo
                   name={providerForm.name}
                   baseUrl={providerForm.base_url}
-                  size={24}
+                  size={28}
                 />
               ) : null}
               <span>{providerForm.name || "自定义供应商"}</span>

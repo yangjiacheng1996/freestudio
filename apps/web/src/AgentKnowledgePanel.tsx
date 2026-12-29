@@ -125,12 +125,17 @@ export function AgentKnowledgePanel({
                 <span className="extension-badge">{kb.chunk_count} 分块</span>
               </div>
               <p className="hint">
-                {kb.description || "暂无描述"} · 嵌入模型：
+                {kb.description || "暂无描述"} · 检索：{kb.retrieval_strategy} · 嵌入模型：
                 {kb.embedding_model_name
                   ? `${kb.embedding_model_name}（${kb.embedding_provider_name ?? "未知"} · ${
                       kb.embedding_provider_is_local ? "本地" : "远程"
                     }）`
-                  : "未配置（仅关键词检索）"}
+                  : "未配置"}
+                {kb.reranker_model_name
+                  ? ` · Reranker：${kb.reranker_model_name}（${
+                      kb.reranker_provider_name ?? "未知"
+                    } · ${kb.reranker_provider_is_local ? "本地" : "远程"}）`
+                  : " · 未配置 Reranker"}
               </p>
             </div>
           );
