@@ -1126,21 +1126,24 @@ export function App(): ReactElement {
     runActivity?.phase,
   ]);
 
-  async function showBrowserPairing(): Promise<void> {
+  async function ensureBrowser(): Promise<void> {
     if (!client || !activeSessionId) {
       useAppStore.setState({
-        alertMessage: "请先连接 runtime 并选择或创建一个会话，再配对浏览器扩展。",
+        alertMessage: "请先连接 runtime 并选择或创建一个会话。",
       });
       return;
     }
     try {
-      const pairing = await client.getBrowserPairing(activeSessionId);
+      const result = await client.ensureBrowser(activeSessionId);
       useAppStore.setState({
-        alertMessage: `当前会话的浏览器扩展配对码：${pairing.code}\nBridge URL：${pairing.bridgeUrl}\n请在 Chrome 扩展的“选项”页面输入配对码和 Bridge URL完成配对。切换会话后需要重新配对。`,
+        alertMessage:
+          result.status === "electron"
+            ? "当前会话的本地 Chromium 已自动打开。智能体可直接导航和操作，无需手动配对。"
+            : "当前会话的浏览器已连接。智能体可直接操作，无需重新配对。",
       });
     } catch (error) {
       useAppStore.setState({
-        alertMessage: `无法获取当前会话的浏览器配对信息：${error instanceof Error ? error.message : String(error)}`,
+        alertMessage: `无法自动启动当前会话的 Chromium：${error instanceof Error ? error.message : String(error)}`,
       });
     }
   }
@@ -1551,8 +1554,8 @@ export function App(): ReactElement {
           <button
             type="button"
             className="nav-button"
-            title="当前会话的浏览器扩展配对"
-            onClick={() => void showBrowserPairing()}
+            title="自动启动当前会话 Chromium"
+            onClick={() => void ensureBrowser()}
           >
             浏览器
           </button>

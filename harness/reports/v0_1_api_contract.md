@@ -102,7 +102,8 @@
 | GET/POST | `/agents/{id}/sessions` | 列表/创建会话（仅返回顶层用户会话；Sub Agent 子会话通过 `/sessions/{id}/children` 获取） |
 | GET/DELETE | `/sessions/{id}` | 会话详情/删除（删除父会话会级联删除其 Sub Agent 子会话）；详情含 `parent_session_id`、`subagent_type`、`parent_tool_call_id`、`model_pk` |
 | GET | `/sessions/{id}/children` | 直接 Sub Agent 子会话列表：父会话 ID、`subagent_type`、标题、状态、`summary`（最近助手结果）、`last_run_status`、`last_run_error` |
-| GET | `/sessions/{id}/browser/pairing` | 返回当前会话独立浏览器实例的一次性配对码、Bridge URL、`sessionId` 和 `browserInstanceId`；不返回 token |
+| POST | `/sessions/{id}/browser/ensure` | 自动启动当前会话的 Electron Chromium 宿主并打开空白窗口，或返回已连接扩展状态；不需要用户手动配对 |
+| GET | `/sessions/{id}/browser/pairing` | 可选扩展模式：返回当前会话独立浏览器实例的一次性配对码、Bridge URL、`sessionId` 和 `browserInstanceId`；不返回 token |
 | GET | `/sessions/{id}/event-cursor` | 返回该会话当前最新事件游标 `{cursor}`，供前端切换会话后从游标之后订阅 SSE，避免重放历史流式事件 |
 | GET | `/sessions/{id}/messages` | 历史消息（含引用与工具结果渲染数据；Sub Agent 回报以 `role="subagent_result"` 存储，`content` 含 `text`、`child_session_id`、`agent`、`description`、`state`、`model_text`） |
 | GET | `/sessions/{id}/tool-calls` | 会话工具调用时间轴：工具名、参数、权限判定元数据（`permission_action`、`permission_resources`、`permission_effect`、`permission_source`、`permission_reason`）、状态与结果 |
@@ -121,7 +122,7 @@
 
 - 扩展端点为 loopback 的 `/browser-bridge/pair`、`/browser-bridge/poll`、`/browser-bridge/result`，不属于通用 `/api/v1` 认证链；pair 使用一次性配对码，poll/result 使用配对后按会话隔离的 Bearer token。
 - 每个会话独立维护浏览器实例、扩展 client、owned tab 和任务队列；一个扩展客户端不能读取或完成其他会话的任务，也不能操作其他会话的 tab。result 可携带 `sessionId` 并由服务端二次校验。端点仅接受 loopback Host，并单独处理扩展 origin 的 CORS/preflight。
-- Agent 工具通过当前 `session_id` 调度；打开页面返回 `tabId`，后续操作可显式传 `tab_id`，未传时使用该会话当前 tab。
+- Agent 工具通过当前 `session_id` 调度；首选 Electron 宿主由 runtime 自动启动并内部鉴权，打开页面后续操作直接作用于该会话窗口。可选扩展模式打开页面返回 `tabId`，后续操作可显式传 `tab_id`，未传时使用该会话当前 tab。
 
 ### 2.6 交互统一协议（复用 freechain 0.1.4 协议）
 `interaction.requested` 载荷示例：

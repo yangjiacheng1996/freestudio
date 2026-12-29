@@ -45,29 +45,26 @@ GitHub 上还有许多 OpenCode 浏览器扩展，但实现方式和安全模型
 
 ## 二、freestudio 的实现边界
 
-Web/GUI 是全功能端，不能把浏览器扩展能力限定为 Electron Desktop。runtime 是 Web 和 Desktop 共用的能力来源：
+Web/GUI 是全功能端，不能把浏览器能力限定为 Electron Desktop 或手动 Chrome 扩展。首选方案是复用 Electron Chromium 作为本地宿主：
 
-- `runtime/src/freestudio_runtime/browser.py` 提供 `BrowserExtensionService`。
-- 状态模型是 `Session ID → Browser Instance ID → extension client / tabs / action queue`。
-- 每个会话有独立的 pairing code、extension token、client ID、当前 tab、owned tab 列表和待处理任务；扩展可同时保留多个会话连接，不同会话不能读取或完成彼此的任务、不能操作彼此的 tab。
-- Web 通过 `GET /api/v1/sessions/{session_id}/browser/pairing` 获取当前会话的配对信息。
-- 扩展通过 loopback 的 `/browser-bridge/pair`、`/poll`、`/result` 完成配对、轮询和结果回传；这些端点不属于通用 runtime API，并单独处理 CORS 和 Host 校验。
-- Agent 的浏览器工具由 `session_id` 绑定；snapshot/click/type/scroll/screenshot 支持 `tab_id`，打开页面后返回 `tabId`。
-- Electron 只保留原生浏览器降级；降级窗口也按 `sessionId` 分开，不恢复全局共享浏览器。
+- `apps/desktop/src/browser_host.ts` 提供会话隔离的 Electron 浏览器实现和 loopback HTTP 服务。
+- `apps/desktop/src/browser_host_main.ts` 是可独立启动的 helper 入口；Desktop 主程序和 runtime-launched helper 共用实现。
+- `runtime/src/freestudio_runtime/electron_host.py` 自动探测 Electron、启动 helper、 在内部生成 token 并等待 ready 文件；不需要用户手动配对。
+- Web 通过 `POST /api/v1/sessions/{session_id}/browser/ensure` 确保当前会话浏览器就绪；智能体首次调用浏览器工具时也会自动启动宿主。
+- 浏览器窗口和实例按 `session_id` 隔离；不同会话不能共享窗口或任务。
+- `BrowserExtensionService` 保留为可选的 Chromium 扩展连接方式，不作为 Web 的必经步骤；扩展状态同样按会话隔离。
 
-## 三、首版能力
+## 三、自动使用方式
 
-- 在 Web 或 Desktop 选择会话后，点击左侧栏“浏览器”获取当前会话的配对码和 Bridge URL。
-- 在 Chrome 以开发者模式加载 `apps/desktop/extension`。
-- 在扩展 options 页面填写 Bridge URL、一次性配对码和允许的 origins，保存并配对。
-- 在扩展弹窗选择当前会话，输入本地前端 URL 点击“打开”；打开后可在该会话的 owned tab 列表中查看快照和截图。
-- 智能体可以通过当前会话的浏览器工具打开、快照、点击、输入、滚动和截图；打开页面后应使用返回的 `tabId`。
-- 切换会话后必须为新会话重新配对；一个会话一次只连接一个扩展客户端，扩展弹窗按会话筛选 owned tabs。
+- 在 Web 或 Desktop 选择会话后点击左侧栏“浏览器”，runtime 自动启动本地 Electron Chromium 并打开当前会话的空白窗口，不显示手动配对码。
+- 智能体调用 `browser_open` 时自动启动或复用宿主，直接打开 Electron Chromium；后续 snapshot/click/type/scroll/screenshot 直接操作当前会话窗口。
+- 可选扩展模式仍支持多会话 owned tabs，但不是打开 Chrome 的必经流程。
+- 内嵌聊天面板、handoff、录制和 network/console 捕获留作后续演进。
 
-首版使用 HTTP 轮询而非 WebSocket，allowedOrigins 默认较保守。内嵌聊天面板、handoff、录制和 network/console 捕获留作后续演进。
+## 四、验证与阻塞
 
-## 四、验证
-
-- `runtime/tests/test_browser_extensions.py` 覆盖配对一次性、会话/实例隔离、token 隔离、任务不跨会话、tabId 传递及 Web/扩展 API 契约。
-- 桌面端保留扩展 manifest 测试；前端和 runtime 的 lint、typecheck、test、build 需要在提交前全部通过。
-- 页面内容和扩展返回数据始终作为未信任输入处理；token 不写日志、截图或提交。
+- `runtime/tests/test_browser_extensions.py` 覆盖会话/实例隔离、token 隔离、任务不跨会话、tabId 和 API 契约。
+- `runtime/tests/test_electron_host.py` 用临时模拟 executable 验证自动启动、ready 文件、token 调用、复用和关闭生命周期。
+- 桌面端扩展 manifest/owned-tab 测试及前端、runtime 的 lint、typecheck、test、build 需要在提交前全部通过。
+- 当前本机真实 Electron 启动受到 SUID sandbox 配置限制：`chrome-sandbox` 不是 root:root 4755。不能通过关闭 sandbox 绕过；真实宿主验证需先修复 Electron 沙箱权限或提供正常运行的 Electron 环境。
+- 页面内容和浏览器返回数据始终作为未信任输入处理；token 不写日志、截图或提交。

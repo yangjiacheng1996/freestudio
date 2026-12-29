@@ -18,6 +18,8 @@ from typing import Any
 import httpx
 from freechain.tools import Tool, ToolException, tool
 
+from .electron_host import ElectronBrowserHost
+
 BRIDGE_URL_ENV = "FREESTUDIO_BRIDGE_URL"
 BRIDGE_TOKEN_ENV = "FREESTUDIO_BRIDGE_TOKEN"
 TAB_ACTIONS = {"snapshot", "click", "type", "scroll", "screenshot"}
@@ -152,6 +154,14 @@ class BrowserExtensionService:
                 "code": str(state.pairing_code),
                 "bridgeUrl": self.bridge_url,
             }
+
+    def is_paired(self, session_id: str) -> bool:
+        with self._lock:
+            return self._state(session_id).paired
+
+    def browser_instance_id(self, session_id: str) -> str:
+        with self._lock:
+            return self._state(session_id).instance_id
 
     def pair(self, code: str) -> dict[str, str]:
         normalized = code.strip()
@@ -314,8 +324,16 @@ def make_browser_tools(
     *,
     session_id: str | None = None,
     extension_service: BrowserExtensionService | None = None,
+    electron_host: ElectronBrowserHost | None = None,
 ) -> list[Tool]:
     """Create browser tools bound to one session's browser instance."""
+
+    def fallback(action: str, params: dict[str, Any]) -> Any:
+        if os.environ.get(BRIDGE_URL_ENV) and os.environ.get(BRIDGE_TOKEN_ENV):
+            return _bridge_call(action, params, session_id=session_id)
+        if electron_host is not None:
+            return electron_host.call(action, params, session_id=str(session_id or ""))
+        return _bridge_call(action, params, session_id=session_id)
 
     def call(action: str, params: dict[str, Any]) -> Any:
         if extension_service is not None and session_id:
@@ -324,11 +342,7 @@ def make_browser_tools(
                     session_id,
                     action,
                     params,
-                    fallback=lambda fallback_action, fallback_params: _bridge_call(
-                        fallback_action,
-                        fallback_params,
-                        session_id=session_id,
-                    ),
+                    fallback=fallback,
                 )
             except BrowserBridgeError as exc:
                 raise ToolException(str(exc)) from exc

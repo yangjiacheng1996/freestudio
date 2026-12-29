@@ -55,6 +55,7 @@ from .context import (
     scale_breakdown,
 )
 from .db import Database
+from .electron_host import ElectronBrowserHost
 from .errors import ApiError
 from .extensions import build_custom_tools, build_mcp_tools, build_skills_middleware
 from .permissions import (
@@ -211,12 +212,14 @@ class AgentRunner:
         providers: ProviderService,
         *,
         browser_extensions: BrowserExtensionService | None = None,
+        electron_host: ElectronBrowserHost | None = None,
     ) -> None:
         self.db = db
         self.paths = paths
         self.agents = agents
         self.providers = providers
         self.browser_extensions = browser_extensions
+        self.electron_host = electron_host
         self._checkpoint_conn = sqlite3.connect(str(db.path), check_same_thread=False)
         saver = SqliteSaver(self._checkpoint_conn).with_registered_types(
             (
@@ -804,6 +807,7 @@ class AgentRunner:
                 workspace,
                 session_id=session_id,
                 extension_service=self.browser_extensions,
+                electron_host=self.electron_host,
             )
             if tool_calling_enabled
             else []

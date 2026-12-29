@@ -13,6 +13,7 @@ from typing import Annotated
 from fastapi import Depends, FastAPI, Query, Request, Response, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
+from freechain.tools import ToolException
 
 from . import LOCKED_FREECHAIN_VERSION, __version__
 from .agent_io import AgentIOService
@@ -22,6 +23,7 @@ from .clipboard import LocalClipboard
 from .config import StoragePaths, ensure_storage, pointer_path, update_runtime_endpoint
 from .credentials import CredentialCipher
 from .db import Database
+from .electron_host import ElectronBrowserHost
 from .errors import ApiError
 from .instance import InstanceIdentity, load_or_create_instance
 from .providers import ProviderService
@@ -37,6 +39,7 @@ from .schemas import (
     AgentOut,
     AgentToolsOut,
     AgentUpdate,
+    BrowserEnsureOut,
     BrowserPairIn,
     BrowserPairingOut,
     BrowserPollIn,
@@ -189,7 +192,15 @@ def create_app(
         bridge_host = "127.0.0.1"
     bridge_url = browser_bridge_url or f"http://{bridge_host}:{runtime_port or 20001}"
     browser_extensions = BrowserExtensionService(bridge_url)
-    runner = AgentRunner(db, paths, agents, providers, browser_extensions=browser_extensions)
+    electron_host = ElectronBrowserHost(paths.tmp)
+    runner = AgentRunner(
+        db,
+        paths,
+        agents,
+        providers,
+        browser_extensions=browser_extensions,
+        electron_host=electron_host,
+    )
     auth_guard = AuthGuard(instance_id=identity.instance_id, token=identity.token)
     clipboard_service = LocalClipboard()
     pointer = pointer_path(home_dir)
@@ -199,6 +210,7 @@ def create_app(
         yield
         clipboard_service.close()
         browser_extensions.close()
+        electron_host.close()
         runner.close()
         db.close()
 
@@ -211,6 +223,7 @@ def create_app(
     app.state.agent_io = agent_io
     app.state.runner = runner
     app.state.browser_extensions = browser_extensions
+    app.state.electron_host = electron_host
     app.state.clipboard = clipboard_service
     app.state.auth_guard = auth_guard
 
@@ -938,6 +951,36 @@ def create_app(
     )
     def get_session(session_id: str, agent_service: AgentServiceDep) -> SessionOut:
         return agent_service.get_session(session_id)
+
+    @app.post(
+        "/api/v1/sessions/{session_id}/browser/ensure",
+        response_model=BrowserEnsureOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def ensure_browser(
+        session_id: str,
+        agent_service: AgentServiceDep,
+        request: Request,
+    ) -> dict[str, str]:
+        agent_service.get_session_row(session_id)
+        extensions: BrowserExtensionService = request.app.state.browser_extensions
+        paired = extensions.is_paired(session_id)
+        if not paired:
+            host: ElectronBrowserHost = request.app.state.electron_host
+            try:
+                host.ensure_started()
+                host.call("ensure", {}, session_id=session_id)
+            except ToolException as exc:
+                raise ApiError(
+                    code="browser.host_unavailable",
+                    message=str(exc),
+                    status_code=503,
+                ) from exc
+        return {
+            "sessionId": session_id,
+            "browserInstanceId": extensions.browser_instance_id(session_id),
+            "status": "extension" if paired else "electron",
+        }
 
     @app.get(
         "/api/v1/sessions/{session_id}/browser/pairing",

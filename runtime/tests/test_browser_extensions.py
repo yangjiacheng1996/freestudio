@@ -161,6 +161,15 @@ def test_web_pairing_api_and_extension_bridge_contract(tmp_path: Path) -> None:
         assert pairing["sessionId"] == session_id
         assert pairing["bridgeUrl"] == "http://127.0.0.1:20001"
 
+        app.state.electron_host.ensure_started = lambda: None
+        app.state.electron_host.call = lambda *args, **kwargs: {"sessionId": session_id}
+        ensure_response = client.post(
+            f"/api/v1/sessions/{session_id}/browser/ensure", headers=headers
+        )
+        assert ensure_response.status_code == 200, ensure_response.text
+        assert ensure_response.json()["status"] == "electron"
+        assert ensure_response.json()["browserInstanceId"] == pairing["browserInstanceId"]
+
         assert client.get(f"/api/v1/sessions/{session_id}/browser/pairing").status_code == 401
         pair_response = client.post(
             "/browser-bridge/pair",

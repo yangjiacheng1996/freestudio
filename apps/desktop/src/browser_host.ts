@@ -1,0 +1,257 @@
+import http from "node:http";
+
+import { BrowserWindow } from "electron";
+
+/** A session-scoped Electron Chromium host that can run in the desktop app or a helper process. */
+export class BrowserHost {
+  private readonly windows = new Map<string, BrowserWindow>();
+
+  ensureWindow(sessionId = "default"): BrowserWindow {
+    const existing = this.windows.get(sessionId);
+    if (existing && !existing.isDestroyed()) {
+      return existing;
+    }
+    const window = new BrowserWindow({
+      width: 1100,
+      height: 800,
+      title: "freestudio 浏览器",
+      webPreferences: {
+        contextIsolation: true,
+        sandbox: true,
+        nodeIntegration: false,
+        webviewTag: false,
+        partition: `persist:freestudio-agent-browser-${encodeURIComponent(sessionId)}`,
+      },
+    });
+    window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    window.webContents.on("will-navigate", (event, url) => {
+      if (url !== "about:blank" && !/^https?:/i.test(url)) {
+        event.preventDefault();
+      }
+    });
+    window.on("closed", () => {
+      if (this.windows.get(sessionId) === window) {
+        this.windows.delete(sessionId);
+      }
+    });
+    void window.loadURL("about:blank");
+    this.windows.set(sessionId, window);
+    return window;
+  }
+
+  close(): void {
+    for (const window of this.windows.values()) {
+      if (!window.isDestroyed()) {
+        window.close();
+      }
+    }
+    this.windows.clear();
+  }
+
+  private stringParam(params: Record<string, unknown>, key: string): string {
+    const value = params[key];
+    if (typeof value !== "string" || !value) {
+      throw new Error(`missing or invalid parameter: ${key}`);
+    }
+    return value;
+  }
+
+  private async loadBrowserUrl(window: BrowserWindow, url: string): Promise<void> {
+    let parsed: URL;
+    try {
+      parsed = new URL(url);
+    } catch {
+      throw new Error("invalid URL");
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      throw new Error("only http/https URLs are allowed");
+    }
+    await window.webContents.loadURL(parsed.toString());
+  }
+
+  private async browserSnapshot(window: BrowserWindow): Promise<unknown> {
+    const script = String.raw`(() => {
+      const text = (document.body && document.body.innerText ? document.body.innerText : "").slice(0, 20000);
+      const elements = [];
+      const nodes = document.querySelectorAll("a,button,input,textarea,select,[role='button']");
+      let ref = 1;
+      for (const node of nodes) {
+        if (elements.length >= 200) break;
+        const el = node;
+        const rect = el.getBoundingClientRect();
+        if (rect.width === 0 && rect.height === 0) continue;
+        const marker = String(ref++);
+        el.setAttribute("data-freestudio-ref", marker);
+        let label = "";
+        if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) {
+          label = el.value || el.getAttribute("placeholder") || el.getAttribute("aria-label") || "";
+        } else {
+          label = el.innerText || el.getAttribute("aria-label") || "";
+        }
+        elements.push({
+          ref: marker,
+          selector: '[data-freestudio-ref="' + marker + '"]',
+          tag: el.tagName.toLowerCase(),
+          type: el.getAttribute("type") || "",
+          text: String(label).replace(/\s+/g, " ").trim().slice(0, 160),
+        });
+      }
+      return { url: location.href, title: document.title, text, elements };
+    })()`;
+    return window.webContents.executeJavaScript(script, true);
+  }
+
+  async handle(action: string, params: Record<string, unknown>): Promise<unknown> {
+    const sessionId =
+      typeof params["sessionId"] === "string" && params["sessionId"]
+        ? params["sessionId"]
+        : "default";
+    const window = this.ensureWindow(sessionId);
+    switch (action) {
+      case "ensure":
+        window.show();
+        window.focus();
+        return { sessionId };
+      case "open": {
+        const url = this.stringParam(params, "url");
+        await this.loadBrowserUrl(window, url);
+        window.show();
+        window.focus();
+        return { url: window.webContents.getURL(), title: window.webContents.getTitle() };
+      }
+      case "snapshot":
+        return this.browserSnapshot(window);
+      case "click": {
+        const selector = this.stringParam(params, "selector");
+        await window.webContents.executeJavaScript(
+          `(() => {
+            const el = document.querySelector(${JSON.stringify(selector)});
+            if (!el) throw new Error("element not found");
+            el.scrollIntoView({ block: "center" });
+            if (typeof el.click === "function") el.click();
+            else el.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+            return true;
+          })()`,
+          true,
+        );
+        return { clicked: true, selector };
+      }
+      case "type": {
+        const selector = this.stringParam(params, "selector");
+        const text = typeof params["text"] === "string" ? params["text"] : "";
+        const submit = params["submit"] === true;
+        await window.webContents.executeJavaScript(
+          `(() => {
+            const el = document.querySelector(${JSON.stringify(selector)});
+            if (!el) throw new Error("element not found");
+            if ("focus" in el) el.focus();
+            if ("value" in el) el.value = ${JSON.stringify(text)};
+            else el.textContent = text;
+            el.dispatchEvent(new Event("input", { bubbles: true }));
+            el.dispatchEvent(new Event("change", { bubbles: true }));
+            if (${submit ? "true" : "false"}) {
+              if (el.form && typeof el.form.requestSubmit === "function") el.form.requestSubmit();
+              else el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+            }
+            return true;
+          })()`,
+          true,
+        );
+        return { typed: true, selector };
+      }
+      case "scroll": {
+        const deltaY = typeof params["delta_y"] === "number" ? params["delta_y"] : 600;
+        await window.webContents.executeJavaScript(`window.scrollBy(0, ${Math.trunc(deltaY)})`, true);
+        return { scrolled: deltaY };
+      }
+      case "screenshot": {
+        const image = await window.webContents.capturePage();
+        return { png_base64: image.toPNG().toString("base64") };
+      }
+      case "fetch": {
+        const url = this.stringParam(params, "url");
+        await this.loadBrowserUrl(window, url);
+        return this.browserSnapshot(window);
+      }
+      case "search": {
+        const query = this.stringParam(params, "query");
+        const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`;
+        await this.loadBrowserUrl(window, url);
+        return this.browserSnapshot(window);
+      }
+      default:
+        throw new Error(`unsupported browser action: ${action}`);
+    }
+  }
+}
+
+function sendJson(response: http.ServerResponse, statusCode: number, payload: unknown): void {
+  const body = JSON.stringify(payload);
+  response.statusCode = statusCode;
+  response.setHeader("Content-Type", "application/json; charset=utf-8");
+  response.setHeader("Content-Length", Buffer.byteLength(body));
+  response.end(body);
+}
+
+function isLoopbackHost(hostHeader: string | undefined): boolean {
+  if (!hostHeader) return true;
+  if (hostHeader.startsWith("[::1]")) return true;
+  const hostname = hostHeader.split(":")[0];
+  return hostname === "127.0.0.1" || hostname === "localhost" || hostname === "::1";
+}
+
+async function readJsonBody(request: http.IncomingMessage): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of request) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buffer.length;
+    if (total > 2 * 1024 * 1024) {
+      throw new Error("request too large");
+    }
+    chunks.push(buffer);
+  }
+  const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    throw new Error("invalid JSON body");
+  }
+  return body as Record<string, unknown>;
+}
+
+/** Create the loopback HTTP contract shared by Electron and the runtime-launched helper. */
+export function createBrowserHostServer(host: BrowserHost, token: string): http.Server {
+  return http.createServer((request, response) => {
+    void (async () => {
+      if (!isLoopbackHost(request.headers.host)) {
+        sendJson(response, 403, { ok: false, error: "forbidden host" });
+        return;
+      }
+      try {
+        if (request.method !== "POST" || request.url !== "/command") {
+          sendJson(response, 404, { ok: false, error: "not found" });
+          return;
+        }
+        if (request.headers.authorization !== `Bearer ${token}`) {
+          sendJson(response, 401, { ok: false, error: "unauthorized" });
+          return;
+        }
+        const body = await readJsonBody(request);
+        const action = body["action"];
+        if (typeof action !== "string") {
+          throw new Error("missing action");
+        }
+        const params =
+          body["params"] && typeof body["params"] === "object" && !Array.isArray(body["params"])
+            ? (body["params"] as Record<string, unknown>)
+            : {};
+        const result = await host.handle(action, params);
+        sendJson(response, 200, { ok: true, result });
+      } catch (error) {
+        sendJson(response, 400, {
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    })();
+  });
+}

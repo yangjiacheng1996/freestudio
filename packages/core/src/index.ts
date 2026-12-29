@@ -378,6 +378,12 @@ export interface BrowserPairingApiModel {
   bridgeUrl: string;
 }
 
+export interface BrowserEnsureApiModel {
+  sessionId: string;
+  browserInstanceId: string;
+  status: "electron" | "extension";
+}
+
 export interface PromptImageInput {
   data_url: string;
   filename?: string | null;
@@ -892,6 +898,12 @@ export class RuntimeClient {
     return this.request<BrowserPairingApiModel>(
       `/sessions/${sessionId}/browser/pairing`,
     );
+  }
+
+  async ensureBrowser(sessionId: string): Promise<BrowserEnsureApiModel> {
+    return this.request<BrowserEnsureApiModel>(`/sessions/${sessionId}/browser/ensure`, {
+      method: "POST",
+    });
   }
 
   async listChildSessions(sessionId: string): Promise<SubagentSessionApiModel[]> {

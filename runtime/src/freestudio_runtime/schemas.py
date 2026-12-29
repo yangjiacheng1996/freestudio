@@ -72,6 +72,12 @@ class BrowserPairingOut(ApiModel):
     bridgeUrl: str
 
 
+class BrowserEnsureOut(ApiModel):
+    sessionId: str
+    browserInstanceId: str
+    status: Literal["electron", "extension"]
+
+
 class BrowserPairIn(ApiModel):
     code: str = Field(min_length=1, max_length=64)
 

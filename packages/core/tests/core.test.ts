@@ -114,6 +114,28 @@ describe("core RuntimeClient", () => {
     });
   });
 
+  it("automatically ensures the current session browser host", async () => {
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      expect(url).toBe(
+        "http://127.0.0.1:20001/api/v1/sessions/ses_1/browser/ensure",
+      );
+      expect(init?.method).toBe("POST");
+      return jsonResponse(
+        { sessionId: "ses_1", browserInstanceId: "browser_1", status: "electron" },
+        200,
+        { "x-freestudio-instance": "instance-1" },
+      );
+    });
+    const client = new RuntimeClient(
+      { baseUrl: "http://127.0.0.1:20001", instanceId: "instance-1", token: "token-1" },
+      fetchMock as unknown as typeof fetch,
+    );
+    await expect(client.ensureBrowser("ses_1")).resolves.toMatchObject({
+      sessionId: "ses_1",
+      status: "electron",
+    });
+  });
+
   it("reads and updates the session model", async () => {
     const calls: Array<{ url: string; init?: RequestInit | undefined }> = [];
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
