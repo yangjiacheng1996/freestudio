@@ -56,7 +56,7 @@ export class BrowserHost {
     return value;
   }
 
-  private async loadBrowserUrl(window: BrowserWindow, url: string): Promise<void> {
+  private async loadBrowserUrl(window: BrowserWindow, url: string): Promise<string> {
     let parsed: URL;
     try {
       parsed = new URL(url);
@@ -66,14 +66,64 @@ export class BrowserHost {
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
       throw new Error("only http/https URLs are allowed");
     }
-    await window.webContents.loadURL(parsed.toString());
+
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    let cleanup = (): void => {};
+    const finished = new Promise<void>((resolve, reject) => {
+      const onFinish = (): void => {
+        cleanup();
+        resolve();
+      };
+      const onFail = (_event: unknown, _errorCode: number, errorDescription: string): void => {
+        cleanup();
+        reject(new Error(`page load failed: ${errorDescription}`));
+      };
+      cleanup = (): void => {
+        window.webContents.removeListener("did-finish-load", onFinish);
+        window.webContents.removeListener("did-fail-load", onFail);
+        if (timeout !== undefined) {
+          clearTimeout(timeout);
+        }
+      };
+      timeout = setTimeout(() => {
+        cleanup();
+        reject(new Error("page load timeout"));
+      }, 30_000);
+      window.webContents.once("did-finish-load", onFinish);
+      window.webContents.once("did-fail-load", onFail);
+    });
+
+    try {
+      await Promise.all([
+        window.webContents.loadURL(parsed.toString()),
+        finished,
+      ]);
+    } finally {
+      cleanup();
+    }
+    return parsed.toString();
   }
 
   private async browserSnapshot(window: BrowserWindow): Promise<unknown> {
-    const script = String.raw`(() => {
+    const script = String.raw`(async () => {
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const interactiveSelector = "a,button,input,textarea,select,[role='button']";
+      if (!document.querySelector(interactiveSelector)) {
+        await new Promise((resolve) => {
+          const timeout = setTimeout(resolve, 2000);
+          const observer = new MutationObserver(() => {
+            if (document.querySelector(interactiveSelector)) {
+              clearTimeout(timeout);
+              observer.disconnect();
+              resolve();
+            }
+          });
+          observer.observe(document.body, { childList: true, subtree: true });
+        });
+      }
       const text = (document.body && document.body.innerText ? document.body.innerText : "").slice(0, 20000);
       const elements = [];
-      const nodes = document.querySelectorAll("a,button,input,textarea,select,[role='button']");
+      const nodes = document.querySelectorAll(interactiveSelector);
       let ref = 1;
       for (const node of nodes) {
         if (elements.length >= 200) break;
@@ -114,10 +164,10 @@ export class BrowserHost {
         return { sessionId };
       case "open": {
         const url = this.stringParam(params, "url");
-        await this.loadBrowserUrl(window, url);
+        const loadedUrl = await this.loadBrowserUrl(window, url);
         window.show();
         window.focus();
-        return { url: window.webContents.getURL(), title: window.webContents.getTitle() };
+        return { url: loadedUrl, title: window.webContents.getTitle() };
       }
       case "snapshot":
         return this.browserSnapshot(window);

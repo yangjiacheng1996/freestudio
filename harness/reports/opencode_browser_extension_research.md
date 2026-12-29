@@ -66,5 +66,5 @@ Web/GUI 是全功能端，不能把浏览器能力限定为 Electron Desktop 或
 - `runtime/tests/test_browser_extensions.py` 覆盖会话/实例隔离、token 隔离、任务不跨会话、tabId 和 API 契约。
 - `runtime/tests/test_electron_host.py` 用临时模拟 executable 验证自动启动、ready 文件、token 调用、复用和关闭生命周期。
 - 桌面端扩展 manifest/owned-tab 测试及前端、runtime 的 lint、typecheck、test、build 需要在提交前全部通过。
-- 当前本机真实 Electron 启动受到 SUID sandbox 配置限制：`chrome-sandbox` 不是 root:root 4755。不能通过关闭 sandbox 绕过；真实宿主验证需先修复 Electron 沙箱权限或提供正常运行的 Electron 环境。
+- 本机 SUID sandbox 权限修复后，已实际验证 Electron 宿主自动启动、打开 `http://localhost:5173/`，并读取到 `freestudio` 页面快照及 11 个可交互元素；导航等待和首帧渲染等待也已修复。
 - 页面内容和浏览器返回数据始终作为未信任输入处理；token 不写日志、截图或提交。
