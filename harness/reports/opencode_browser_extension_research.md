@@ -56,7 +56,7 @@ Web/GUI 是全功能端，不能把浏览器能力限定为 Electron Desktop 或
 
 ## 三、自动使用方式
 
-- 在 Web 或 Desktop 选择会话后点击左侧栏“浏览器”，runtime 自动启动本地 Electron Chromium，并打开当前会话的地址栏窗口；用户可输入 http(s) 网址，主进程校验后直接打开，不显示手动配对码。
+- 在 Web 或 Desktop 选择会话后点击左侧栏“浏览器”，runtime 自动启动本地 Electron Chromium；地址栏和页面位于**同一个原生窗口**的两个 `WebContentsView` 中。用户可输入 `www.baidu.com`、`localhost:5173` 等网址，主进程自动补全协议并导航，不显示手动配对码。
 - 智能体调用 `browser_open` 时自动启动或复用宿主，直接打开 Electron Chromium；后续 snapshot/click/type/scroll/screenshot 直接操作当前会话窗口。
 - 可选扩展模式仍支持多会话 owned tabs，但不是打开 Chrome 的必经流程。
 - 内嵌聊天面板、handoff、录制和 network/console 捕获留作后续演进。
@@ -66,5 +66,5 @@ Web/GUI 是全功能端，不能把浏览器能力限定为 Electron Desktop 或
 - `runtime/tests/test_browser_extensions.py` 覆盖会话/实例隔离、token 隔离、任务不跨会话、tabId 和 API 契约。
 - `runtime/tests/test_electron_host.py` 用临时模拟 executable 验证自动启动、ready 文件、token 调用、复用和关闭生命周期。
 - 桌面端扩展 manifest/owned-tab 测试及前端、runtime 的 lint、typecheck、test、build 需要在提交前全部通过。
-- 本机 SUID sandbox 权限修复后，已实际验证 Electron 宿主自动启动、打开 `http://localhost:5173/`，并读取到 `freestudio` 页面快照及 11 个可交互元素；导航等待和首帧渲染等待也已修复。
+- 本机 SUID sandbox 权限修复后，已实际验证 Electron 宿主自动启动、单窗口地址栏导航、打开 `http://localhost:5173/`，并读取到页面快照及可交互元素；`www.baidu.com` 和 `localhost:5173` 的 URL 规范化也有自动化测试。
 - 页面内容和浏览器返回数据始终作为未信任输入处理；token 不写日志、截图或提交。

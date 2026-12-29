@@ -1,7 +1,9 @@
 import http from "node:http";
 import path from "node:path";
 
-import { BrowserWindow, ipcMain } from "electron";
+import { BrowserWindow, ipcMain, WebContentsView, type WebContents } from "electron";
+
+import { normalizeBrowserUrl } from "./browserUrl";
 
 const CONTROLLER_HTML = `<!doctype html>
 <html lang="zh-CN">
@@ -10,19 +12,19 @@ const CONTROLLER_HTML = `<!doctype html>
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>freestudio 地址</title>
     <style>
-      body { font-family: sans-serif; margin: 16px; color: #1f2937; }
+      body { font-family: sans-serif; margin: 10px; color: #1f2937; }
       .row { display: flex; gap: 8px; }
-      input { flex: 1; padding: 8px; box-sizing: border-box; }
-      button { padding: 8px 16px; cursor: pointer; }
-      #status { margin-top: 8px; color: #64748b; font-size: 12px; }
+      input { flex: 1; padding: 7px; box-sizing: border-box; }
+      button { padding: 7px 16px; cursor: pointer; }
+      #status { margin-top: 5px; color: #64748b; font-size: 12px; }
     </style>
   </head>
   <body>
     <div class="row">
-      <input id="url" type="url" placeholder="http://localhost:5173/" aria-label="网址" />
+      <input id="url" type="text" placeholder="输入网址，例如 www.baidu.com" aria-label="网址" />
       <button id="open" type="button">打开</button>
     </div>
-    <div id="status" role="status">输入 http(s) 网址后点击打开</div>
+    <div id="status" role="status">支持 http(s)，也可直接输入 www.example.com</div>
     <script>
       const input = document.querySelector("#url");
       const button = document.querySelector("#open");
@@ -48,17 +50,23 @@ const CONTROLLER_HTML = `<!doctype html>
   </body>
 </html>`;
 
-/** A session-scoped Electron Chromium host that can run in the desktop app or a helper process. */
+interface BrowserSessionView {
+  window: BrowserWindow;
+  page: WebContentsView;
+  address: WebContentsView;
+}
+
+/** A session-scoped Electron Chromium host with an integrated address bar. */
 export class BrowserHost {
-  private readonly windows = new Map<string, BrowserWindow>();
-  private readonly controllers = new Map<string, BrowserWindow>();
+  private readonly windows = new Map<string, BrowserSessionView>();
   private readonly controllerSessions = new Map<number, string>();
 
-  ensureWindow(sessionId = "default"): BrowserWindow {
+  private ensureSession(sessionId: string): BrowserSessionView {
     const existing = this.windows.get(sessionId);
-    if (existing && !existing.isDestroyed()) {
+    if (existing && !existing.window.isDestroyed()) {
       return existing;
     }
+
     const window = new BrowserWindow({
       width: 1100,
       height: 800,
@@ -68,43 +76,9 @@ export class BrowserHost {
         sandbox: true,
         nodeIntegration: false,
         webviewTag: false,
-        partition: `persist:freestudio-agent-browser-${encodeURIComponent(sessionId)}`,
       },
     });
-    window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-    window.webContents.on("will-navigate", (event, url) => {
-      if (url !== "about:blank" && !/^https?:/i.test(url)) {
-        event.preventDefault();
-      }
-    });
-    window.on("closed", () => {
-      if (this.windows.get(sessionId) === window) {
-        this.windows.delete(sessionId);
-      }
-    });
-    void window.loadURL("about:blank");
-    this.windows.set(sessionId, window);
-    return window;
-  }
-
-  ensure(sessionId = "default"): BrowserWindow {
-    const window = this.ensureWindow(sessionId);
-    const controller = this.ensureController(sessionId);
-    window.show();
-    controller.show();
-    controller.focus();
-    return window;
-  }
-
-  private ensureController(sessionId: string): BrowserWindow {
-    const existing = this.controllers.get(sessionId);
-    if (existing && !existing.isDestroyed()) {
-      return existing;
-    }
-    const window = new BrowserWindow({
-      width: 720,
-      height: 120,
-      title: "freestudio 地址",
+    const address = new WebContentsView({
       webPreferences: {
         preload: path.join(__dirname, "browser_controller_preload.js"),
         contextIsolation: true,
@@ -113,15 +87,68 @@ export class BrowserHost {
         webviewTag: false,
       },
     });
-    window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-    this.controllers.set(sessionId, window);
-    this.controllerSessions.set(window.webContents.id, sessionId);
-    window.on("closed", () => {
-      this.controllers.delete(sessionId);
-      this.controllerSessions.delete(window.webContents.id);
+    const page = new WebContentsView({
+      webPreferences: {
+        contextIsolation: true,
+        sandbox: true,
+        nodeIntegration: false,
+        webviewTag: false,
+        partition: `persist:freestudio-agent-browser-${encodeURIComponent(sessionId)}`,
+      },
     });
-    void window.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(CONTROLLER_HTML)}`);
-    return window;
+    window.contentView.addChildView(address);
+    window.contentView.addChildView(page);
+
+    const session: BrowserSessionView = { window, page, address };
+    this.windows.set(sessionId, session);
+    this.controllerSessions.set(address.webContents.id, sessionId);
+
+    const layout = (): void => {
+      const size = window.getContentSize();
+      const width = size[0] ?? 0;
+      const height = size[1] ?? 0;
+      const addressHeight = 72;
+      address.setBounds({ x: 0, y: 0, width, height: addressHeight });
+      page.setBounds({
+        x: 0,
+        y: addressHeight,
+        width,
+        height: Math.max(0, height - addressHeight),
+      });
+    };
+    layout();
+    window.on("resize", layout);
+
+    address.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    page.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    page.webContents.on("will-navigate", (event, url) => {
+      if (url !== "about:blank" && !/^https?:/i.test(url)) {
+        event.preventDefault();
+      }
+    });
+    window.on("closed", () => {
+      if (this.windows.get(sessionId) === session) {
+        this.windows.delete(sessionId);
+        this.controllerSessions.delete(address.webContents.id);
+      }
+    });
+
+    void address.webContents.loadURL(
+      `data:text/html;charset=utf-8,${encodeURIComponent(CONTROLLER_HTML)}`,
+    );
+    void page.webContents.loadURL("about:blank");
+    return session;
+  }
+
+  ensureWindow(sessionId = "default"): BrowserWindow {
+    return this.ensureSession(sessionId).window;
+  }
+
+  ensure(sessionId = "default"): BrowserWindow {
+    const session = this.ensureSession(sessionId);
+    session.window.show();
+    session.window.focus();
+    return session.window;
   }
 
   registerControllerIpc(): void {
@@ -143,19 +170,13 @@ export class BrowserHost {
   }
 
   close(): void {
-    for (const window of this.controllers.values()) {
-      if (!window.isDestroyed()) {
-        window.close();
-      }
-    }
-    this.controllers.clear();
-    this.controllerSessions.clear();
-    for (const window of this.windows.values()) {
-      if (!window.isDestroyed()) {
-        window.close();
+    for (const session of this.windows.values()) {
+      if (!session.window.isDestroyed()) {
+        session.window.close();
       }
     }
     this.windows.clear();
+    this.controllerSessions.clear();
   }
 
   private stringParam(params: Record<string, unknown>, key: string): string {
@@ -166,17 +187,9 @@ export class BrowserHost {
     return value;
   }
 
-  private async loadBrowserUrl(window: BrowserWindow, url: string): Promise<string> {
-    let parsed: URL;
-    try {
-      parsed = new URL(url);
-    } catch {
-      throw new Error("invalid URL");
-    }
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-      throw new Error("only http/https URLs are allowed");
-    }
-
+  private async loadBrowserUrl(webContents: WebContents, url: string): Promise<string> {
+    const normalized = normalizeBrowserUrl(url);
+    const parsed = new URL(normalized);
     let timeout: ReturnType<typeof setTimeout> | undefined;
     let cleanup = (): void => {};
     const finished = new Promise<void>((resolve, reject) => {
@@ -189,8 +202,8 @@ export class BrowserHost {
         reject(new Error(`page load failed: ${errorDescription}`));
       };
       cleanup = (): void => {
-        window.webContents.removeListener("did-finish-load", onFinish);
-        window.webContents.removeListener("did-fail-load", onFail);
+        webContents.removeListener("did-finish-load", onFinish);
+        webContents.removeListener("did-fail-load", onFail);
         if (timeout !== undefined) {
           clearTimeout(timeout);
         }
@@ -199,22 +212,19 @@ export class BrowserHost {
         cleanup();
         reject(new Error("page load timeout"));
       }, 30_000);
-      window.webContents.once("did-finish-load", onFinish);
-      window.webContents.once("did-fail-load", onFail);
+      webContents.once("did-finish-load", onFinish);
+      webContents.once("did-fail-load", onFail);
     });
 
     try {
-      await Promise.all([
-        window.webContents.loadURL(parsed.toString()),
-        finished,
-      ]);
+      await Promise.all([webContents.loadURL(parsed.toString()), finished]);
     } finally {
       cleanup();
     }
     return parsed.toString();
   }
 
-  private async browserSnapshot(window: BrowserWindow): Promise<unknown> {
+  private async browserSnapshot(webContents: WebContents): Promise<unknown> {
     const script = String.raw`(async () => {
       await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       const interactiveSelector = "a,button,input,textarea,select,[role='button']";
@@ -258,7 +268,7 @@ export class BrowserHost {
       }
       return { url: location.href, title: document.title, text, elements };
     })()`;
-    return window.webContents.executeJavaScript(script, true);
+    return webContents.executeJavaScript(script, true);
   }
 
   async handle(action: string, params: Record<string, unknown>): Promise<unknown> {
@@ -266,23 +276,24 @@ export class BrowserHost {
       typeof params["sessionId"] === "string" && params["sessionId"]
         ? params["sessionId"]
         : "default";
-    const window = this.ensureWindow(sessionId);
+    const session = this.ensureSession(sessionId);
+    const page = session.page.webContents;
     switch (action) {
       case "ensure":
         this.ensure(sessionId);
         return { sessionId };
       case "open": {
         const url = this.stringParam(params, "url");
-        const loadedUrl = await this.loadBrowserUrl(window, url);
-        window.show();
-        window.focus();
-        return { url: loadedUrl, title: window.webContents.getTitle() };
+        const loadedUrl = await this.loadBrowserUrl(page, url);
+        session.window.show();
+        session.window.focus();
+        return { url: loadedUrl, title: page.getTitle() };
       }
       case "snapshot":
-        return this.browserSnapshot(window);
+        return this.browserSnapshot(page);
       case "click": {
         const selector = this.stringParam(params, "selector");
-        await window.webContents.executeJavaScript(
+        await page.executeJavaScript(
           `(() => {
             const el = document.querySelector(${JSON.stringify(selector)});
             if (!el) throw new Error("element not found");
@@ -299,7 +310,7 @@ export class BrowserHost {
         const selector = this.stringParam(params, "selector");
         const text = typeof params["text"] === "string" ? params["text"] : "";
         const submit = params["submit"] === true;
-        await window.webContents.executeJavaScript(
+        await page.executeJavaScript(
           `(() => {
             const el = document.querySelector(${JSON.stringify(selector)});
             if (!el) throw new Error("element not found");
@@ -320,23 +331,23 @@ export class BrowserHost {
       }
       case "scroll": {
         const deltaY = typeof params["delta_y"] === "number" ? params["delta_y"] : 600;
-        await window.webContents.executeJavaScript(`window.scrollBy(0, ${Math.trunc(deltaY)})`, true);
+        await page.executeJavaScript(`window.scrollBy(0, ${Math.trunc(deltaY)})`, true);
         return { scrolled: deltaY };
       }
       case "screenshot": {
-        const image = await window.webContents.capturePage();
+        const image = await page.capturePage();
         return { png_base64: image.toPNG().toString("base64") };
       }
       case "fetch": {
         const url = this.stringParam(params, "url");
-        await this.loadBrowserUrl(window, url);
-        return this.browserSnapshot(window);
+        await this.loadBrowserUrl(page, url);
+        return this.browserSnapshot(page);
       }
       case "search": {
         const query = this.stringParam(params, "query");
         const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`;
-        await this.loadBrowserUrl(window, url);
-        return this.browserSnapshot(window);
+        await this.loadBrowserUrl(page, url);
+        return this.browserSnapshot(page);
       }
       default:
         throw new Error(`unsupported browser action: ${action}`);
