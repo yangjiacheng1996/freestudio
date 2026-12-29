@@ -2,6 +2,7 @@ import type { ModelApiModel, ProviderApiModel, RuntimeClient } from "@freestudio
 import { useEffect, useState, type FormEvent, type ReactElement } from "react";
 
 import { ProviderLogo } from "./ProviderLogo";
+import { StorageSettings } from "./StorageSettings";
 import { TestResultModal, type TestResultData } from "./TestResultModal";
 import {
   PROVIDER_CATEGORIES,
@@ -869,6 +870,7 @@ export function SettingsPage({ client }: SettingsPageProps): ReactElement {
 
   return (
     <div className="settings-page">
+      <StorageSettings client={client} />
       <h2>模型管理</h2>
       {message ? <p className="settings-message">{message}</p> : null}
 

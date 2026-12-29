@@ -237,6 +237,46 @@ describe("core RuntimeClient", () => {
     expect(calls[10]?.init?.method).toBe("PUT");
   });
 
+  it("gets and migrates the storage directory", async () => {
+    const calls: Array<{ url: string; init?: RequestInit | undefined }> = [];
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url, init });
+      if (url.endsWith("/storage/migrate")) {
+        return jsonResponse(
+          {
+            storageDir: "/tmp/new-storage",
+            previousStorageDir: "/tmp/old-storage",
+            restartRequired: true,
+            warning: null,
+          },
+          200,
+          { "x-freestudio-instance": "instance-1" },
+        );
+      }
+      return jsonResponse(
+        {
+          storageDir: "/tmp/old-storage",
+          pointerFile: "/tmp/home/.freestudio.toml",
+          schemaVersion: 5,
+        },
+        200,
+        { "x-freestudio-instance": "instance-1" },
+      );
+    });
+    const client = new RuntimeClient(
+      { baseUrl: "http://127.0.0.1:20001", instanceId: "instance-1", token: "token-1" },
+      fetchMock as unknown as typeof fetch,
+    );
+    await expect(client.getStorage()).resolves.toMatchObject({ schemaVersion: 5 });
+    await client.migrateStorage({ path: "/tmp/new-storage", nonempty: "unique_subdirectory" });
+    expect(calls[1]?.url).toBe("http://127.0.0.1:20001/api/v1/storage/migrate");
+    expect(calls[1]?.init?.method).toBe("POST");
+    expect(JSON.parse(String(calls[1]?.init?.body))).toEqual({
+      path: "/tmp/new-storage",
+      nonempty: "unique_subdirectory",
+    });
+  });
+
   it("maps runtime error payloads", async () => {
     const fetchMock = vi.fn(async () =>
       jsonResponse(

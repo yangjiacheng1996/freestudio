@@ -8,6 +8,19 @@ export interface RuntimeConnection {
   token: string;
 }
 
+export interface StorageApiModel {
+  storageDir: string;
+  pointerFile: string;
+  schemaVersion: number;
+}
+
+export interface StorageMigrateApiModel {
+  storageDir: string;
+  previousStorageDir: string;
+  restartRequired: boolean;
+  warning: string | null;
+}
+
 export interface ProviderApiModel {
   id: string;
   name: string;
@@ -569,6 +582,20 @@ export class RuntimeClient {
       });
     }
     return health;
+  }
+
+  async getStorage(): Promise<StorageApiModel> {
+    return this.request<StorageApiModel>("/storage");
+  }
+
+  async migrateStorage(input: {
+    path: string;
+    nonempty?: "reject" | "unique_subdirectory";
+  }): Promise<StorageMigrateApiModel> {
+    return this.request<StorageMigrateApiModel>("/storage/migrate", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
   }
 
   async listProviders(): Promise<ProviderApiModel[]> {

@@ -8,7 +8,7 @@ import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, Query, Request, Response, status
 from fastapi.exceptions import RequestValidationError
@@ -76,6 +76,8 @@ from .schemas import (
     SkillsOut,
     SkillsUpdateIn,
     SkillUpsertIn,
+    StorageMigrateIn,
+    StorageMigrateOut,
     StorageOut,
     SubagentSessionOut,
     TemplateForkIn,
@@ -94,6 +96,7 @@ from .security import (
     is_allowed_origin,
     origin_rejected_error,
 )
+from .storage_migration import StorageMigrationService
 
 PROTOCOL_VERSION = 1
 
@@ -154,6 +157,25 @@ def create_app(
     agents.seed_builtin_templates()
     agent_io = AgentIOService(db, paths, agents)
     runner = AgentRunner(db, paths, agents, providers)
+
+    def ensure_storage_idle() -> None:
+        with db.connection() as conn:
+            busy_session = conn.execute(
+                "SELECT 1 FROM sessions WHERE status IN ('running', 'waiting_input', 'queued') "
+                "LIMIT 1"
+            ).fetchone()
+            busy_run = conn.execute(
+                "SELECT 1 FROM runs WHERE status IN ('queued', 'running') "
+                "AND reverted_at IS NULL LIMIT 1"
+            ).fetchone()
+        if busy_session is not None or busy_run is not None:
+            raise ApiError(
+                code="storage.agent_busy",
+                message="存在运行中或等待审批的会话，请等待任务空闲后再迁移存储目录",
+                status_code=409,
+            )
+
+    storage_migration = StorageMigrationService(home_dir, paths.root, ensure_storage_idle)
     auth_guard = AuthGuard(instance_id=identity.instance_id, token=identity.token)
     clipboard_service = LocalClipboard()
     pointer = pointer_path(home_dir)
@@ -173,6 +195,7 @@ def create_app(
     app.state.agents = agents
     app.state.agent_io = agent_io
     app.state.runner = runner
+    app.state.storage_migration = storage_migration
     app.state.clipboard = clipboard_service
     app.state.auth_guard = auth_guard
 
@@ -257,6 +280,15 @@ def create_app(
             pointerFile=str(pointer),
             schemaVersion=db.schema_version(),
         )
+
+    @app.post(
+        "/api/v1/storage/migrate",
+        response_model=StorageMigrateOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def migrate_storage(request: Request, payload: StorageMigrateIn) -> dict[str, Any]:
+        service: StorageMigrationService = request.app.state.storage_migration
+        return service.migrate(payload.path, payload.nonempty)
 
     @app.get(
         "/api/v1/providers",

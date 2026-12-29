@@ -65,6 +65,18 @@ class StorageOut(ApiModel):
     schemaVersion: int
 
 
+class StorageMigrateIn(ApiModel):
+    path: str = Field(min_length=1, max_length=4096)
+    nonempty: Literal["reject", "unique_subdirectory"] = "reject"
+
+
+class StorageMigrateOut(ApiModel):
+    storageDir: str
+    previousStorageDir: str
+    restartRequired: bool
+    warning: str | None = None
+
+
 class ProviderCreate(ApiModel):
     name: str = Field(min_length=1, max_length=128)
     base_url: str = Field(min_length=1, max_length=2048)

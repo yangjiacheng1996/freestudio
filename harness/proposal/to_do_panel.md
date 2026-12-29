@@ -143,8 +143,8 @@
 
 ### STOR-01 存储目录迁移与切换
 - 条款：41
-- 状态：未开始（现有指针文件与默认目录）
-- 说明：迁移 API/UI、目标路径可写与空间检查、禁止迁入当前目录、运行中任务检查与存储锁、跨文件系统复制校验回滚、原子更新 `~/.freestudio.toml`。
+- 状态：待验收
+- 说明：已实现迁移 API/UI、目标路径可写与空间检查、禁止与当前目录重叠、运行中任务检查与存储锁、跨文件系统复制校验回滚、原子更新 `~/.freestudio.toml`。详见 `runtime/src/freestudio_runtime/storage_migration.py`、`runtime/tests/test_storage_migration.py` 和 `harness/reports/storage_migration.md`；待人类确认 restartRequired 提示及实际迁移验收。
 
 ### STOR-02 根清单、升级备份与损坏恢复
 - 条款：42、47
