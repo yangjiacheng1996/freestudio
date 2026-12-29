@@ -165,7 +165,7 @@ export function AgentModelPicker({
                           <ProviderLogo
                             name={provider.name}
                             baseUrl={provider.base_url}
-                            size={16}
+                            size={18}
                           />
                           <span>{provider.name}</span>
                         </div>

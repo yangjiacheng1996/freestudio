@@ -1560,10 +1560,12 @@ export function App(): ReactElement {
                   <ProviderLogo
                     name={provider.name}
                     baseUrl={provider.base_url}
-                    size={18}
+                    size={24}
                   />
-                  <span>{provider.name}</span>
-                  <small>{provider.is_local ? "本地" : "远程"}</small>
+                  <span className="provider-name">{provider.name}</span>
+                  <small className="provider-location">
+                    {provider.is_local ? "本地" : "远程"}
+                  </small>
                 </button>
               ))}
               {providers.length === 0 ? <p className="hint">暂无供应商</p> : null}

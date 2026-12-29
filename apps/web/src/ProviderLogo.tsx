@@ -31,7 +31,7 @@ export function ProviderLogo({
   return (
     <span
       className="provider-logo provider-logo-fallback"
-      style={{ width: size, height: size, fontSize: Math.max(10, size * 0.48) }}
+      style={{ width: size, height: size, fontSize: Math.max(11, size * 0.56) }}
       aria-hidden="true"
     >
       {label}
