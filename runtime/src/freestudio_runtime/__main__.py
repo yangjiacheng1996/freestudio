@@ -19,28 +19,39 @@ from . import LOCKED_FREECHAIN_VERSION, __version__
 from .app import create_app
 from .config import ensure_storage, pointer_path
 from .instance import load_or_create_instance
+from .log_security import SecretRedactingFilter
 from .network import DEFAULT_RUNTIME_PORT, bind_available_socket
 
 RESTART_FILE_ENV = "FREESTUDIO_RESTART_FILE"
 RESTART_DELAY_SECONDS = 0.75
 
 
-def _configure_file_logging(logs_dir: Path) -> None:
+def _configure_file_logging(
+    logs_dir: Path, *, max_bytes: int = 2 * 1024 * 1024, backup_count: int = 3
+) -> None:
     logs_dir.mkdir(parents=True, exist_ok=True)
     log_path = (logs_dir / "runtime.log").resolve()
     root = logging.getLogger()
     root.setLevel(logging.INFO)
-    for handler in root.handlers:
-        if isinstance(handler, RotatingFileHandler) and Path(handler.baseFilename) == log_path:
-            return
-    handler = RotatingFileHandler(
-        log_path,
-        maxBytes=2 * 1024 * 1024,
-        backupCount=3,
-        encoding="utf-8",
-    )
-    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
-    root.addHandler(handler)
+    handler: RotatingFileHandler | None = None
+    for existing in root.handlers:
+        if isinstance(existing, RotatingFileHandler) and Path(existing.baseFilename) == log_path:
+            handler = existing
+            break
+    if handler is None:
+        handler = RotatingFileHandler(
+            log_path,
+            maxBytes=max_bytes,
+            backupCount=backup_count,
+            encoding="utf-8",
+        )
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+        root.addHandler(handler)
+    handler.maxBytes = max_bytes
+    handler.backupCount = backup_count
+    for existing in root.handlers:
+        if not any(isinstance(item, SecretRedactingFilter) for item in existing.filters):
+            existing.addFilter(SecretRedactingFilter())
 
 
 def _read_runtime_port(home: Path, fallback: int) -> int:
@@ -114,15 +125,17 @@ def _serve_child(args: argparse.Namespace, restart_file: Path | None) -> int:
         timer.start()
 
     try:
-        bridge_host = "127.0.0.1" if args.host in {"0.0.0.0", "::"} else args.host
         app = create_app(
             storage_root=args.storage_dir,
             runtime_host=args.host,
             runtime_port=bound_port,
-            browser_bridge_url=f"http://{bridge_host}:{bound_port}",
             on_storage_migrated=request_restart if restart_file is not None else None,
         )
-        _configure_file_logging(app.state.storage_paths.logs)
+        _configure_file_logging(
+            app.state.storage_paths.logs,
+            max_bytes=app.state.cleanup.config.log_max_bytes,
+            backup_count=app.state.cleanup.config.log_backup_count,
+        )
         server = uvicorn.Server(
             uvicorn.Config(app, host=args.host, port=bound_port, log_level="info")
         )

@@ -148,13 +148,13 @@
 
 ### STOR-02 根清单、升级备份与损坏恢复
 - 条款：42、47
-- 状态：部分实现（数据库 schemaVersion 有，根清单缺失）
-- 说明：存储根目录 `schemaVersion` 清单文件；数据库升级前备份/失败回滚；更高版本拒绝写入；损坏检测与恢复指引。
+- 状态：已实现，待人类验收
+- 说明：存储根目录 `manifest.json` 与数据库 schemaVersion 一致；启动时版本检查、升级前 SQLite 备份、单事务顺序迁移和失败回滚；高版本拒绝写入；损坏检测及最新备份恢复指引。详见 `runtime/src/freestudio_runtime/storage_lifecycle.py`、`runtime/tests/test_storage_lifecycle.py` 和 `harness/reports/storage_lifecycle.md`。
 
 ### CLEAN-01 缓存/临时文件清理策略
 - 条款：50
-- 状态：部分实现（目录与日志滚动已有）
-- 说明：`cache/`、`tmp/` 自动清理策略与配置；日志敏感信息审计完善。
+- 状态：已实现，待人类验收
+- 说明：`config/cleanup.json` 可配置缓存/临时文件/日志保留策略，启动和周期清理、保护活动文件和软链接安全、错误可观测；手动清理需显式确认；新日志脱敏和历史日志审计不泄露凭据。详见 `runtime/src/freestudio_runtime/cleanup.py`、`log_security.py`、`runtime/tests/test_cleanup.py` 和 `harness/reports/cleanup.md`。
 
 ### CRED-01 凭据安全存储与 `freestudio auth`
 - 条款：49、17

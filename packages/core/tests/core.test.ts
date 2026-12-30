@@ -278,6 +278,56 @@ describe("core RuntimeClient", () => {
     });
   });
 
+  it("uses cleanup config, confirmed run and audit endpoints", async () => {
+    const calls: Array<{ url: string; init?: RequestInit | undefined }> = [];
+    const headers = { "x-freestudio-instance": "instance-1" };
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url, init });
+      if (url.endsWith("/storage/cleanup/run")) {
+        return jsonResponse(
+          { cacheDeleted: 1, tmpDeleted: 2, logsDeleted: 3, errors: 0 },
+          200,
+          headers,
+        );
+      }
+      if (url.endsWith("/storage/cleanup/audit")) {
+        return jsonResponse({ filesScanned: 1, findings: 0, locations: [] }, 200, headers);
+      }
+      return jsonResponse(
+        {
+          schemaVersion: 1,
+          enabled: true,
+          cacheMaxAgeDays: 7,
+          tmpMaxAgeDays: 1,
+          logMaxAgeDays: 30,
+          logMaxBytes: 2097152,
+          logBackupCount: 3,
+          intervalHours: 6,
+        },
+        200,
+        headers,
+      );
+    });
+    const client = new RuntimeClient(
+      { baseUrl: "http://127.0.0.1:20001", instanceId: "instance-1", token: "token-1" },
+      fetchMock as unknown as typeof fetch,
+    );
+
+    await client.getCleanupConfig();
+    await client.updateCleanupConfig({ enabled: false });
+    await client.runCleanup(true);
+    await client.auditCleanupLogs();
+
+    expect(calls.map((call) => call.url)).toEqual([
+      "http://127.0.0.1:20001/api/v1/storage/cleanup",
+      "http://127.0.0.1:20001/api/v1/storage/cleanup",
+      "http://127.0.0.1:20001/api/v1/storage/cleanup/run",
+      "http://127.0.0.1:20001/api/v1/storage/cleanup/audit",
+    ]);
+    expect(JSON.parse(String(calls[1]?.init?.body))).toEqual({ enabled: false });
+    expect(JSON.parse(String(calls[2]?.init?.body))).toEqual({ confirmed: true });
+  });
+
   it("maps runtime error payloads", async () => {
     const fetchMock = vi.fn(async () =>
       jsonResponse(

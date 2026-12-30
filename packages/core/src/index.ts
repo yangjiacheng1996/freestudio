@@ -22,6 +22,30 @@ export interface StorageMigrateApiModel {
   warning: string | null;
 }
 
+export interface CleanupConfigApiModel {
+  schemaVersion: number;
+  enabled: boolean;
+  cacheMaxAgeDays: number;
+  tmpMaxAgeDays: number;
+  logMaxAgeDays: number;
+  logMaxBytes: number;
+  logBackupCount: number;
+  intervalHours: number;
+}
+
+export interface CleanupRunApiModel {
+  cacheDeleted: number;
+  tmpDeleted: number;
+  logsDeleted: number;
+  errors: number;
+}
+
+export interface CleanupAuditApiModel {
+  filesScanned: number;
+  findings: number;
+  locations: Array<{ file: string; line: number }>;
+}
+
 export interface ProviderApiModel {
   id: string;
   name: string;
@@ -588,6 +612,30 @@ export class RuntimeClient {
 
   async getStorage(): Promise<StorageApiModel> {
     return this.request<StorageApiModel>("/storage");
+  }
+
+  async getCleanupConfig(): Promise<CleanupConfigApiModel> {
+    return this.request<CleanupConfigApiModel>("/storage/cleanup");
+  }
+
+  async updateCleanupConfig(
+    input: Partial<Omit<CleanupConfigApiModel, "schemaVersion">>,
+  ): Promise<CleanupConfigApiModel> {
+    return this.request<CleanupConfigApiModel>("/storage/cleanup", {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async runCleanup(confirmed = true): Promise<CleanupRunApiModel> {
+    return this.request<CleanupRunApiModel>("/storage/cleanup/run", {
+      method: "POST",
+      body: JSON.stringify({ confirmed }),
+    });
+  }
+
+  async auditCleanupLogs(): Promise<CleanupAuditApiModel> {
+    return this.request<CleanupAuditApiModel>("/storage/cleanup/audit");
   }
 
   async migrateStorage(input: {

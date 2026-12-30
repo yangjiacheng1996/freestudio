@@ -17,10 +17,16 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from . import LOCKED_FREECHAIN_VERSION, __version__
 from .agent_io import AgentIOService
 from .agents import AgentService
+from .cleanup import CleanupManager
 from .clipboard import LocalClipboard
-from .config import StoragePaths, ensure_storage, pointer_path, update_runtime_endpoint
+from .config import (
+    StorageConfigError,
+    StoragePaths,
+    ensure_storage,
+    pointer_path,
+    update_runtime_endpoint,
+)
 from .credentials import CredentialCipher
-from .db import Database
 from .errors import ApiError
 from .instance import InstanceIdentity, load_or_create_instance
 from .providers import ProviderService
@@ -36,6 +42,11 @@ from .schemas import (
     AgentOut,
     AgentToolsOut,
     AgentUpdate,
+    CleanupAuditOut,
+    CleanupConfigOut,
+    CleanupConfigUpdateIn,
+    CleanupRunIn,
+    CleanupRunOut,
     ClipboardWriteIn,
     ClipboardWriteOut,
     ContextCompactIn,
@@ -96,6 +107,7 @@ from .security import (
     is_allowed_origin,
     origin_rejected_error,
 )
+from .storage_lifecycle import StorageLifecycle
 from .storage_migration import StorageMigrationService
 
 PROTOCOL_VERSION = 1
@@ -150,14 +162,15 @@ def create_app(
     identity: InstanceIdentity = load_or_create_instance(home_dir)
     if runtime_port is not None:
         update_runtime_endpoint(home_dir, runtime_host or "127.0.0.1", runtime_port)
-    db = Database(paths.db_path)
-    db.migrate()
+    lifecycle = StorageLifecycle(paths)
+    db = lifecycle.open_database()
     cipher = CredentialCipher(identity.token)
     providers = ProviderService(db, cipher)
     agents = AgentService(db, paths, cipher)
     agents.seed_builtin_templates()
     agent_io = AgentIOService(db, paths, agents)
     runner = AgentRunner(db, paths, agents, providers)
+    cleanup = CleanupManager(paths)
 
     def ensure_storage_idle() -> None:
         with db.connection() as conn:
@@ -183,15 +196,22 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        yield
-        clipboard_service.close()
-        runner.close()
-        db.close()
+        try:
+            cleanup.run()
+            cleanup.start()
+            yield
+        finally:
+            cleanup.close()
+            clipboard_service.close()
+            runner.close()
+            db.close()
 
     app = FastAPI(title="freestudio runtime", version=__version__, lifespan=lifespan)
     app.state.db = db
     app.state.identity = identity
     app.state.storage_paths = paths
+    app.state.storage_lifecycle = lifecycle
+    app.state.cleanup = cleanup
     app.state.providers = providers
     app.state.agents = agents
     app.state.agent_io = agent_io
@@ -281,6 +301,51 @@ def create_app(
             pointerFile=str(pointer),
             schemaVersion=db.schema_version(),
         )
+
+    @app.get(
+        "/api/v1/storage/cleanup",
+        response_model=CleanupConfigOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def cleanup_config(request: Request) -> dict[str, Any]:
+        return request.app.state.cleanup.config.to_mapping()
+
+    @app.patch(
+        "/api/v1/storage/cleanup",
+        response_model=CleanupConfigOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def update_cleanup_config(request: Request, payload: CleanupConfigUpdateIn) -> dict[str, Any]:
+        try:
+            config = request.app.state.cleanup.update(payload.model_dump(exclude_unset=True))
+        except StorageConfigError as exc:
+            raise ApiError(
+                code="storage.cleanup_config_invalid", message=str(exc), status_code=422
+            ) from exc
+        return config.to_mapping()
+
+    @app.post(
+        "/api/v1/storage/cleanup/run",
+        response_model=CleanupRunOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def run_cleanup(request: Request, payload: CleanupRunIn) -> dict[str, int]:
+        if not payload.confirmed:
+            raise ApiError(
+                code="storage.cleanup_confirmation_required",
+                message="手动清理会删除过期缓存、临时文件和轮转日志，需要显式确认",
+                status_code=409,
+                hint="请在界面确认后重试；自动启动清理不受此手动确认限制。",
+            )
+        return request.app.state.cleanup.run(force=True)
+
+    @app.get(
+        "/api/v1/storage/cleanup/audit",
+        response_model=CleanupAuditOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def audit_cleanup_logs(request: Request) -> dict[str, Any]:
+        return request.app.state.cleanup.audit_logs()
 
     @app.post(
         "/api/v1/storage/migrate",

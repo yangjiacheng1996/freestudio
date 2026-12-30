@@ -78,6 +78,49 @@ class StorageMigrateOut(ApiModel):
     warning: str | None = None
 
 
+class CleanupConfigOut(ApiModel):
+    schemaVersion: int
+    enabled: bool
+    cacheMaxAgeDays: int
+    tmpMaxAgeDays: int
+    logMaxAgeDays: int
+    logMaxBytes: int
+    logBackupCount: int
+    intervalHours: int
+
+
+class CleanupConfigUpdateIn(ApiModel):
+    enabled: bool | None = None
+    cacheMaxAgeDays: int | None = Field(default=None, ge=1)
+    tmpMaxAgeDays: int | None = Field(default=None, ge=1)
+    logMaxAgeDays: int | None = Field(default=None, ge=1)
+    logMaxBytes: int | None = Field(default=None, ge=1024)
+    logBackupCount: int | None = Field(default=None, ge=1)
+    intervalHours: int | None = Field(default=None, ge=1)
+
+
+class CleanupRunIn(ApiModel):
+    confirmed: bool = False
+
+
+class CleanupRunOut(ApiModel):
+    cacheDeleted: int
+    tmpDeleted: int
+    logsDeleted: int
+    errors: int
+
+
+class CleanupAuditLocationOut(ApiModel):
+    file: str
+    line: int
+
+
+class CleanupAuditOut(ApiModel):
+    filesScanned: int
+    findings: int
+    locations: list[CleanupAuditLocationOut]
+
+
 class ProviderCreate(ApiModel):
     name: str = Field(min_length=1, max_length=128)
     base_url: str = Field(min_length=1, max_length=2048)
