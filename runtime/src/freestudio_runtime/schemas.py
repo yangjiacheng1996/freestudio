@@ -406,6 +406,7 @@ class DirectoryListingOut(ApiModel):
     parent: str | None
     home: str
     entries: list[DirectoryEntryOut]
+    is_empty: bool
 
 
 class ClipboardWriteIn(ApiModel):

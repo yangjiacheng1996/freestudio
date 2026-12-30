@@ -1,6 +1,8 @@
 import type { RuntimeClient, StorageApiModel } from "@freestudio/core";
 import { useEffect, useState, type FormEvent, type ReactElement } from "react";
 
+import { StorageDirectoryPicker } from "./StorageDirectoryPicker";
+
 interface StorageSettingsProps {
   client: RuntimeClient;
 }
@@ -8,7 +10,7 @@ interface StorageSettingsProps {
 export function StorageSettings({ client }: StorageSettingsProps): ReactElement {
   const [storage, setStorage] = useState<StorageApiModel | null>(null);
   const [target, setTarget] = useState("");
-  const [nonempty, setNonempty] = useState<"reject" | "unique_subdirectory">("reject");
+  const [pickerOpen, setPickerOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -37,10 +39,38 @@ export function StorageSettings({ client }: StorageSettingsProps): ReactElement 
     };
   }, [client]);
 
+  async function selectTarget(path: string): Promise<void> {
+    setError(null);
+    try {
+      const listing = await client.listDirectories(path);
+      if (!listing.is_empty) {
+        setTarget("");
+        setError("所选目录非空，请重新选择一个空目录");
+        return;
+      }
+      setTarget(listing.path);
+    } catch (caught) {
+      setTarget("");
+      setError(caught instanceof Error ? caught.message : String(caught));
+    }
+  }
+
+  async function browse(): Promise<void> {
+    setError(null);
+    if (window.freestudio?.selectDirectory) {
+      const selected = await window.freestudio.selectDirectory();
+      if (selected) {
+        await selectTarget(selected);
+      }
+      return;
+    }
+    setPickerOpen(true);
+  }
+
   async function handleSubmit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
-    if (!target.trim()) {
-      setError("请输入目标存储目录");
+    if (!target) {
+      setError("请先选择一个空的目标存储目录");
       return;
     }
     if (
@@ -54,7 +84,7 @@ export function StorageSettings({ client }: StorageSettingsProps): ReactElement 
     setMessage(null);
     setError(null);
     try {
-      const result = await client.migrateStorage({ path: target.trim(), nonempty });
+      const result = await client.migrateStorage({ path: target, nonempty: "reject" });
       setStorage((current) =>
         current ? { ...current, storageDir: result.storageDir } : current,
       );
@@ -84,33 +114,18 @@ export function StorageSettings({ client }: StorageSettingsProps): ReactElement 
             指针文件：<code>{storage.pointerFile}</code> · schemaVersion {storage.schemaVersion}
           </p>
           <form className="settings-form" onSubmit={(event) => void handleSubmit(event)}>
-            <label>
-              目标存储目录
-              <input
-                type="text"
-                autoComplete="off"
-                placeholder="例如 /home/user/.freestudio-new"
-                value={target}
-                onChange={(event) => setTarget(event.target.value)}
-              />
-            </label>
-            <label>
-              目标目录非空时
-              <select
-                value={nonempty}
-                onChange={(event) =>
-                  setNonempty(event.target.value as "reject" | "unique_subdirectory")
-                }
-              >
-                <option value="reject">拒绝覆盖</option>
-                <option value="unique_subdirectory">创建唯一子目录</option>
-              </select>
-            </label>
+            <div className="workspace-path-row">
+              <code>{target || "尚未选择目标目录"}</code>
+              <button type="button" className="secondary" onClick={() => void browse()}>
+                选择目录...
+              </button>
+            </div>
+            <p className="hint">请选择一个空目录；隐藏目录也可以选择。非空目录将要求重新选择。</p>
             <p className="hint">
               迁移前会检查运行任务、目标权限、剩余空间和文件完整性。成功后需要重启 runtime。
             </p>
             <div className="modal-actions">
-              <button type="submit" disabled={saving}>
+              <button type="submit" disabled={saving || !target}>
                 {saving ? "迁移中..." : "迁移存储目录"}
               </button>
             </div>
@@ -119,6 +134,18 @@ export function StorageSettings({ client }: StorageSettingsProps): ReactElement 
       ) : null}
       {message ? <p className="settings-message">{message}</p> : null}
       {error ? <p className="error">{error}</p> : null}
+      {pickerOpen ? (
+        <StorageDirectoryPicker
+          client={client}
+          initialPath={target || undefined}
+          onSelect={(path) => {
+            setTarget(path);
+            setPickerOpen(false);
+            setError(null);
+          }}
+          onCancel={() => setPickerOpen(false)}
+        />
+      ) : null}
     </section>
   );
 }

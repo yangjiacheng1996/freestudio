@@ -250,6 +250,7 @@ export interface DirectoryListingApiModel {
   parent: string | null;
   home: string;
   entries: DirectoryEntryApiModel[];
+  is_empty: boolean;
 }
 
 export type PermissionPreset = "standard" | "strict";

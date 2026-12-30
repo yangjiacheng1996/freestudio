@@ -6,10 +6,15 @@ describe("storage settings entry", () => {
   it("exposes storage migration in the settings page", () => {
     const app = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
     const panel = readFileSync(new URL("../src/StorageSettings.tsx", import.meta.url), "utf8");
+    const picker = readFileSync(new URL("../src/StorageDirectoryPicker.tsx", import.meta.url), "utf8");
     expect(app).toContain("存储与安全");
     expect(app).toContain("<StorageSettings client={client} />");
     expect(panel).toContain("client.migrateStorage");
-    expect(panel).toContain("unique_subdirectory");
+    expect(panel).toContain("StorageDirectoryPicker");
     expect(panel).toContain("restartRequired");
+    expect(panel).not.toContain("<select");
+    expect(panel).not.toContain('type="text"');
+    expect(picker).toContain("is_empty");
+    expect(picker).not.toContain("directory-picker-path");
   });
 });
