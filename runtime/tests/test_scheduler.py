@@ -8,9 +8,16 @@ import pytest
 from fastapi.testclient import TestClient
 
 from freestudio_runtime.app import create_app
-from freestudio_runtime.cron import next_run, parse_cron
+from freestudio_runtime.cron import default_timezone, next_run, parse_cron
 from freestudio_runtime.db import Database, SchemaVersionError
 from freestudio_runtime.instance import load_or_create_instance
+
+
+def test_default_timezone_is_iana_compatible() -> None:
+    from zoneinfo import ZoneInfo
+
+    zone = default_timezone()
+    assert ZoneInfo(zone).key == zone
 
 
 def test_cron_parse_and_next_run() -> None:

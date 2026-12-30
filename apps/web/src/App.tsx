@@ -391,7 +391,7 @@ function initialSidebarWidth(): number {
 }
 
 function displaySessionTitle(title: string): string {
-  return title.trim() ? title : "新会话";
+  return title.trim() ? title : "新建会话";
 }
 
 const TOOL_STATUS_LABELS: Record<string, string> = {

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 _MONTH_NAMES = {
@@ -170,4 +172,18 @@ def next_run(
 
 def default_timezone() -> str:
     tz = datetime.now().astimezone().tzinfo
-    return getattr(tz, "key", None) or str(tz)
+    key = getattr(tz, "key", None)
+    candidates = [key, os.environ.get("TZ")]
+    try:
+        candidates.append(Path("/etc/timezone").read_text(encoding="utf-8").strip())
+    except OSError:
+        pass
+    for candidate in candidates:
+        if not candidate:
+            continue
+        try:
+            ZoneInfo(candidate)
+        except ZoneInfoNotFoundError:
+            continue
+        return candidate
+    return "UTC"

@@ -61,10 +61,18 @@ def test_blank_session_guard_rename_and_delete(tmp_path: Path) -> None:
         second = client.post(
             f"/api/v1/agents/{agent_id}/sessions",
             headers=headers,
-            json={"title": "Other"},
+            json={},
         )
         assert second.status_code == 409
         assert second.json()["error"]["code"] == "conflict.blank_session"
+
+        # 未命名空白会话存在时，定时任务新建命名会话仍应成功。
+        scheduled = client.post(
+            f"/api/v1/agents/{agent_id}/sessions",
+            headers=headers,
+            json={"title": "新建会话 · 定时任务 · 2026/12/30 21:00:00"},
+        )
+        assert scheduled.status_code == 201
 
         renamed = client.patch(
             f"/api/v1/sessions/{first.json()['id']}",
@@ -74,7 +82,15 @@ def test_blank_session_guard_rename_and_delete(tmp_path: Path) -> None:
         assert renamed.status_code == 200
         assert renamed.json()["title"] == "My Task"
 
-        # Still blank (no messages), so creating another session is blocked.
+        # 命名后不再视为未命名空白会话，也不阻塞侧边栏“新建会话”。
+        blank_again = client.post(
+            f"/api/v1/agents/{agent_id}/sessions",
+            headers=headers,
+            json={},
+        )
+        assert blank_again.status_code == 201
+        assert blank_again.json()["title"] == ""
+
         still_blocked = client.post(
             f"/api/v1/agents/{agent_id}/sessions",
             headers=headers,
@@ -83,7 +99,7 @@ def test_blank_session_guard_rename_and_delete(tmp_path: Path) -> None:
         assert still_blocked.status_code == 409
         assert still_blocked.json()["error"]["code"] == "conflict.blank_session"
 
-        deleted = client.delete(f"/api/v1/sessions/{first.json()['id']}", headers=headers)
+        deleted = client.delete(f"/api/v1/sessions/{blank_again.json()['id']}", headers=headers)
         assert deleted.status_code == 204
 
         fresh = client.post(
@@ -112,6 +128,26 @@ def test_blank_session_guard_rename_and_delete(tmp_path: Path) -> None:
         )
         assert duplicate.status_code == 409
         assert duplicate.json()["error"]["code"] == "conflict.session_title"
+
+
+def test_named_schedule_session_does_not_block_sidebar_session(tmp_path: Path) -> None:
+    app, headers = _setup(tmp_path)
+    with TestClient(app) as client:
+        agent_id = _create_agent(client, headers)
+        scheduled = client.post(
+            f"/api/v1/agents/{agent_id}/sessions",
+            headers=headers,
+            json={"title": "新建会话 · 定时任务 · 2026/12/30 21:00:00"},
+        )
+        assert scheduled.status_code == 201
+
+        sidebar = client.post(
+            f"/api/v1/agents/{agent_id}/sessions",
+            headers=headers,
+            json={},
+        )
+        assert sidebar.status_code == 201
+        assert sidebar.json()["title"] == ""
 
 
 def test_auto_title_on_first_prompt(tmp_path: Path) -> None:

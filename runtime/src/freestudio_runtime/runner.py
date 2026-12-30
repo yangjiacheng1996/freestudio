@@ -3364,7 +3364,7 @@ class AgentRunner:
             )
             title = ""
         if not title:
-            title = self._clip_title(prompt.replace("\n", " ")) or "新会话"
+            title = self._clip_title(prompt.replace("\n", " ")) or "新建会话"
         agent_id = str(session["agent_id"])
         with self.db.connection() as conn:
             rows = conn.execute(

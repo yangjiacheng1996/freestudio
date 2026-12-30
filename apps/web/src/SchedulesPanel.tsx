@@ -164,7 +164,7 @@ export function SchedulesPanel({
       let targetSessionId = sessionId;
       if (sessionId === NEW_SESSION) {
         const created = await client.createSession(agentId, {
-          title: `定时任务 · ${new Date().toLocaleString("zh-CN", { hour12: false })}`,
+          title: `新建会话 · 定时任务 · ${new Date().toLocaleString("zh-CN", { hour12: false })}`,
         });
         targetSessionId = created.id;
       }
@@ -234,7 +234,7 @@ export function SchedulesPanel({
             <option value={NEW_SESSION}>新建会话</option>
             {sessions.map((session) => (
               <option key={session.id} value={session.id}>
-                {session.title || session.id}
+                {session.title || "新建会话（已有）"}
               </option>
             ))}
           </select>

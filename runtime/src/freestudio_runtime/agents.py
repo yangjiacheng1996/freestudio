@@ -1826,9 +1826,12 @@ class AgentService:
         )
 
     def _has_blank_session(self, conn: Any, agent_id: str) -> bool:
+        # 仅拦截侧边栏“新建会话”产生的未命名且无消息会话；
+        # 已命名会话（包括定时任务新建的会话）不再阻塞其他会话创建。
         row = conn.execute(
             "SELECT s.id FROM sessions s WHERE s.agent_id=? "
-            "AND s.parent_session_id IS NULL AND NOT EXISTS ("
+            "AND s.parent_session_id IS NULL AND TRIM(COALESCE(s.title, '')) = '' "
+            "AND NOT EXISTS ("
             "SELECT 1 FROM messages m WHERE m.session_id=s.id) LIMIT 1",
             (agent_id,),
         ).fetchone()
@@ -1873,7 +1876,7 @@ class AgentService:
         session_id = f"ses_{uuid.uuid4().hex[:16]}"
         now = _now()
         with self.db.connection() as conn:
-            if self._has_blank_session(conn, agent_id):
+            if not title and self._has_blank_session(conn, agent_id):
                 raise ApiError(
                     code="conflict.blank_session",
                     message="当前已经存在一个空白新建会话，尚未被使用，不允许再新建",
