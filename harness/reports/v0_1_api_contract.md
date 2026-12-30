@@ -61,6 +61,14 @@
 | GET | `/credentials/status` | 返回 OS/local 存储模式、旧密文和潜在明文审计，不返回凭据 |
 | GET | `/events` | SSE 订阅（支持 `session_id`、`Last-Event-ID`/`seq` 重放） |
 
+### 2.1a 定时任务（SCH-01）
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET/POST | `/schedules` | 列出/创建主 Agent 的主会话定时任务，必须携带 `session_id` |
+| POST | `/schedules/preview` | 按五段 cron 和时区预览下一触发时间 |
+| GET/PATCH | `/schedules/{id}` | 查询/更新定时任务 |
+| DELETE | `/schedules/{id}` | 显式确认后删除定时任务 |
+
 ### 2.2 Provider 与模型
 | 方法 | 路径 | 说明 |
 |---|---|---|

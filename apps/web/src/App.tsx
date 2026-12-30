@@ -43,6 +43,7 @@ import { Modal } from "./Modal";
 import { ProviderLogo } from "./ProviderLogo";
 import { RenameSessionModal } from "./RenameSessionModal";
 import { SettingsPage } from "./SettingsPage";
+import { SchedulesPanel } from "./SchedulesPanel";
 import { StorageSettings } from "./StorageSettings";
 import {
   matchSubagentChild,
@@ -939,7 +940,7 @@ export function App(): ReactElement {
   const plusMenuRef = useRef<HTMLDivElement | null>(null);
   const [initPhase, setInitPhase] = useState("正在启动本地运行时并读取实例信息...");
   const [bootstrapAttempt, setBootstrapAttempt] = useState(0);
-  const [activeView, setActiveView] = useState<"agents" | "models" | "storage">("agents");
+  const [activeView, setActiveView] = useState<"agents" | "models" | "storage" | "schedules">("agents");
   const [showCreateAgent, setShowCreateAgent] = useState(false);
   const [showImportAgent, setShowImportAgent] = useState(false);
   const [exportAgentId, setExportAgentId] = useState<string | null>(null);
@@ -1611,6 +1612,13 @@ export function App(): ReactElement {
           >
             存储与安全
           </button>
+          <button
+            type="button"
+            className={activeView === "schedules" ? "nav-button active" : "nav-button"}
+            onClick={() => setActiveView("schedules")}
+          >
+            定时任务
+          </button>
         </nav>
 
         {activeView === "models" ? (
@@ -1781,7 +1789,16 @@ export function App(): ReactElement {
         />
       </aside>
 
-      {activeView === "models" ? (
+      {activeView === "schedules" ? (
+        <main className="settings-main">
+          <SchedulesPanel
+            client={client}
+            agents={agents}
+            activeAgentId={activeAgentId}
+            activeSessionId={activeSessionId}
+          />
+        </main>
+      ) : activeView === "models" ? (
         <main className="settings-main">
           <SettingsPage client={client} />
         </main>
