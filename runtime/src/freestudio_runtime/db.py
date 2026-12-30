@@ -8,7 +8,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 
 class SchemaVersionError(RuntimeError):
@@ -382,6 +382,19 @@ BEGIN
 END;
 """
 
+MIGRATION_V8 = """
+ALTER TABLE schedules ADD COLUMN running INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE schedules ADD COLUMN missed INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE schedules ADD COLUMN overlap_mode TEXT NOT NULL DEFAULT 'skip';
+ALTER TABLE schedules ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE schedules ADD COLUMN consecutive_failures INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE schedules ADD COLUMN last_error TEXT;
+ALTER TABLE schedules ADD COLUMN last_error_code TEXT;
+ALTER TABLE schedules ADD COLUMN last_run_id TEXT REFERENCES runs(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS idx_schedules_due
+  ON schedules(enabled, running, missed, next_run_at);
+"""
+
 
 class Database:
     def __init__(self, path: Path) -> None:
@@ -445,6 +458,7 @@ class Database:
             (5, MIGRATION_V5),
             (6, MIGRATION_V6),
             (7, MIGRATION_V7),
+            (8, MIGRATION_V8),
         )
         statements: list[str] = []
         for version, script in migrations:

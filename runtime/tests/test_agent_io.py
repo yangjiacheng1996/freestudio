@@ -102,7 +102,7 @@ def test_definition_package_roundtrip_and_conflicts(tmp_path: Path) -> None:
         assert check.status_code == 200, check.text
         assert check.json()["conflictAgentId"] == agent["id"]
         assert check.json()["conflictAgentName"] == "IO Agent"
-        assert package["manifest"]["schemaVersion"] == 7
+        assert package["manifest"]["schemaVersion"] == 8
         assert package["manifest"]["includesSqlite"] is True
         with zipfile.ZipFile(io.BytesIO(_zip_bytes(package))) as archive:
             names = set(archive.namelist())

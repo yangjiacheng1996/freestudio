@@ -435,6 +435,7 @@ describe("core RuntimeClient", () => {
     await client.createSchedule({ agent_id: "agt_1", session_id: "ses_1", cron: "*/5 * * * *", prompt: "check" });
     await client.previewSchedule({ cron: "0 9 * * *", timezone: "UTC" });
     await client.updateSchedule("sch_1", { enabled: false });
+    await client.resolveScheduleMissed("sch_1", "rerun_once");
     await client.deleteSchedule("sch_1", true);
 
     expect(calls.map((call) => call.url)).toEqual([
@@ -442,9 +443,10 @@ describe("core RuntimeClient", () => {
       "http://127.0.0.1:20001/api/v1/schedules",
       "http://127.0.0.1:20001/api/v1/schedules/preview",
       "http://127.0.0.1:20001/api/v1/schedules/sch_1",
+      "http://127.0.0.1:20001/api/v1/schedules/sch_1/missed",
       "http://127.0.0.1:20001/api/v1/schedules/sch_1",
     ]);
-    expect(JSON.parse(String(calls[4]?.init?.body))).toEqual({ confirmed: true });
+    expect(JSON.parse(String(calls[5]?.init?.body))).toEqual({ confirmed: true });
   });
 
   it("maps runtime error payloads", async () => {

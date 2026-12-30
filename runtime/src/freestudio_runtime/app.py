@@ -36,6 +36,7 @@ from .instance import InstanceIdentity, load_or_create_instance
 from .providers import ProviderService, migrate_plaintext_headers
 from .runner import AgentRunner
 from .scheduler import ScheduleService
+from .scheduler_runtime import ScheduleRunner
 from .schemas import (
     AgentCloneIn,
     AgentCreate,
@@ -89,6 +90,7 @@ from .schemas import (
     ReasoningEffortsOut,
     ScheduleCreate,
     ScheduleDeleteIn,
+    ScheduleMissedAction,
     ScheduleOut,
     SchedulePreviewIn,
     SchedulePreviewOut,
@@ -230,6 +232,8 @@ def create_app(
         electron_host=electron_host,
     )
 
+    schedule_runner = ScheduleRunner(db, agents, runner, schedule_service)
+
     def ensure_storage_idle() -> None:
         with db.connection() as conn:
             busy_session = conn.execute(
@@ -257,8 +261,10 @@ def create_app(
         try:
             cleanup.run()
             cleanup.start()
+            schedule_runner.start()
             yield
         finally:
+            schedule_runner.stop()
             cleanup.close()
             clipboard_service.close()
             browser_extensions.close()
@@ -275,6 +281,7 @@ def create_app(
     app.state.providers = providers
     app.state.agents = agents
     app.state.schedule_service = schedule_service
+    app.state.schedule_runner = schedule_runner
     app.state.agent_io = agent_io
     app.state.runner = runner
     app.state.browser_extensions = browser_extensions
@@ -1112,6 +1119,16 @@ def create_app(
     def delete_schedule(request: Request, schedule_id: str, payload: ScheduleDeleteIn) -> Response:
         request.app.state.schedule_service.delete(schedule_id, payload)
         return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    @app.post(
+        "/api/v1/schedules/{schedule_id}/missed",
+        response_model=ScheduleOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def resolve_schedule_missed(
+        request: Request, schedule_id: str, payload: ScheduleMissedAction
+    ) -> ScheduleOut:
+        return request.app.state.schedule_runner.resolve_missed(schedule_id, payload.action)
 
     @app.get(
         "/api/v1/agents/{agent_id}/sessions",

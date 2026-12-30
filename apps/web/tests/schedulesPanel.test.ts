@@ -22,6 +22,10 @@ describe("schedules panel", () => {
     expect(panel).toContain("client.createSchedule");
     expect(panel).toContain("client.updateSchedule");
     expect(panel).toContain("client.deleteSchedule(schedule.id, true)");
+    expect(panel).toContain("client.resolveScheduleMissed");
+    expect(panel).toContain("overlap_mode: overlapMode");
+    expect(panel).toContain("补跑一次");
+    expect(panel).toContain("schedule.missed");
     expect(panel).toContain('["minute", "hour", "day", "month", "weekday"]');
   });
 });

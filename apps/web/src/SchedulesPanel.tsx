@@ -58,6 +58,7 @@ export function SchedulesPanel({
   );
   const [prompt, setPrompt] = useState("");
   const [preview, setPreview] = useState<string | null>(null);
+  const [overlapMode, setOverlapMode] = useState<"skip" | "queue">("skip");
 
   useEffect(() => {
     if (activeAgentId && agents.some((agent) => agent.id === activeAgentId && agent.type === "main")) {
@@ -121,6 +122,7 @@ export function SchedulesPanel({
     setParts(DEFAULT_PARTS);
     setPrompt("");
     setPreview(null);
+    setOverlapMode("skip");
     setError(null);
   }
 
@@ -129,6 +131,7 @@ export function SchedulesPanel({
     setParts(DEFAULT_PARTS);
     setPrompt("");
     setPreview(null);
+    setOverlapMode("skip");
     setError(null);
   }
 
@@ -175,6 +178,7 @@ export function SchedulesPanel({
         timezone: timezone || null,
         prompt,
         enabled: true,
+        overlap_mode: overlapMode,
       });
       setMessage(
         sessionId === NEW_SESSION
@@ -208,6 +212,21 @@ export function SchedulesPanel({
     try {
       await client.deleteSchedule(schedule.id, true);
       setMessage("定时任务已删除");
+      await loadSchedules();
+    } catch (caught) {
+      setError(errorText(caught));
+    }
+  }
+
+  async function resolveMissed(
+    schedule: ScheduleApiModel,
+    action: "rerun_once" | "skip",
+  ): Promise<void> {
+    setError(null);
+    setMessage(null);
+    try {
+      await client.resolveScheduleMissed(schedule.id, action);
+      setMessage(action === "rerun_once" ? "已补跑一次" : "已跳过 missed 任务");
       await loadSchedules();
     } catch (caught) {
       setError(errorText(caught));
@@ -278,6 +297,16 @@ export function SchedulesPanel({
                 />
               </label>
               <label className="hint">
+                重叠策略
+                <select
+                  value={overlapMode}
+                  onChange={(event) => setOverlapMode(event.target.value as "skip" | "queue")}
+                >
+                  <option value="skip">跳过本次</option>
+                  <option value="queue">排队等待</option>
+                </select>
+              </label>
+              <label className="hint">
                 提示词
                 <textarea
                   value={prompt}
@@ -325,11 +354,27 @@ export function SchedulesPanel({
                     <small>
                       下次：{schedule.next_run_at ?? "无"} · 状态：{schedule.last_status ?? "未运行"}
                     </small>
+                    {schedule.last_error ? <small>错误：{schedule.last_error}</small> : null}
+                    {schedule.missed ? (
+                      <div className="modal-actions">
+                        <button type="button" className="secondary" onClick={() => void resolveMissed(schedule, "rerun_once")}>
+                          补跑一次
+                        </button>
+                        <button type="button" className="secondary" onClick={() => void resolveMissed(schedule, "skip")}>
+                          跳过
+                        </button>
+                      </div>
+                    ) : null}
                     <div className="modal-actions">
                       <button type="button" className="secondary" onClick={() => void toggle(schedule)}>
                         {schedule.enabled ? "关闭" : "启用"}
                       </button>
-                      <button type="button" className="danger" onClick={() => void remove(schedule)}>
+                      <button
+                        type="button"
+                        className="danger"
+                        disabled={schedule.running}
+                        onClick={() => void remove(schedule)}
+                      >
                         删除
                       </button>
                     </div>

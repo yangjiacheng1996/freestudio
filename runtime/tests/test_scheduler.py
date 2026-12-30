@@ -50,7 +50,7 @@ def test_schedule_api_crud_preview_and_main_agent_guard(tmp_path: Path) -> None:
         "X-Freestudio-Instance": identity.instance_id,
     }
     with TestClient(app) as client:
-        assert app.state.db.schema_version() == 7
+        assert app.state.db.schema_version() == 8
         main = client.post(
             "/api/v1/agents", headers=headers, json={"name": "main", "template_id": "code"}
         ).json()

@@ -546,6 +546,7 @@ class ScheduleCreate(ApiModel):
     timezone: str | None = Field(default=None, max_length=128)
     prompt: str = Field(min_length=1, max_length=100_000)
     enabled: bool = True
+    overlap_mode: Literal["skip", "queue"] = "skip"
 
 
 class ScheduleUpdateIn(ApiModel):
@@ -555,6 +556,7 @@ class ScheduleUpdateIn(ApiModel):
     timezone: str | None = Field(default=None, max_length=128)
     prompt: str | None = Field(default=None, min_length=1, max_length=100_000)
     enabled: bool | None = None
+    overlap_mode: Literal["skip", "queue"] | None = None
 
 
 class SchedulePreviewIn(ApiModel):
@@ -577,12 +579,24 @@ class ScheduleOut(ApiModel):
     next_run_at: str | None = None
     last_run_at: str | None = None
     last_status: str | None = None
+    running: bool = False
+    missed: bool = False
+    overlap_mode: Literal["skip", "queue"] = "skip"
+    retry_count: int = 0
+    consecutive_failures: int = 0
+    last_error: str | None = None
+    last_error_code: str | None = None
+    last_run_id: str | None = None
     created_at: str
     updated_at: str
 
 
 class ScheduleDeleteIn(ApiModel):
     confirmed: bool = False
+
+
+class ScheduleMissedAction(ApiModel):
+    action: Literal["rerun_once", "skip"]
 
 
 class SessionCreate(ApiModel):

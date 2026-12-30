@@ -9,6 +9,7 @@ import os
 import re
 import sqlite3
 import threading
+import time
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -252,6 +253,13 @@ class AgentRunner:
         except ValueError:
             max_concurrent = 4
         self._run_slots = threading.BoundedSemaphore(max(1, max_concurrent))
+        self._worker_threads: set[threading.Thread] = set()
+        self._worker_thread_lock = threading.Lock()
+
+    def _start_tracked_thread(self, thread: threading.Thread) -> None:
+        with self._worker_thread_lock:
+            self._worker_threads.add(thread)
+        thread.start()
 
     def close(self) -> None:
         for closers in list(self._extension_closers.values()):
@@ -261,6 +269,17 @@ class AgentRunner:
                 except Exception:
                     pass
         self._extension_closers.clear()
+        deadline = time.monotonic() + 5.0
+        while True:
+            with self._worker_thread_lock:
+                threads = list(self._worker_threads)
+            alive = [thread for thread in threads if thread.is_alive()]
+            if not alive:
+                break
+            if time.monotonic() >= deadline:
+                break
+            for thread in alive:
+                thread.join(timeout=0.2)
         self._checkpoint_conn.close()
 
     def _session_lock(self, session_id: str) -> threading.RLock:
@@ -2109,7 +2128,7 @@ class AgentRunner:
             daemon=True,
             name=f"subagent-worker-{child_id}",
         )
-        thread.start()
+        self._start_tracked_thread(thread)
 
     def _claim_queued_child_message(self, child_id: str) -> tuple[str, str, str] | None:
         with self._session_lock(child_id):
@@ -2403,7 +2422,7 @@ class AgentRunner:
             daemon=True,
             name=f"subagent-wake-{parent_id}",
         )
-        thread.start()
+        self._start_tracked_thread(thread)
 
     def _wake_parent_worker(self, parent_id: str) -> None:
         try:
@@ -3559,7 +3578,7 @@ class AgentRunner:
             daemon=True,
             name=f"main-queue-{session_id}",
         )
-        thread.start()
+        self._start_tracked_thread(thread)
 
     def _main_queue_worker(self, session_id: str) -> None:
         try:

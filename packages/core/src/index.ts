@@ -348,6 +348,14 @@ export interface ScheduleApiModel {
   next_run_at: string | null;
   last_run_at: string | null;
   last_status: string | null;
+  running: boolean;
+  missed: boolean;
+  overlap_mode: "skip" | "queue";
+  retry_count: number;
+  consecutive_failures: number;
+  last_error: string | null;
+  last_error_code: string | null;
+  last_run_id: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -359,7 +367,10 @@ export interface ScheduleCreateInput {
   timezone?: string | null;
   prompt: string;
   enabled?: boolean;
+  overlap_mode?: "skip" | "queue";
 }
+
+export type ScheduleMissedAction = "rerun_once" | "skip";
 
 export interface ScheduleUpdateInput {
   agent_id?: string;
@@ -368,6 +379,7 @@ export interface ScheduleUpdateInput {
   timezone?: string | null;
   prompt?: string;
   enabled?: boolean;
+  overlap_mode?: "skip" | "queue";
 }
 
 export interface SchedulePreviewInput {
@@ -1056,6 +1068,16 @@ export class RuntimeClient {
     return this.request<void>(`/schedules/${scheduleId}`, {
       method: "DELETE",
       body: JSON.stringify({ confirmed }),
+    });
+  }
+
+  async resolveScheduleMissed(
+    scheduleId: string,
+    action: ScheduleMissedAction,
+  ): Promise<ScheduleApiModel> {
+    return this.request<ScheduleApiModel>(`/schedules/${scheduleId}/missed`, {
+      method: "POST",
+      body: JSON.stringify({ action }),
     });
   }
 

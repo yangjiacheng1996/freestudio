@@ -71,6 +71,14 @@ class ScheduleService:
             next_run_at=row["next_run_at"],
             last_run_at=row["last_run_at"],
             last_status=row["last_status"],
+            running=bool(row["running"]),
+            missed=bool(row["missed"]),
+            overlap_mode=row["overlap_mode"],
+            retry_count=int(row["retry_count"]),
+            consecutive_failures=row["consecutive_failures"],
+            last_error=row["last_error"],
+            last_error_code=row["last_error_code"],
+            last_run_id=row["last_run_id"],
             created_at=row["created_at"],
             updated_at=row["updated_at"],
         )
@@ -114,8 +122,8 @@ class ScheduleService:
         with self.db.connection() as conn:
             conn.execute(
                 "INSERT INTO schedules(id, agent_id, session_id, cron, timezone, prompt, enabled, "
-                "next_run_at, last_run_at, last_status, created_at, updated_at) "
-                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)",
+                "overlap_mode, next_run_at, last_run_at, last_status, created_at, updated_at) "
+                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)",
                 (
                     schedule_id,
                     payload.agent_id,
@@ -124,6 +132,7 @@ class ScheduleService:
                     zone,
                     prompt,
                     int(payload.enabled),
+                    payload.overlap_mode,
                     next_at,
                     now,
                     now,
@@ -134,6 +143,10 @@ class ScheduleService:
 
     def update(self, schedule_id: str, payload: ScheduleUpdateIn) -> ScheduleOut:
         row = self._get_row(schedule_id)
+        if row["running"] and any(
+            value is not None for key, value in payload.model_dump().items() if key != "enabled"
+        ):
+            raise self._error("schedule.running", "定时任务运行中，禁止修改四元组或重叠策略", 409)
         agent_id = payload.agent_id or row["agent_id"]
         session_id = payload.session_id or row["session_id"]
         self._main_agent(agent_id)
@@ -142,13 +155,19 @@ class ScheduleService:
         timezone = payload.timezone if payload.timezone is not None else row["timezone"]
         prompt = payload.prompt if payload.prompt is not None else row["prompt"]
         enabled = payload.enabled if payload.enabled is not None else bool(row["enabled"])
+        overlap_mode = (
+            payload.overlap_mode if payload.overlap_mode is not None else row["overlap_mode"]
+        )
         cron, zone, prompt = self._validate(cron, timezone, prompt)
-        next_value = next_run(cron, zone) if enabled else None
-        next_at = next_value.isoformat() if next_value is not None else None
+        if row["running"]:
+            next_at = row["next_run_at"]
+        else:
+            next_value = next_run(cron, zone) if enabled else None
+            next_at = next_value.isoformat() if next_value is not None else None
         with self.db.connection() as conn:
             conn.execute(
                 "UPDATE schedules SET agent_id=?, session_id=?, cron=?, timezone=?, "
-                "prompt=?, enabled=?, next_run_at=?, updated_at=? WHERE id=?",
+                "prompt=?, enabled=?, overlap_mode=?, next_run_at=?, updated_at=? WHERE id=?",
                 (
                     agent_id,
                     session_id,
@@ -156,6 +175,7 @@ class ScheduleService:
                     zone,
                     prompt,
                     int(enabled),
+                    overlap_mode,
                     next_at,
                     datetime.now().astimezone().isoformat(),
                     schedule_id,
@@ -167,7 +187,9 @@ class ScheduleService:
     def delete(self, schedule_id: str, payload: ScheduleDeleteIn) -> None:
         if not payload.confirmed:
             raise self._error("schedule.confirmation_required", "删除定时任务需要显式确认", 409)
-        self._get_row(schedule_id)
+        row = self._get_row(schedule_id)
+        if row["running"]:
+            raise self._error("schedule.running", "定时任务运行中，禁止删除", 409)
         with self.db.connection() as conn:
             conn.execute("DELETE FROM schedules WHERE id=?", (schedule_id,))
             conn.commit()
