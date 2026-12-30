@@ -5,7 +5,7 @@
 ## 实现内容
 
 - 在存储根目录写入 `manifest.json`，字段包括 `formatVersion`、`schemaVersion` 和单一主库路径 `data/freestudio.db`。
-- 根清单的 `schemaVersion` 与 SQLite `schema_meta.schemaVersion` 保持一致；当前版本为 5。
+- 根清单的 `schemaVersion` 与 SQLite `schema_meta.schemaVersion` 保持一致；当前版本为 7。
 - 启动时先读取根清单和主库版本，再决定初始化、顺序升级或拒绝降级。
 - 数据库版本小于当前版本时，先创建升级备份，再在单个顺序事务中执行迁移；任何步骤失败都回滚数据库迁移。
 - 根清单写入或其他升级后步骤失败时，使用升级前备份恢复主库和根清单。
