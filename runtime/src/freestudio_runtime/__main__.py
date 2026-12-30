@@ -32,6 +32,7 @@ from .storage_lifecycle import StorageLifecycle
 
 RESTART_FILE_ENV = "FREESTUDIO_RESTART_FILE"
 RESTART_DELAY_SECONDS = 0.75
+RESTART_GRACE_SECONDS = 5.0
 
 
 def _configure_file_logging(
@@ -126,11 +127,19 @@ def _serve_child(args: argparse.Namespace, restart_file: Path | None) -> int:
             if server is not None:
                 server.should_exit = True
 
+        def force_shutdown() -> None:
+            if server is not None:
+                server.force_exit = True
+
         # Let the migration response reach the browser before closing the
-        # listening socket. The supervisor waits for this process to exit.
+        # listening socket. If SSE or another long-lived connection prevents
+        # graceful shutdown, force exit after a bounded grace period.
         timer = threading.Timer(RESTART_DELAY_SECONDS, shutdown)
         timer.daemon = True
         timer.start()
+        force_timer = threading.Timer(RESTART_DELAY_SECONDS + RESTART_GRACE_SECONDS, force_shutdown)
+        force_timer.daemon = True
+        force_timer.start()
 
     try:
         bridge_host = "127.0.0.1" if args.host in {"0.0.0.0", "::"} else args.host
@@ -147,7 +156,13 @@ def _serve_child(args: argparse.Namespace, restart_file: Path | None) -> int:
             backup_count=app.state.cleanup.config.log_backup_count,
         )
         server = uvicorn.Server(
-            uvicorn.Config(app, host=args.host, port=bound_port, log_level="info")
+            uvicorn.Config(
+                app,
+                host=args.host,
+                port=bound_port,
+                log_level="info",
+                timeout_graceful_shutdown=int(RESTART_GRACE_SECONDS),
+            )
         )
         server.run(sockets=[sock])
     finally:
