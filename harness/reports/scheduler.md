@@ -19,7 +19,7 @@
 - `GET/POST /api/v1/schedules`
 - `POST /api/v1/schedules/preview`
 - `GET/PATCH/DELETE /api/v1/schedules/{schedule_id}`，删除必须 `confirmed: true`。
-- Web 新增“定时任务”入口，仅显示和选择 main Agent；提供五字段 cron 编辑器、时区、提示词、启用状态、下次触发预览、编辑/停用/删除。
+- Web 新增“定时任务”入口，主 Agent 和主会话选择器并列各占一半；新建区默认启用，不提供启用 Checkbox；已有任务区分离展示只读四元组信息，仅支持删除和“关闭/启用”临时开关，不提供编辑。
 - SCH-02 才负责 runtime 实际调度、missed 处理和失败重试，当前不假装任务已经被执行。
 
 ## 验证

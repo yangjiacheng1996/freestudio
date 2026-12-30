@@ -3694,3 +3694,62 @@ button.secondary.danger {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+.schedule-agent-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+  margin-bottom: 0.85rem;
+}
+
+.schedule-agent-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  min-width: 0;
+}
+
+.schedule-agent-grid select {
+  width: 100%;
+  min-width: 0;
+}
+
+.schedule-create,
+.schedule-existing {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  margin-top: 0.85rem;
+}
+
+.schedule-create h4,
+.schedule-existing h4 {
+  margin: 0;
+}
+
+.schedule-metadata {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.schedule-metadata p {
+  display: flex;
+  gap: 0.45rem;
+  margin: 0;
+}
+
+.schedule-metadata span:first-child {
+  flex: 0 0 6.5rem;
+  color: var(--muted);
+}
+
+.schedule-metadata code {
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 700px) {
+  .schedule-agent-grid {
+    grid-template-columns: 1fr;
+  }
+}

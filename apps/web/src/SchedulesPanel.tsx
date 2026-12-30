@@ -41,24 +41,21 @@ export function SchedulesPanel({
 }: SchedulesPanelProps): ReactElement {
   const mainAgents = agents.filter((agent) => agent.type === "main");
   const [agentId, setAgentId] = useState(() => {
-    const initial =
-      mainAgents.find((agent) => agent.id === activeAgentId) ?? mainAgents[0];
+    const initial = mainAgents.find((agent) => agent.id === activeAgentId) ?? mainAgents[0];
     return initial?.id ?? "";
   });
-  const [schedules, setSchedules] = useState<ScheduleApiModel[]>([]);
   const [sessions, setSessions] = useState<SessionApiModel[]>([]);
   const [sessionId, setSessionId] = useState("");
+  const [schedules, setSchedules] = useState<ScheduleApiModel[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [editing, setEditing] = useState<ScheduleApiModel | null>(null);
   const [parts, setParts] = useState<CronParts>(DEFAULT_PARTS);
   const [timezone, setTimezone] = useState(
     () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
   );
   const [prompt, setPrompt] = useState("");
-  const [enabled, setEnabled] = useState(true);
   const [preview, setPreview] = useState<string | null>(null);
 
   useEffect(() => {
@@ -118,35 +115,19 @@ export function SchedulesPanel({
     setParts((current) => ({ ...current, [key]: value }));
   }
 
-  function resetForm(): void {
-    setEditing(null);
+  function changeAgent(nextAgentId: string): void {
+    setAgentId(nextAgentId);
     setSessionId("");
     setSessions([]);
     setParts(DEFAULT_PARTS);
     setPrompt("");
-    setEnabled(true);
     setPreview(null);
     setError(null);
   }
 
-  function editSchedule(schedule: ScheduleApiModel): void {
-    const nextParts = schedule.cron.trim().split(/\s+/);
-    if (nextParts.length !== 5) {
-      setError("当前任务的 cron 格式无法编辑，请重新输入");
-      return;
-    }
-    setEditing(schedule);
-    setSessionId(schedule.session_id);
-    setParts({
-      minute: nextParts[0] ?? DEFAULT_PARTS.minute,
-      hour: nextParts[1] ?? DEFAULT_PARTS.hour,
-      day: nextParts[2] ?? DEFAULT_PARTS.day,
-      month: nextParts[3] ?? DEFAULT_PARTS.month,
-      weekday: nextParts[4] ?? DEFAULT_PARTS.weekday,
-    });
-    setTimezone(schedule.timezone);
-    setPrompt(schedule.prompt);
-    setEnabled(schedule.enabled);
+  function resetForm(): void {
+    setParts(DEFAULT_PARTS);
+    setPrompt("");
     setPreview(null);
     setError(null);
   }
@@ -180,25 +161,15 @@ export function SchedulesPanel({
     setMessage(null);
     setError(null);
     try {
-      if (editing) {
-        await client.updateSchedule(editing.id, {
-          session_id: sessionId,
-          cron,
-          timezone: timezone || null,
-          prompt,
-          enabled,
-        });
-      } else {
-        await client.createSchedule({
-          agent_id: agentId,
-          session_id: sessionId,
-          cron,
-          timezone: timezone || null,
-          prompt,
-          enabled,
-        });
-      }
-      setMessage(editing ? "定时任务已更新" : "定时任务已创建");
+      await client.createSchedule({
+        agent_id: agentId,
+        session_id: sessionId,
+        cron,
+        timezone: timezone || null,
+        prompt,
+        enabled: true,
+      });
+      setMessage("定时任务已创建并默认启用");
       resetForm();
       await loadSchedules();
     } catch (caught) {
@@ -226,9 +197,6 @@ export function SchedulesPanel({
     try {
       await client.deleteSchedule(schedule.id, true);
       setMessage("定时任务已删除");
-      if (editing?.id === schedule.id) {
-        resetForm();
-      }
       await loadSchedules();
     } catch (caught) {
       setError(errorText(caught));
@@ -238,16 +206,10 @@ export function SchedulesPanel({
   return (
     <section className="settings-panel schedules-panel">
       <h3>定时任务</h3>
-      <div className="workspace-path-row">
+      <div className="schedule-agent-grid">
         <label className="hint">
           主 Agent
-          <select
-            value={agentId}
-            onChange={(event) => {
-              setAgentId(event.target.value);
-              resetForm();
-            }}
-          >
+          <select value={agentId} onChange={(event) => changeAgent(event.target.value)}>
             {mainAgents.map((agent) => (
               <option key={agent.id} value={agent.id}>
                 {agent.name}
@@ -257,10 +219,7 @@ export function SchedulesPanel({
         </label>
         <label className="hint">
           主会话
-          <select
-            value={sessionId}
-            onChange={(event) => setSessionId(event.target.value)}
-          >
+          <select value={sessionId} onChange={(event) => setSessionId(event.target.value)}>
             {sessions.map((session) => (
               <option key={session.id} value={session.id}>
                 {session.title || session.id}
@@ -268,103 +227,101 @@ export function SchedulesPanel({
             ))}
           </select>
         </label>
-        <button type="button" className="secondary" onClick={resetForm}>
-          新建任务
-        </button>
       </div>
       {mainAgents.length === 0 ? <p className="hint">请先创建 main Agent。</p> : null}
       {agentId && sessions.length === 0 ? (
         <p className="hint">请先为该 Agent 创建主会话，定时任务必须指定会话。</p>
       ) : null}
+
       {agentId ? (
         <>
-          <form className="settings-form" onSubmit={(event) => void save(event)}>
-            <div className="cron-editor" aria-label="五段 cron 编辑器">
-              {(["minute", "hour", "day", "month", "weekday"] as const).map((key) => (
-                <label key={key} className="hint">
-                  {{
-                    minute: "分钟",
-                    hour: "小时",
-                    day: "日期",
-                    month: "月份",
-                    weekday: "星期",
-                  }[key]}
-                  <input
-                    value={parts[key]}
-                    onChange={(event) => updatePart(key, event.target.value)}
-                    aria-label={key}
-                  />
-                </label>
+          <section className="schedule-create">
+            <h4>新建定时任务</h4>
+            <form className="settings-form" onSubmit={(event) => void save(event)}>
+              <div className="cron-editor" aria-label="五段 cron 编辑器">
+                {(["minute", "hour", "day", "month", "weekday"] as const).map((key) => (
+                  <label key={key} className="hint">
+                    {{
+                      minute: "分钟",
+                      hour: "小时",
+                      day: "日期",
+                      month: "月份",
+                      weekday: "星期",
+                    }[key]}
+                    <input
+                      value={parts[key]}
+                      onChange={(event) => updatePart(key, event.target.value)}
+                      aria-label={key}
+                    />
+                  </label>
+                ))}
+              </div>
+              <p className="hint">cron：<code>{cron}</code>（分 时 日 月 星期）</p>
+              <label className="hint">
+                时区
+                <input
+                  value={timezone}
+                  onChange={(event) => setTimezone(event.target.value)}
+                  placeholder="系统本地时区"
+                />
+              </label>
+              <label className="hint">
+                提示词
+                <textarea
+                  value={prompt}
+                  onChange={(event) => setPrompt(event.target.value)}
+                  rows={3}
+                  required
+                />
+              </label>
+              <p className="hint">新任务默认启用；创建后可在“已有定时任务”中临时关闭。</p>
+              <div className="modal-actions">
+                <button type="button" className="secondary" onClick={() => void previewNext()}>
+                  预览下次触发
+                </button>
+                <button type="submit" disabled={saving || !sessionId}>
+                  {saving ? "创建中..." : "创建定时任务"}
+                </button>
+              </div>
+            </form>
+            {preview ? <p className="settings-message">下次触发：{preview}</p> : null}
+            <p className="hint">当前版本保存任务和预览；SCH-02 将接入 runtime 实际调度。</p>
+          </section>
+
+          <section className="schedule-existing">
+            <h4>已有定时任务</h4>
+            <div className="schedule-list">
+              {loading ? <p className="hint">正在读取任务...</p> : null}
+              {!loading && schedules.length === 0 ? <p className="hint">暂无定时任务</p> : null}
+              {schedules.map((schedule) => (
+                <div key={schedule.id} className="schedule-item">
+                  <strong>{schedule.cron} · {schedule.timezone}</strong>
+                  <div className="schedule-metadata">
+                    <p><span>Agent ID</span><code>{schedule.agent_id}</code></p>
+                    <p>
+                      <span>Session ID</span>
+                      <code>
+                        {sessions.find((session) => session.id === schedule.session_id)?.title ??
+                          schedule.session_id}
+                      </code>
+                    </p>
+                    <p><span>Prompt</span><span>{schedule.prompt}</span></p>
+                  </div>
+                  <small>
+                    下次：{schedule.next_run_at ?? "无"} · 状态：{schedule.last_status ?? "未运行"}
+                  </small>
+                  <div className="modal-actions">
+                    <button type="button" className="secondary" onClick={() => void toggle(schedule)}>
+                      {schedule.enabled ? "关闭" : "启用"}
+                    </button>
+                    <button type="button" className="danger" onClick={() => void remove(schedule)}>
+                      删除
+                    </button>
+                  </div>
+                </div>
               ))}
             </div>
-            <p className="hint">cron：<code>{cron}</code>（分 时 日 月 星期）</p>
-            <label className="hint">
-              时区
-              <input
-                value={timezone}
-                onChange={(event) => setTimezone(event.target.value)}
-                placeholder="系统本地时区"
-              />
-            </label>
-            <label className="hint">
-              提示词
-              <textarea
-                value={prompt}
-                onChange={(event) => setPrompt(event.target.value)}
-                rows={3}
-                required
-              />
-            </label>
-            <label className="hint">
-              <input
-                type="checkbox"
-                checked={enabled}
-                onChange={(event) => setEnabled(event.target.checked)}
-              />
-              启用任务
-            </label>
-            <div className="modal-actions">
-              <button type="button" className="secondary" onClick={() => void previewNext()}>
-                预览下次触发
-              </button>
-              <button type="submit" disabled={saving || !sessionId}>
-                {saving ? "保存中..." : editing ? "保存修改" : "创建定时任务"}
-              </button>
-              {editing ? (
-                <button type="button" className="secondary" onClick={resetForm}>
-                  取消编辑
-                </button>
-              ) : null}
-            </div>
-          </form>
-          {preview ? <p className="settings-message">下次触发：{preview}</p> : null}
-          <p className="hint">当前版本保存任务和预览；SCH-02 将接入 runtime 实际调度。</p>
-          <div className="schedule-list">
-            {loading ? <p className="hint">正在读取任务...</p> : null}
-            {!loading && schedules.length === 0 ? <p className="hint">暂无定时任务</p> : null}
-            {schedules.map((schedule) => (
-              <div key={schedule.id} className="schedule-item">
-                <strong>
-                  {schedule.cron} · {schedule.timezone} · {sessions.find((session) => session.id === schedule.session_id)?.title ?? schedule.session_id}
-                </strong>
-                <p>{schedule.prompt}</p>
-                <small>
-                  下次：{schedule.next_run_at ?? "无"} · 状态：{schedule.last_status ?? "未运行"}
-                </small>
-                <div className="modal-actions">
-                  <button type="button" className="secondary" onClick={() => editSchedule(schedule)}>
-                    编辑
-                  </button>
-                  <button type="button" className="secondary" onClick={() => void toggle(schedule)}>
-                    {schedule.enabled ? "停用" : "启用"}
-                  </button>
-                  <button type="button" className="danger" onClick={() => void remove(schedule)}>
-                    删除
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
+          </section>
         </>
       ) : null}
       {message ? <p className="settings-message">{message}</p> : null}

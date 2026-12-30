@@ -11,6 +11,11 @@ describe("schedules panel", () => {
     expect(panel).toContain('agent.type === "main"');
     expect(panel).toContain("session_id: sessionId");
     expect(panel).toContain("主会话");
+    expect(panel).toContain("新建定时任务");
+    expect(panel).toContain("已有定时任务");
+    expect(panel).toContain("schedule-agent-grid");
+    expect(panel).not.toContain("editSchedule");
+    expect(panel).not.toContain('type="checkbox"');
     expect(panel).toContain("client.previewSchedule");
     expect(panel).toContain("client.createSchedule");
     expect(panel).toContain("client.updateSchedule");

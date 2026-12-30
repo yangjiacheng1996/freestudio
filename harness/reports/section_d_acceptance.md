@@ -21,7 +21,7 @@
 
 - storage 工作区：Python **106 passed**、Core **11 passed**、Web **30 passed**、Desktop **1 passed**。
 - release 工作区：Python **115 passed**、Core **14 passed**、Web **33 passed**、Desktop **6 passed**；ruff、lint、typecheck、build 全绿。
-- SCH-01 后续验证：schemaVersion 7、主 Agent/主会话 trigger、缺少 session_id 的旧任务拒绝迁移；当前 integration 页面已实际显示“定时任务”按钮和主会话选择器。
+- SCH-01 后续验证：schemaVersion 7、主 Agent/主会话 trigger、缺少 session_id 的旧任务拒绝迁移；当前 integration 页面已实际显示“定时任务”按钮和主会话选择器。界面已按人类反馈调整为双列选择器、独立新建/已有区域，已有任务只读且仅支持删除和关闭/启用。
 - release 独立 Web/runtime 浏览器验证：`智能体`、`模型管理`、`浏览器`、`存储与安全`四个按钮同时存在；storage、cleanup、credential 面板及 API 正常，无 `client.* is not a function` 或模块解析错误。仅有既有的 favicon 404。
 - 实际迁移验证：用户请求后已迁回默认目录 `/home/ctyun/.freestudio/`，迁移前完整备份于 `/home/ctyun/.freestudio-migration-backups/20261230T061010029834Z`；长连接迁移测试通过，Web 已重新连接。凭据状态为本地加密模式，2 条加密记录，潜在明文请求头和文件均为 0。
 
