@@ -134,6 +134,8 @@ class CredentialAuditOut(ApiModel):
     plaintextHeaders: int
     plaintextFiles: int
     locations: list[CredentialLocationOut]
+
+
 class ProviderCreate(ApiModel):
     name: str = Field(min_length=1, max_length=128)
     base_url: str = Field(min_length=1, max_length=2048)

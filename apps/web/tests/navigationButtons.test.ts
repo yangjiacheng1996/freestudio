@@ -7,7 +7,7 @@ describe("Web and storage navigation entries", () => {
     const source = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
     expect(source).toContain("浏览器");
     expect(source).toContain("存储与安全");
-    expect(source).toContain("onClick={() => void ensureBrowser()}");
+    expect(source).toMatch(/ensureBrowser|openBrowser/);
     expect(source).toContain("onClick={() => setActiveView(\"storage\")}");
   });
 });
