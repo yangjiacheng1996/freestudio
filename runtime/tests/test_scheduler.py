@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from freestudio_runtime.app import create_app
 from freestudio_runtime.cron import next_run, parse_cron
+from freestudio_runtime.db import Database, SchemaVersionError
 from freestudio_runtime.instance import load_or_create_instance
 
 
@@ -42,9 +43,14 @@ def test_schedule_api_crud_preview_and_main_agent_guard(tmp_path: Path) -> None:
         "X-Freestudio-Instance": identity.instance_id,
     }
     with TestClient(app) as client:
-        assert app.state.db.schema_version() == 6
+        assert app.state.db.schema_version() == 7
         main = client.post(
             "/api/v1/agents", headers=headers, json={"name": "main", "template_id": "code"}
+        ).json()
+        session = client.post(
+            f"/api/v1/agents/{main['id']}/sessions",
+            headers=headers,
+            json={"title": "heartbeat"},
         ).json()
         with app.state.db.connection() as conn:
             conn.execute(
@@ -59,6 +65,7 @@ def test_schedule_api_crud_preview_and_main_agent_guard(tmp_path: Path) -> None:
             headers=headers,
             json={
                 "agent_id": main["id"],
+                "session_id": session["id"],
                 "cron": "*/5 * * * *",
                 "timezone": "UTC",
                 "prompt": "check status",
@@ -89,16 +96,23 @@ def test_schedule_api_crud_preview_and_main_agent_guard(tmp_path: Path) -> None:
         response = client.post(
             "/api/v1/schedules",
             headers=headers,
-            json={"agent_id": "agt_sub", "cron": "* * * * *", "prompt": "bad"},
+            json={
+                "agent_id": "agt_sub",
+                "session_id": session["id"],
+                "cron": "* * * * *",
+                "prompt": "bad",
+            },
         )
         assert response.status_code == 422
         assert response.json()["error"]["code"] == "schedule.main_agent_required"
         with app.state.db.connection() as conn:
             with pytest.raises(sqlite3.IntegrityError):
                 conn.execute(
-                    "INSERT INTO schedules(id, agent_id, cron, timezone, prompt, enabled, "
-                    "created_at, updated_at) VALUES('sch_bad', 'agt_sub', '* * * * *', "
-                    "'UTC', 'bad', 1, 'now', 'now')"
+                    "INSERT INTO schedules(id, agent_id, session_id, cron, timezone, "
+                    "prompt, enabled, created_at, updated_at) "
+                    "VALUES('sch_bad', 'agt_sub', ?, '* * * * *', "
+                    "'UTC', 'bad', 1, 'now', 'now')",
+                    (session["id"],),
                 )
 
         response = client.request(
@@ -113,3 +127,33 @@ def test_schedule_api_crud_preview_and_main_agent_guard(tmp_path: Path) -> None:
         )
         assert response.status_code == 204
         assert client.get("/api/v1/schedules", headers=headers).json() == []
+
+
+def test_legacy_schedule_without_session_is_rejected(tmp_path: Path) -> None:
+    path = tmp_path / "legacy.db"
+    conn = sqlite3.connect(path)
+    conn.execute(
+        "CREATE TABLE schema_meta ("
+        "key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL)"
+    )
+    conn.execute(
+        "INSERT INTO schema_meta(key, value, updated_at) VALUES('schemaVersion', '6', 'now')"
+    )
+    conn.execute(
+        "CREATE TABLE schedules (id TEXT PRIMARY KEY, agent_id TEXT, cron TEXT, "
+        "timezone TEXT, prompt TEXT)"
+    )
+    conn.execute(
+        "INSERT INTO schedules(id, agent_id, cron, timezone, prompt) "
+        "VALUES('sch_old', 'agt_old', '* * * * *', 'UTC', 'old')"
+    )
+    conn.commit()
+    conn.close()
+
+    db = Database(path)
+    try:
+        with pytest.raises(SchemaVersionError, match="缺少会话 ID"):
+            db.migrate()
+        assert db.schema_version() == 6
+    finally:
+        db.close()

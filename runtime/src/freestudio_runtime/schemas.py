@@ -440,6 +440,7 @@ class ToolPermissionsUpdate(ApiModel):
 
 class ScheduleCreate(ApiModel):
     agent_id: str = Field(min_length=1, max_length=128)
+    session_id: str = Field(min_length=1, max_length=128)
     cron: str = Field(min_length=1, max_length=255)
     timezone: str | None = Field(default=None, max_length=128)
     prompt: str = Field(min_length=1, max_length=100_000)
@@ -448,6 +449,7 @@ class ScheduleCreate(ApiModel):
 
 class ScheduleUpdateIn(ApiModel):
     agent_id: str | None = Field(default=None, min_length=1, max_length=128)
+    session_id: str | None = Field(default=None, min_length=1, max_length=128)
     cron: str | None = Field(default=None, min_length=1, max_length=255)
     timezone: str | None = Field(default=None, max_length=128)
     prompt: str | None = Field(default=None, min_length=1, max_length=100_000)
@@ -466,6 +468,7 @@ class SchedulePreviewOut(ApiModel):
 class ScheduleOut(ApiModel):
     id: str
     agent_id: str
+    session_id: str
     cron: str
     timezone: str
     prompt: str

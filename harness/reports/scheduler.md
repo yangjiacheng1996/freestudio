@@ -4,9 +4,9 @@
 
 ## 数据模型与约束
 
-- 数据库升级到 `schemaVersion 6`，保留现有 `schedules` 表并增加 `idx_schedules_agent`。
+- 数据库升级到 `schemaVersion 7`，保留现有 `schedules` 表并增加 `session_id` 外键、`idx_schedules_agent` 和主会话 trigger。
 - 新增 insert/update trigger：只有 `agents.type = 'main'` 的 Agent 才能创建或重新绑定定时任务；将已有任务的 Agent 转为 sub 也会被 trigger 拒绝。
-- 定时任务保存 `cron - 主 Agent ID - prompt - timezone`，并维护 `enabled`、`next_run_at`、`last_run_at`、`last_status`。
+- 定时任务保存 `cron - 主 Agent ID - 会话 ID - prompt - timezone`，必须属于同一 main Agent 的主会话，并维护 `enabled`、`next_run_at`、`last_run_at`、`last_status`。
 
 ## cron 与预览
 

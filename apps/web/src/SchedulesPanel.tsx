@@ -2,6 +2,7 @@ import type {
   AgentApiModel,
   RuntimeClient,
   ScheduleApiModel,
+  SessionApiModel,
 } from "@freestudio/core";
 import { useCallback, useEffect, useState, type FormEvent, type ReactElement } from "react";
 
@@ -9,6 +10,7 @@ interface SchedulesPanelProps {
   client: RuntimeClient;
   agents: AgentApiModel[];
   activeAgentId: string | null;
+  activeSessionId: string | null;
 }
 
 type CronParts = {
@@ -35,6 +37,7 @@ export function SchedulesPanel({
   client,
   agents,
   activeAgentId,
+  activeSessionId,
 }: SchedulesPanelProps): ReactElement {
   const mainAgents = agents.filter((agent) => agent.type === "main");
   const [agentId, setAgentId] = useState(() => {
@@ -43,6 +46,8 @@ export function SchedulesPanel({
     return initial?.id ?? "";
   });
   const [schedules, setSchedules] = useState<ScheduleApiModel[]>([]);
+  const [sessions, setSessions] = useState<SessionApiModel[]>([]);
+  const [sessionId, setSessionId] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -74,19 +79,34 @@ export function SchedulesPanel({
   const loadSchedules = useCallback(async () => {
     if (!agentId) {
       setSchedules([]);
+      setSessions([]);
+      setSessionId("");
       setLoading(false);
       return;
     }
     setLoading(true);
     setError(null);
     try {
-      setSchedules(await client.listSchedules(agentId));
+      const [scheduleList, sessionList] = await Promise.all([
+        client.listSchedules(agentId),
+        client.listSessions(agentId),
+      ]);
+      setSchedules(scheduleList);
+      const mainSessions = sessionList.filter((session) => !session.subagent_type);
+      setSessions(mainSessions);
+      setSessionId((current) => {
+        if (current && mainSessions.some((session) => session.id === current)) {
+          return current;
+        }
+        const active = mainSessions.find((session) => session.id === activeSessionId);
+        return active?.id ?? mainSessions[0]?.id ?? "";
+      });
     } catch (caught) {
       setError(errorText(caught));
     } finally {
       setLoading(false);
     }
-  }, [agentId, client]);
+  }, [activeSessionId, agentId, client]);
 
   useEffect(() => {
     void loadSchedules();
@@ -100,6 +120,8 @@ export function SchedulesPanel({
 
   function resetForm(): void {
     setEditing(null);
+    setSessionId("");
+    setSessions([]);
     setParts(DEFAULT_PARTS);
     setPrompt("");
     setEnabled(true);
@@ -114,6 +136,7 @@ export function SchedulesPanel({
       return;
     }
     setEditing(schedule);
+    setSessionId(schedule.session_id);
     setParts({
       minute: nextParts[0] ?? DEFAULT_PARTS.minute,
       hour: nextParts[1] ?? DEFAULT_PARTS.hour,
@@ -149,12 +172,17 @@ export function SchedulesPanel({
       setError("请先选择一个 main Agent");
       return;
     }
+    if (!sessionId) {
+      setError("请先选择一个主会话");
+      return;
+    }
     setSaving(true);
     setMessage(null);
     setError(null);
     try {
       if (editing) {
         await client.updateSchedule(editing.id, {
+          session_id: sessionId,
           cron,
           timezone: timezone || null,
           prompt,
@@ -163,6 +191,7 @@ export function SchedulesPanel({
       } else {
         await client.createSchedule({
           agent_id: agentId,
+          session_id: sessionId,
           cron,
           timezone: timezone || null,
           prompt,
@@ -226,11 +255,27 @@ export function SchedulesPanel({
             ))}
           </select>
         </label>
+        <label className="hint">
+          主会话
+          <select
+            value={sessionId}
+            onChange={(event) => setSessionId(event.target.value)}
+          >
+            {sessions.map((session) => (
+              <option key={session.id} value={session.id}>
+                {session.title || session.id}
+              </option>
+            ))}
+          </select>
+        </label>
         <button type="button" className="secondary" onClick={resetForm}>
           新建任务
         </button>
       </div>
       {mainAgents.length === 0 ? <p className="hint">请先创建 main Agent。</p> : null}
+      {agentId && sessions.length === 0 ? (
+        <p className="hint">请先为该 Agent 创建主会话，定时任务必须指定会话。</p>
+      ) : null}
       {agentId ? (
         <>
           <form className="settings-form" onSubmit={(event) => void save(event)}>
@@ -282,7 +327,7 @@ export function SchedulesPanel({
               <button type="button" className="secondary" onClick={() => void previewNext()}>
                 预览下次触发
               </button>
-              <button type="submit" disabled={saving}>
+              <button type="submit" disabled={saving || !sessionId}>
                 {saving ? "保存中..." : editing ? "保存修改" : "创建定时任务"}
               </button>
               {editing ? (
@@ -299,7 +344,9 @@ export function SchedulesPanel({
             {!loading && schedules.length === 0 ? <p className="hint">暂无定时任务</p> : null}
             {schedules.map((schedule) => (
               <div key={schedule.id} className="schedule-item">
-                <strong>{schedule.cron} · {schedule.timezone}</strong>
+                <strong>
+                  {schedule.cron} · {schedule.timezone} · {sessions.find((session) => session.id === schedule.session_id)?.title ?? schedule.session_id}
+                </strong>
                 <p>{schedule.prompt}</p>
                 <small>
                   下次：{schedule.next_run_at ?? "无"} · 状态：{schedule.last_status ?? "未运行"}

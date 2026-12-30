@@ -291,6 +291,7 @@ export interface SessionModelInfoApiModel {
 export interface ScheduleApiModel {
   id: string;
   agent_id: string;
+  session_id: string;
   cron: string;
   timezone: string;
   prompt: string;
@@ -304,6 +305,7 @@ export interface ScheduleApiModel {
 
 export interface ScheduleCreateInput {
   agent_id: string;
+  session_id: string;
   cron: string;
   timezone?: string | null;
   prompt: string;
@@ -312,6 +314,7 @@ export interface ScheduleCreateInput {
 
 export interface ScheduleUpdateInput {
   agent_id?: string;
+  session_id?: string;
   cron?: string;
   timezone?: string | null;
   prompt?: string;

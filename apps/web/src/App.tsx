@@ -1718,7 +1718,12 @@ export function App(): ReactElement {
 
       {activeView === "schedules" ? (
         <main className="settings-main">
-          <SchedulesPanel client={client} agents={agents} activeAgentId={activeAgentId} />
+          <SchedulesPanel
+            client={client}
+            agents={agents}
+            activeAgentId={activeAgentId}
+            activeSessionId={activeSessionId}
+          />
         </main>
       ) : activeView === "models" ? (
         <main className="settings-main">

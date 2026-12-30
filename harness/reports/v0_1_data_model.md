@@ -206,9 +206,9 @@
 - `tool_calls` 新增 `permission_action`、`permission_resources_json`、`permission_effect`、`permission_source`、`permission_reason` 五列（`schemaVersion` 3→4），替代原静态 `risk_level`/`approval_mode` 语义；旧列保留兼容既有数据库。
 - `interactions.request_json.metadata` 对子会话上报的交互增加 `origin_session_id` / `origin_subagent_type` / `origin_subagent_title`；`events` 新增 `tool_permission.decision` 与 `interaction.routed` 审计事件。
 
-### 2.13 `schedules`（SCH-01，schemaVersion 6）
-- 仅允许 `agent_id` 外键关联 `agents.type = 'main'`，并由 insert/update trigger 在数据库层强制执行；已有任务的 Agent 不能转为 sub。
-- 字段：id、agent_id、cron（五段式）、timezone、prompt、enabled、next_run_at、last_run_at、last_status、created_at/updated_at。
+### 2.13 `schedules`（SCH-01，schemaVersion 7）
+- 仅允许 `agent_id` 外键关联 `agents.type = 'main'`，并必须显式指定属于同一 main Agent 的主会话 `session_id`；insert/update trigger 在数据库层强制执行，Sub Agent 及其会话禁止定时任务。
+- 字段：id、agent_id、session_id、cron（五段式）、timezone、prompt、enabled、next_run_at、last_run_at、last_status、created_at/updated_at。
 - SCH-01 提供 CRUD、时区和下一触发预览；SCH-02 才实现 runtime 实际调度、missed 处理与失败策略。
 
 ### 2.14 记忆/笔记表（已取消）

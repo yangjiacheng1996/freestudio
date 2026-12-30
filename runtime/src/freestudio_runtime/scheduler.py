@@ -31,6 +31,19 @@ class ScheduleService:
             )
         return row
 
+    def _main_session(self, agent_id: str, session_id: str) -> Any:
+        with self.db.connection() as conn:
+            row = conn.execute(
+                "SELECT s.* FROM sessions s JOIN agents a ON a.id=s.agent_id "
+                "WHERE s.id=? AND s.agent_id=? AND a.type='main' AND s.subagent_type IS NULL",
+                (session_id, agent_id),
+            ).fetchone()
+        if row is None:
+            raise self._error(
+                "schedule.session_invalid", "定时任务必须指定属于同一 main Agent 的主会话"
+            )
+        return row
+
     def _validate(self, cron: str, timezone: str | None, prompt: str) -> tuple[str, str, str]:
         try:
             parse_cron(cron)
@@ -50,6 +63,7 @@ class ScheduleService:
         return ScheduleOut(
             id=row["id"],
             agent_id=row["agent_id"],
+            session_id=row["session_id"],
             cron=row["cron"],
             timezone=row["timezone"],
             prompt=row["prompt"],
@@ -67,6 +81,7 @@ class ScheduleService:
         if row is None:
             raise self._error("schedule.not_found", "定时任务不存在", 404)
         self._main_agent(row["agent_id"])
+        self._main_session(row["agent_id"], row["session_id"])
         return row
 
     def get(self, schedule_id: str) -> ScheduleOut:
@@ -90,6 +105,7 @@ class ScheduleService:
 
     def create(self, payload: ScheduleCreate) -> ScheduleOut:
         self._main_agent(payload.agent_id)
+        self._main_session(payload.agent_id, payload.session_id)
         cron, zone, prompt = self._validate(payload.cron, payload.timezone, payload.prompt)
         next_value = next_run(cron, zone) if payload.enabled else None
         next_at = next_value.isoformat() if next_value is not None else None
@@ -97,12 +113,13 @@ class ScheduleService:
         now = datetime.now().astimezone().isoformat()
         with self.db.connection() as conn:
             conn.execute(
-                "INSERT INTO schedules(id, agent_id, cron, timezone, prompt, enabled, "
+                "INSERT INTO schedules(id, agent_id, session_id, cron, timezone, prompt, enabled, "
                 "next_run_at, last_run_at, last_status, created_at, updated_at) "
-                "VALUES(?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)",
+                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)",
                 (
                     schedule_id,
                     payload.agent_id,
+                    payload.session_id,
                     cron,
                     zone,
                     prompt,
@@ -118,7 +135,9 @@ class ScheduleService:
     def update(self, schedule_id: str, payload: ScheduleUpdateIn) -> ScheduleOut:
         row = self._get_row(schedule_id)
         agent_id = payload.agent_id or row["agent_id"]
+        session_id = payload.session_id or row["session_id"]
         self._main_agent(agent_id)
+        self._main_session(agent_id, session_id)
         cron = payload.cron if payload.cron is not None else row["cron"]
         timezone = payload.timezone if payload.timezone is not None else row["timezone"]
         prompt = payload.prompt if payload.prompt is not None else row["prompt"]
@@ -128,10 +147,11 @@ class ScheduleService:
         next_at = next_value.isoformat() if next_value is not None else None
         with self.db.connection() as conn:
             conn.execute(
-                "UPDATE schedules SET agent_id=?, cron=?, timezone=?, prompt=?, enabled=?, "
-                "next_run_at=?, updated_at=? WHERE id=?",
+                "UPDATE schedules SET agent_id=?, session_id=?, cron=?, timezone=?, "
+                "prompt=?, enabled=?, next_run_at=?, updated_at=? WHERE id=?",
                 (
                     agent_id,
+                    session_id,
                     cron,
                     zone,
                     prompt,

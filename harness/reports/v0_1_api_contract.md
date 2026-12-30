@@ -60,7 +60,7 @@
 ### 2.1a 定时任务（SCH-01）
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET/POST | `/schedules` | 列出/创建主 Agent 定时任务 |
+| GET/POST | `/schedules` | 列出/创建主 Agent 的主会话定时任务，必须携带 `session_id` |
 | POST | `/schedules/preview` | 按五段 cron 和时区预览下一触发时间 |
 | GET/PATCH | `/schedules/{id}` | 查询/更新定时任务 |
 | DELETE | `/schedules/{id}` | 显式确认后删除定时任务 |

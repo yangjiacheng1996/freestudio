@@ -243,6 +243,7 @@ describe("core RuntimeClient", () => {
     const schedule = {
       id: "sch_1",
       agent_id: "agt_1",
+      session_id: "ses_1",
       cron: "*/5 * * * *",
       timezone: "UTC",
       prompt: "check",
@@ -275,7 +276,7 @@ describe("core RuntimeClient", () => {
     );
 
     await client.listSchedules("agt_1");
-    await client.createSchedule({ agent_id: "agt_1", cron: "*/5 * * * *", prompt: "check" });
+    await client.createSchedule({ agent_id: "agt_1", session_id: "ses_1", cron: "*/5 * * * *", prompt: "check" });
     await client.previewSchedule({ cron: "0 9 * * *", timezone: "UTC" });
     await client.updateSchedule("sch_1", { enabled: false });
     await client.deleteSchedule("sch_1", true);
