@@ -1,9 +1,10 @@
-import type {
-  ContextUsageApiModel,
-  MessageApiModel,
+import {
   RuntimeClient,
-  SubagentSessionApiModel,
-  ToolCallApiModel,
+  type ContextUsageApiModel,
+  type MessageApiModel,
+  type StorageMigrateApiModel,
+  type SubagentSessionApiModel,
+  type ToolCallApiModel,
 } from "@freestudio/core";
 import {
   useEffect,
@@ -69,6 +70,37 @@ const SIDEBAR_MAX_WIDTH = 520;
 const MAX_ATTACHED_IMAGES = 4;
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const ACCEPTED_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+
+async function readAutoConnection(): Promise<RuntimeConnectionInfo> {
+  if (window.freestudio?.getConnection) {
+    return window.freestudio.getConnection();
+  }
+  const response = await fetch("/__freestudio/dev-connection", { cache: "no-store" });
+  const rawText = await response.text();
+  let payload: unknown;
+  try {
+    payload = JSON.parse(rawText);
+  } catch {
+    throw new Error(
+      response.ok
+        ? "本地开发连接接口返回了非 JSON 响应，请重启 Web 开发服务器后刷新页面"
+        : `无法读取本地运行时连接信息 (HTTP ${response.status})`,
+    );
+  }
+  if (!response.ok) {
+    throw new Error(`无法读取本地运行时连接信息 (HTTP ${response.status})`);
+  }
+  if (
+    !payload ||
+    typeof payload !== "object" ||
+    typeof (payload as RuntimeConnectionInfo).baseUrl !== "string" ||
+    typeof (payload as RuntimeConnectionInfo).instanceId !== "string" ||
+    typeof (payload as RuntimeConnectionInfo).token !== "string"
+  ) {
+    throw new Error("本地开发连接响应格式无效");
+  }
+  return payload as RuntimeConnectionInfo;
+}
 
 interface PendingImage {
   id: string;
@@ -900,6 +932,8 @@ export function App(): ReactElement {
   );
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const activeConnectionRef = useRef<RuntimeConnectionInfo | null>(null);
+  const connectionSourceRef = useRef<"auto" | "manual">("auto");
   const plusMenuRef = useRef<HTMLDivElement | null>(null);
   const [initPhase, setInitPhase] = useState("正在启动本地运行时并读取实例信息...");
   const [bootstrapAttempt, setBootstrapAttempt] = useState(0);
@@ -1031,41 +1065,15 @@ export function App(): ReactElement {
     setInitPhase("正在启动本地运行时并读取实例信息...");
     void (async () => {
       try {
-        let connection: RuntimeConnectionInfo;
-        if (window.freestudio?.getConnection) {
-          connection = await window.freestudio.getConnection();
-        } else {
-          const response = await fetch("/__freestudio/dev-connection", { cache: "no-store" });
-          const rawText = await response.text();
-          let payload: unknown;
-          try {
-            payload = JSON.parse(rawText);
-          } catch {
-            throw new Error(
-              response.ok
-                ? "本地开发连接接口返回了非 JSON 响应，请重启 Web 开发服务器后刷新页面"
-                : `无法读取本地运行时连接信息 (HTTP ${response.status})`,
-            );
-          }
-          if (!response.ok) {
-            throw new Error(`无法读取本地运行时连接信息 (HTTP ${response.status})`);
-          }
-          if (
-            !payload ||
-            typeof payload !== "object" ||
-            typeof (payload as RuntimeConnectionInfo).baseUrl !== "string" ||
-            typeof (payload as RuntimeConnectionInfo).instanceId !== "string" ||
-            typeof (payload as RuntimeConnectionInfo).token !== "string"
-          ) {
-            throw new Error("本地开发连接响应格式无效");
-          }
-          connection = payload as RuntimeConnectionInfo;
-        }
+        const connection = await readAutoConnection();
         if (cancelled) {
           return;
         }
         setInitPhase("正在校验实例身份并加载智能体与模板...");
-        await connect(connection);
+        if (await connect(connection)) {
+          activeConnectionRef.current = connection;
+          connectionSourceRef.current = "auto";
+        }
       } catch (caught) {
         if (!cancelled) {
           useAppStore.setState({
@@ -1127,11 +1135,51 @@ export function App(): ReactElement {
     runActivity?.phase,
   ]);
 
+  async function handleStorageMigrated(result: StorageMigrateApiModel): Promise<void> {
+    let lastError: unknown = null;
+    for (let attempt = 0; attempt < 60; attempt += 1) {
+      try {
+        const connection =
+          connectionSourceRef.current === "auto"
+            ? await readAutoConnection()
+            : activeConnectionRef.current;
+        if (!connection) {
+          throw new Error("未找到当前 runtime 连接信息");
+        }
+        const probe = new RuntimeClient(connection);
+        await probe.health();
+        const currentStorage = await probe.getStorage();
+        if (currentStorage.storageDir !== result.storageDir) {
+          throw new Error("runtime 尚未加载新存储目录");
+        }
+        if (!(await connect(connection))) {
+          throw new Error("runtime 重启后连接验证失败");
+        }
+        activeConnectionRef.current = connection;
+        return;
+      } catch (caught) {
+        lastError = caught;
+      }
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 500);
+      });
+    }
+    throw lastError instanceof Error
+      ? lastError
+      : new Error("runtime 自动重启后无法恢复连接");
+  }
+
   function handleManualConnect(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
     const currentToken = token;
     setToken("");
-    void connect({ baseUrl, instanceId, token: currentToken });
+    const connection = { baseUrl, instanceId, token: currentToken };
+    void (async () => {
+      if (await connect(connection)) {
+        activeConnectionRef.current = connection;
+        connectionSourceRef.current = "manual";
+      }
+    })();
   }
 
   async function addImageFiles(files: File[]): Promise<void> {
@@ -1722,7 +1770,7 @@ export function App(): ReactElement {
         </main>
       ) : activeView === "storage" ? (
         <main className="settings-main">
-          <StorageSettings client={client} />
+          <StorageSettings client={client} onMigrated={handleStorageMigrated} />
         </main>
       ) : (
         <main className="chat-panel">

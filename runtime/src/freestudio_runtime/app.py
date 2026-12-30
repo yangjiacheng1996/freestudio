@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any
@@ -143,6 +143,7 @@ def create_app(
     storage_root: Path | None = None,
     runtime_host: str | None = None,
     runtime_port: int | None = None,
+    on_storage_migrated: Callable[[], None] | None = None,
 ) -> FastAPI:
     home_dir = (home or Path.home()).expanduser()
     paths: StoragePaths = ensure_storage(home_dir, override_root=storage_root)
@@ -288,7 +289,16 @@ def create_app(
     )
     def migrate_storage(request: Request, payload: StorageMigrateIn) -> dict[str, Any]:
         service: StorageMigrationService = request.app.state.storage_migration
-        return service.migrate(payload.path, payload.nonempty)
+        result = service.migrate(payload.path, payload.nonempty)
+        result["autoRestart"] = on_storage_migrated is not None
+        if on_storage_migrated is not None:
+            try:
+                on_storage_migrated()
+            except Exception as exc:
+                result["autoRestart"] = False
+                error_type = type(exc).__name__
+                result["warning"] = f"存储目录已迁移，但自动重启请求失败：{error_type}: {exc}"
+        return result
 
     @app.get(
         "/api/v1/providers",

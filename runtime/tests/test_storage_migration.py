@@ -152,7 +152,11 @@ def test_storage_lock_conflict(tmp_path: Path) -> None:
 def test_storage_migrate_api(tmp_path: Path) -> None:
     home = tmp_path / "home"
     home.mkdir(parents=True)
-    app = create_app(home=home)
+    restart_requests: list[bool] = []
+    app = create_app(
+        home=home,
+        on_storage_migrated=lambda: restart_requests.append(True),
+    )
     identity = load_or_create_instance(home)
     headers = {
         "Authorization": f"Bearer {identity.token}",
@@ -169,4 +173,32 @@ def test_storage_migrate_api(tmp_path: Path) -> None:
         payload = response.json()
         assert payload["storageDir"] == str(target.resolve())
         assert payload["restartRequired"] is True
+        assert payload["autoRestart"] is True
+        assert restart_requests == [True]
         assert load_storage_dir(home) == target.resolve()
+
+
+def test_storage_migrate_api_reports_restart_request_failure(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    home.mkdir(parents=True)
+
+    def fail_restart() -> None:
+        raise RuntimeError("restart request failed")
+
+    app = create_app(home=home, on_storage_migrated=fail_restart)
+    identity = load_or_create_instance(home)
+    headers = {
+        "Authorization": f"Bearer {identity.token}",
+        "X-Freestudio-Instance": identity.instance_id,
+    }
+    target = tmp_path / "failed-restart-target"
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/v1/storage/migrate",
+            headers=headers,
+            json={"path": str(target), "nonempty": "reject"},
+        )
+        assert response.status_code == 200, response.text
+        payload = response.json()
+        assert payload["autoRestart"] is False
+        assert "自动重启请求失败" in payload["warning"]

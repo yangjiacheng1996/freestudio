@@ -247,6 +247,7 @@ describe("core RuntimeClient", () => {
             storageDir: "/tmp/new-storage",
             previousStorageDir: "/tmp/old-storage",
             restartRequired: true,
+            autoRestart: true,
             warning: null,
           },
           200,

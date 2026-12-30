@@ -8,10 +8,15 @@ describe("storage settings entry", () => {
     const panel = readFileSync(new URL("../src/StorageSettings.tsx", import.meta.url), "utf8");
     const picker = readFileSync(new URL("../src/StorageDirectoryPicker.tsx", import.meta.url), "utf8");
     expect(app).toContain("存储与安全");
-    expect(app).toContain("<StorageSettings client={client} />");
+    expect(app).toContain("<StorageSettings client={client} onMigrated={handleStorageMigrated} />");
     expect(panel).toContain("client.migrateStorage");
     expect(panel).toContain("StorageDirectoryPicker");
     expect(panel).toContain("restartRequired");
+    expect(panel).toContain("autoRestart");
+    expect(panel).toContain("正在迁移存储目录");
+    expect(panel).toContain("runtime 已自动重启并恢复连接");
+    expect(panel).toContain("await onMigrated(result)");
+    expect(app).toContain("handleStorageMigrated");
     expect(panel).not.toContain("<select");
     expect(panel).not.toContain('type="text"');
     expect(picker).toContain("is_empty");

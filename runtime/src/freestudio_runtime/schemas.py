@@ -74,6 +74,7 @@ class StorageMigrateOut(ApiModel):
     storageDir: str
     previousStorageDir: str
     restartRequired: bool
+    autoRestart: bool = False
     warning: str | None = None
 
 

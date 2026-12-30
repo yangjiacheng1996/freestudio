@@ -182,6 +182,7 @@ function startRuntimeProcess(): void {
   child.on("exit", () => {
     if (runtimeProcess === child) {
       runtimeProcess = null;
+      connectionPromise = null;
     }
   });
   runtimeProcess = child;
@@ -192,14 +193,14 @@ function sleep(ms: number): Promise<void> {
 }
 
 async function ensureRuntimeConnection(): Promise<RuntimeConnection> {
+  const existing = await tryExistingConnection();
+  if (existing) {
+    return existing;
+  }
   if (connectionPromise) {
     return connectionPromise;
   }
   connectionPromise = (async () => {
-    const existing = await tryExistingConnection();
-    if (existing) {
-      return existing;
-    }
     startRuntimeProcess();
     for (let attempt = 0; attempt < 40; attempt += 1) {
       await sleep(500);
@@ -222,9 +223,10 @@ async function ensureRuntimeConnection(): Promise<RuntimeConnection> {
   })();
   try {
     return await connectionPromise;
-  } catch (error) {
+  } finally {
+    // Only share an in-flight startup attempt. A resolved connection may be
+    // stale after a storage migration has restarted the runtime child.
     connectionPromise = null;
-    throw error;
   }
 }
 
@@ -518,8 +520,18 @@ void app.whenReady().then(async () => {
 
 app.on("before-quit", () => {
   bridgeServer?.close();
-  if (runtimeProcess && runtimeProcess.exitCode === null) {
-    runtimeProcess.kill();
+  const childToStop = runtimeProcess;
+  if (childToStop && childToStop.exitCode === null) {
+    if (process.platform === "win32" && childToStop.pid) {
+      // The runtime supervisor owns a child process. taskkill /T prevents an
+      // orphaned runtime child when the Electron parent is forcibly terminated.
+      const killer = spawn("taskkill", ["/pid", String(childToStop.pid), "/T", "/F"], {
+        stdio: "ignore",
+      });
+      killer.on("error", () => childToStop.kill());
+    } else {
+      childToStop.kill();
+    }
   }
 });
 

@@ -54,7 +54,7 @@
 |---|---|---|
 | GET | `/health` | 鉴权后返回 `{status:"ok", version, protocolVersion, instanceId}`，前端用于确认连接实例 |
 | GET | `/storage` | 当前存储目录、schemaVersion、锁状态 |
-| POST | `/storage/migrate` | 触发/确认存储目录切换（需无运行任务） |
+| POST | `/storage/migrate` | 触发/确认存储目录切换（需无运行任务）；标准启动方式自动重启并恢复连接，响应包含 `autoRestart` |
 | GET | `/events` | SSE 订阅（支持 `session_id`、`Last-Event-ID`/`seq` 重放） |
 
 ### 2.2 Provider 与模型

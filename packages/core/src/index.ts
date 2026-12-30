@@ -18,6 +18,7 @@ export interface StorageMigrateApiModel {
   storageDir: string;
   previousStorageDir: string;
   restartRequired: boolean;
+  autoRestart?: boolean;
   warning: string | null;
 }
 

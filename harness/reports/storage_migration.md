@@ -7,7 +7,7 @@
 - 在 `runtime/src/freestudio_runtime/storage_migration.py` 实现单一存储根目录迁移服务。
 - 新增 authenticated API：`POST /api/v1/storage/migrate`。
 - 在左侧导航新增独立的“存储与安全”入口，用于查看当前目录并通过可视化文件系统选择空目录；与“浏览器”按钮并存，不互相替换。不提供目标路径输入框或非空策略下拉框，非空选择会提示重新选择；已实际点击验证面板和空目录选择流程。已删除的初始路径会自动回退到主目录，避免选择器锁死。
-- 迁移成功后返回 `restartRequired: true`，前端提示用户重启 runtime；不假装当前进程已经完成热切换。
+- 迁移成功后返回 `restartRequired: true` 和 `autoRestart`。标准 `freestudio-runtime serve` 启动方式由监督进程托管子进程：响应发送后自动重启，并重新加载新存储目录；前端显示迁移、重启和 reconnect 状态，不要求用户手动重启。若重启请求失败，响应带可见 warning 且 `autoRestart: false`。
 
 ## 安全与可靠性
 
@@ -30,11 +30,11 @@
 }
 ```
 
-`nonempty` 也可为 `unique_subdirectory`。响应包含 `storageDir`、`previousStorageDir`、`restartRequired` 和可选 `warning`。
+`nonempty` 也可为 `unique_subdirectory`。响应包含 `storageDir`、`previousStorageDir`、`restartRequired`、`autoRestart` 和可选 `warning`。`autoRestart: true` 表示已经安排自动重启；前端会读取最新连接配置，确认新 runtime 已加载目标目录后恢复连接。
 
 ## 验证
 
 - `runtime/tests/test_storage_migration.py` 覆盖同文件系统迁移、跨文件系统复制、非空目标、重叠路径、运行中拦截、文件锁竞争、指针失败回滚及 API 契约。
 - `packages/core/tests/core.test.ts` 覆盖 storage 查询和迁移请求。
 - `apps/web/tests/storageSettings.test.ts` 覆盖设置页入口和迁移 UI 契约。
-- 当前验证结果：后端 86 passed，前端 lint/typecheck/test/build 全绿。
+- 当前验证结果：后端 95 passed，前端 lint/typecheck/test/build 全绿；独立临时 HOME/端口的真实迁移、自动重启和完整 Web UI reconnect 已验证，当前实际存储未再次迁移。
