@@ -29,6 +29,8 @@ const DEFAULT_PARTS: CronParts = {
   weekday: "*",
 };
 
+const NEW_SESSION = "__new__";
+
 function errorText(caught: unknown): string {
   return caught instanceof Error ? caught.message : String(caught);
 }
@@ -37,7 +39,6 @@ export function SchedulesPanel({
   client,
   agents,
   activeAgentId,
-  activeSessionId,
 }: SchedulesPanelProps): ReactElement {
   const mainAgents = agents.filter((agent) => agent.type === "main");
   const [agentId, setAgentId] = useState(() => {
@@ -45,7 +46,7 @@ export function SchedulesPanel({
     return initial?.id ?? "";
   });
   const [sessions, setSessions] = useState<SessionApiModel[]>([]);
-  const [sessionId, setSessionId] = useState("");
+  const [sessionId, setSessionId] = useState(NEW_SESSION);
   const [schedules, setSchedules] = useState<ScheduleApiModel[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -77,7 +78,7 @@ export function SchedulesPanel({
     if (!agentId) {
       setSchedules([]);
       setSessions([]);
-      setSessionId("");
+      setSessionId(NEW_SESSION);
       setLoading(false);
       return;
     }
@@ -91,19 +92,17 @@ export function SchedulesPanel({
       setSchedules(scheduleList);
       const mainSessions = sessionList.filter((session) => !session.subagent_type);
       setSessions(mainSessions);
-      setSessionId((current) => {
-        if (current && mainSessions.some((session) => session.id === current)) {
-          return current;
-        }
-        const active = mainSessions.find((session) => session.id === activeSessionId);
-        return active?.id ?? mainSessions[0]?.id ?? "";
-      });
+      setSessionId((current) =>
+        current === NEW_SESSION || mainSessions.some((session) => session.id === current)
+          ? current
+          : NEW_SESSION,
+      );
     } catch (caught) {
       setError(errorText(caught));
     } finally {
       setLoading(false);
     }
-  }, [activeSessionId, agentId, client]);
+  }, [agentId, client]);
 
   useEffect(() => {
     void loadSchedules();
@@ -117,7 +116,7 @@ export function SchedulesPanel({
 
   function changeAgent(nextAgentId: string): void {
     setAgentId(nextAgentId);
-    setSessionId("");
+    setSessionId(NEW_SESSION);
     setSessions([]);
     setParts(DEFAULT_PARTS);
     setPrompt("");
@@ -126,6 +125,7 @@ export function SchedulesPanel({
   }
 
   function resetForm(): void {
+    setSessionId(NEW_SESSION);
     setParts(DEFAULT_PARTS);
     setPrompt("");
     setPreview(null);
@@ -161,15 +161,26 @@ export function SchedulesPanel({
     setMessage(null);
     setError(null);
     try {
+      let targetSessionId = sessionId;
+      if (sessionId === NEW_SESSION) {
+        const created = await client.createSession(agentId, {
+          title: `定时任务 · ${new Date().toLocaleString("zh-CN", { hour12: false })}`,
+        });
+        targetSessionId = created.id;
+      }
       await client.createSchedule({
         agent_id: agentId,
-        session_id: sessionId,
+        session_id: targetSessionId,
         cron,
         timezone: timezone || null,
         prompt,
         enabled: true,
       });
-      setMessage("定时任务已创建并默认启用");
+      setMessage(
+        sessionId === NEW_SESSION
+          ? "已新建主会话并创建定时任务（默认启用）"
+          : "定时任务已创建并默认启用",
+      );
       resetForm();
       await loadSchedules();
     } catch (caught) {
@@ -220,6 +231,7 @@ export function SchedulesPanel({
         <label className="hint">
           主会话
           <select value={sessionId} onChange={(event) => setSessionId(event.target.value)}>
+            <option value={NEW_SESSION}>新建会话</option>
             {sessions.map((session) => (
               <option key={session.id} value={session.id}>
                 {session.title || session.id}
@@ -229,8 +241,8 @@ export function SchedulesPanel({
         </label>
       </div>
       {mainAgents.length === 0 ? <p className="hint">请先创建 main Agent。</p> : null}
-      {agentId && sessions.length === 0 ? (
-        <p className="hint">请先为该 Agent 创建主会话，定时任务必须指定会话。</p>
+      {agentId && sessionId === NEW_SESSION ? (
+        <p className="hint">选择“新建会话”时，创建任务会为该 main Agent 新建主会话并绑定其 ID。</p>
       ) : null}
 
       {agentId ? (
@@ -279,7 +291,7 @@ export function SchedulesPanel({
                 <button type="button" className="secondary" onClick={() => void previewNext()}>
                   预览下次触发
                 </button>
-                <button type="submit" disabled={saving || !sessionId}>
+                <button type="submit" disabled={saving || !agentId || !sessionId}>
                   {saving ? "创建中..." : "创建定时任务"}
                 </button>
               </div>
@@ -293,33 +305,37 @@ export function SchedulesPanel({
             <div className="schedule-list">
               {loading ? <p className="hint">正在读取任务...</p> : null}
               {!loading && schedules.length === 0 ? <p className="hint">暂无定时任务</p> : null}
-              {schedules.map((schedule) => (
-                <div key={schedule.id} className="schedule-item">
-                  <strong>{schedule.cron} · {schedule.timezone}</strong>
-                  <div className="schedule-metadata">
-                    <p><span>Agent ID</span><code>{schedule.agent_id}</code></p>
-                    <p>
-                      <span>Session ID</span>
-                      <code>
-                        {sessions.find((session) => session.id === schedule.session_id)?.title ??
-                          schedule.session_id}
-                      </code>
-                    </p>
-                    <p><span>Prompt</span><span>{schedule.prompt}</span></p>
+              {schedules.map((schedule) => {
+                const sessionTitle = sessions.find(
+                  (session) => session.id === schedule.session_id,
+                )?.title;
+                return (
+                  <div key={schedule.id} className="schedule-item">
+                    <strong>{schedule.cron} · {schedule.timezone}</strong>
+                    <div className="schedule-metadata">
+                      <p><span>Agent ID</span><code>{schedule.agent_id}</code></p>
+                      <p>
+                        <span>Session ID</span>
+                        <code>
+                          {sessionTitle ? `${schedule.session_id} · ${sessionTitle}` : schedule.session_id}
+                        </code>
+                      </p>
+                      <p><span>Prompt</span><span>{schedule.prompt}</span></p>
+                    </div>
+                    <small>
+                      下次：{schedule.next_run_at ?? "无"} · 状态：{schedule.last_status ?? "未运行"}
+                    </small>
+                    <div className="modal-actions">
+                      <button type="button" className="secondary" onClick={() => void toggle(schedule)}>
+                        {schedule.enabled ? "关闭" : "启用"}
+                      </button>
+                      <button type="button" className="danger" onClick={() => void remove(schedule)}>
+                        删除
+                      </button>
+                    </div>
                   </div>
-                  <small>
-                    下次：{schedule.next_run_at ?? "无"} · 状态：{schedule.last_status ?? "未运行"}
-                  </small>
-                  <div className="modal-actions">
-                    <button type="button" className="secondary" onClick={() => void toggle(schedule)}>
-                      {schedule.enabled ? "关闭" : "启用"}
-                    </button>
-                    <button type="button" className="danger" onClick={() => void remove(schedule)}>
-                      删除
-                    </button>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </section>
         </>

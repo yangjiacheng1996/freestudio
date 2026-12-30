@@ -19,7 +19,7 @@
 - `GET/POST /api/v1/schedules`
 - `POST /api/v1/schedules/preview`
 - `GET/PATCH/DELETE /api/v1/schedules/{schedule_id}`，删除必须 `confirmed: true`。
-- Web 新增“定时任务”入口，主 Agent 和主会话选择器并列各占一半；新建区默认启用，不提供启用 Checkbox；已有任务区分离展示只读四元组信息，仅支持删除和“关闭/启用”临时开关，不提供编辑。
+- Web 新增“定时任务”入口，主 Agent 和主会话选择器并列各占一半；主会话下拉框默认提供“新建会话”选项，用户显式选择时先为该 main Agent 新建主会话，再将新会话 ID 写入定时任务四元组；也可选择已有主会话。新建区默认启用，不提供启用 Checkbox；已有任务区分离展示只读四元组信息，仅支持删除和“关闭/启用”临时开关，不提供编辑。
 - SCH-02 才负责 runtime 实际调度、missed 处理和失败重试，当前不假装任务已经被执行。
 
 ## 验证
