@@ -54,7 +54,11 @@
 |---|---|---|
 | GET | `/health` | 鉴权后返回 `{status:"ok", version, protocolVersion, instanceId}`，前端用于确认连接实例 |
 | GET | `/storage` | 当前存储目录、schemaVersion、锁状态 |
-| POST | `/storage/migrate` | 触发/确认存储目录切换（需无运行任务） |
+| POST | `/storage/migrate` | 触发/确认存储目录切换（需无运行任务）；标准启动方式自动重启并恢复连接，响应包含 `autoRestart` |
+| GET/PATCH | `/storage/cleanup` | 读取/更新缓存、临时文件和日志清理配置 |
+| POST | `/storage/cleanup/run` | 显式确认后执行清理；未确认返回 409 |
+| GET | `/storage/cleanup/audit` | 审计日志敏感信息，只返回位置不返回凭据 |
+| GET | `/credentials/status` | 返回 OS/local 存储模式、旧密文和潜在明文审计，不返回凭据 |
 | GET | `/events` | SSE 订阅（支持 `session_id`、`Last-Event-ID`/`seq` 重放） |
 
 ### 2.2 Provider 与模型

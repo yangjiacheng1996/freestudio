@@ -5,10 +5,10 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, Query, Request, Response, status
 from fastapi.exceptions import RequestValidationError
@@ -17,13 +17,20 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from . import LOCKED_FREECHAIN_VERSION, __version__
 from .agent_io import AgentIOService
 from .agents import AgentService
+from .cleanup import CleanupManager
 from .clipboard import LocalClipboard
-from .config import StoragePaths, ensure_storage, pointer_path, update_runtime_endpoint
+from .config import (
+    StorageConfigError,
+    StoragePaths,
+    ensure_storage,
+    pointer_path,
+    update_runtime_endpoint,
+)
+from .credential_audit import audit_credentials
 from .credentials import CredentialCipher
-from .db import Database
 from .errors import ApiError
 from .instance import InstanceIdentity, load_or_create_instance
-from .providers import ProviderService
+from .providers import ProviderService, migrate_plaintext_headers
 from .runner import AgentRunner
 from .schemas import (
     AgentCloneIn,
@@ -36,11 +43,17 @@ from .schemas import (
     AgentOut,
     AgentToolsOut,
     AgentUpdate,
+    CleanupAuditOut,
+    CleanupConfigOut,
+    CleanupConfigUpdateIn,
+    CleanupRunIn,
+    CleanupRunOut,
     ClipboardWriteIn,
     ClipboardWriteOut,
     ContextCompactIn,
     ContextCompactOut,
     ContextUsageOut,
+    CredentialAuditOut,
     CustomToolFileIn,
     CustomToolTrustIn,
     DirectoryListingOut,
@@ -76,6 +89,8 @@ from .schemas import (
     SkillsOut,
     SkillsUpdateIn,
     SkillUpsertIn,
+    StorageMigrateIn,
+    StorageMigrateOut,
     StorageOut,
     SubagentSessionOut,
     TemplateForkIn,
@@ -94,6 +109,8 @@ from .security import (
     is_allowed_origin,
     origin_rejected_error,
 )
+from .storage_lifecycle import StorageLifecycle
+from .storage_migration import StorageMigrationService
 
 PROTOCOL_VERSION = 1
 
@@ -140,39 +157,70 @@ def create_app(
     storage_root: Path | None = None,
     runtime_host: str | None = None,
     runtime_port: int | None = None,
+    on_storage_migrated: Callable[[], None] | None = None,
 ) -> FastAPI:
     home_dir = (home or Path.home()).expanduser()
     paths: StoragePaths = ensure_storage(home_dir, override_root=storage_root)
     identity: InstanceIdentity = load_or_create_instance(home_dir)
     if runtime_port is not None:
         update_runtime_endpoint(home_dir, runtime_host or "127.0.0.1", runtime_port)
-    db = Database(paths.db_path)
-    db.migrate()
+    lifecycle = StorageLifecycle(paths)
+    db = lifecycle.open_database()
     cipher = CredentialCipher(identity.token)
+    migrate_plaintext_headers(db, cipher, backup=lifecycle.create_backup)
     providers = ProviderService(db, cipher)
     agents = AgentService(db, paths, cipher)
     agents.seed_builtin_templates()
     agent_io = AgentIOService(db, paths, agents)
     runner = AgentRunner(db, paths, agents, providers)
+    cleanup = CleanupManager(paths)
+
+    def ensure_storage_idle() -> None:
+        with db.connection() as conn:
+            busy_session = conn.execute(
+                "SELECT 1 FROM sessions WHERE status IN ('running', 'waiting_input', 'queued') "
+                "LIMIT 1"
+            ).fetchone()
+            busy_run = conn.execute(
+                "SELECT 1 FROM runs WHERE status IN ('queued', 'running') "
+                "AND reverted_at IS NULL LIMIT 1"
+            ).fetchone()
+        if busy_session is not None or busy_run is not None:
+            raise ApiError(
+                code="storage.agent_busy",
+                message="存在运行中或等待审批的会话，请等待任务空闲后再迁移存储目录",
+                status_code=409,
+            )
+
+    storage_migration = StorageMigrationService(home_dir, paths.root, ensure_storage_idle)
     auth_guard = AuthGuard(instance_id=identity.instance_id, token=identity.token)
     clipboard_service = LocalClipboard()
     pointer = pointer_path(home_dir)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        yield
-        clipboard_service.close()
-        runner.close()
-        db.close()
+        try:
+            cleanup.run()
+            cleanup.start()
+            yield
+        finally:
+            cleanup.close()
+            clipboard_service.close()
+            runner.close()
+            db.close()
 
     app = FastAPI(title="freestudio runtime", version=__version__, lifespan=lifespan)
     app.state.db = db
     app.state.identity = identity
+    app.state.credential_cipher = cipher
     app.state.storage_paths = paths
+    app.state.storage_lifecycle = lifecycle
+    app.state.cleanup = cleanup
     app.state.providers = providers
     app.state.agents = agents
     app.state.agent_io = agent_io
     app.state.runner = runner
+    app.state.storage_migration = storage_migration
     app.state.clipboard = clipboard_service
     app.state.auth_guard = auth_guard
 
@@ -257,6 +305,81 @@ def create_app(
             pointerFile=str(pointer),
             schemaVersion=db.schema_version(),
         )
+
+    @app.get(
+        "/api/v1/credentials/status",
+        response_model=CredentialAuditOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def credential_status(request: Request) -> dict[str, Any]:
+        return audit_credentials(
+            request.app.state.db,
+            request.app.state.storage_paths,
+            request.app.state.credential_cipher,
+        )
+
+    @app.get(
+        "/api/v1/storage/cleanup",
+        response_model=CleanupConfigOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def cleanup_config(request: Request) -> dict[str, Any]:
+        return request.app.state.cleanup.config.to_mapping()
+
+    @app.patch(
+        "/api/v1/storage/cleanup",
+        response_model=CleanupConfigOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def update_cleanup_config(request: Request, payload: CleanupConfigUpdateIn) -> dict[str, Any]:
+        try:
+            config = request.app.state.cleanup.update(payload.model_dump(exclude_unset=True))
+        except StorageConfigError as exc:
+            raise ApiError(
+                code="storage.cleanup_config_invalid", message=str(exc), status_code=422
+            ) from exc
+        return config.to_mapping()
+
+    @app.post(
+        "/api/v1/storage/cleanup/run",
+        response_model=CleanupRunOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def run_cleanup(request: Request, payload: CleanupRunIn) -> dict[str, int]:
+        if not payload.confirmed:
+            raise ApiError(
+                code="storage.cleanup_confirmation_required",
+                message="手动清理会删除过期缓存、临时文件和轮转日志，需要显式确认",
+                status_code=409,
+                hint="请在界面确认后重试；自动启动清理不受此手动确认限制。",
+            )
+        return request.app.state.cleanup.run(force=True)
+
+    @app.get(
+        "/api/v1/storage/cleanup/audit",
+        response_model=CleanupAuditOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def audit_cleanup_logs(request: Request) -> dict[str, Any]:
+        return request.app.state.cleanup.audit_logs()
+
+    @app.post(
+        "/api/v1/storage/migrate",
+        response_model=StorageMigrateOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def migrate_storage(request: Request, payload: StorageMigrateIn) -> dict[str, Any]:
+        service: StorageMigrationService = request.app.state.storage_migration
+        result = service.migrate(payload.path, payload.nonempty)
+        result["autoRestart"] = on_storage_migrated is not None
+        if on_storage_migrated is not None:
+            try:
+                on_storage_migrated()
+            except Exception as exc:
+                result["autoRestart"] = False
+                error_type = type(exc).__name__
+                result["warning"] = f"存储目录已迁移，但自动重启请求失败：{error_type}: {exc}"
+        return result
 
     @app.get(
         "/api/v1/providers",

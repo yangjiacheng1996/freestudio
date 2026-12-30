@@ -321,7 +321,7 @@ class AgentRunner:
     def _default_model_factory(
         self, agent_config: dict[str, Any], provider_row: Any, model_row: Any
     ) -> BaseChatModel:
-        headers = json.loads(provider_row["headers_json"]) or {}
+        headers = self.providers.request_headers(provider_row)
         extra_params = json.loads(provider_row["extra_params_json"]) or {}
         protected = {"model", "api_key", "base_url", "headers"}
         request_defaults = {

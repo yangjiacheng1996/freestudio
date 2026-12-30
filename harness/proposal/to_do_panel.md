@@ -143,23 +143,23 @@
 
 ### STOR-01 存储目录迁移与切换
 - 条款：41
-- 状态：未开始（现有指针文件与默认目录）
-- 说明：迁移 API/UI、目标路径可写与空间检查、禁止迁入当前目录、运行中任务检查与存储锁、跨文件系统复制校验回滚、原子更新 `~/.freestudio.toml`。
+- 状态：待验收
+- 说明：已实现迁移 API/UI、左侧独立“存储与安全”导航入口、可视化选择空目录（支持隐藏目录和非空重新选择）、目标路径可写与空间检查、禁止与当前目录重叠、运行中任务检查与存储锁、跨文件系统复制校验回滚、原子更新 `~/.freestudio.toml`；标准启动方式自动重启 runtime 并由 Web 自动 reconnect，界面显示迁移/重启/完成状态。详见 `runtime/src/freestudio_runtime/storage_migration.py`、`runtime/src/freestudio_runtime/__main__.py`、`runtime/tests/test_storage_migration.py` 和 `harness/reports/storage_migration.md`；待人类确认实际迁移及自动重启验收。
 
 ### STOR-02 根清单、升级备份与损坏恢复
 - 条款：42、47
-- 状态：部分实现（数据库 schemaVersion 有，根清单缺失）
-- 说明：存储根目录 `schemaVersion` 清单文件；数据库升级前备份/失败回滚；更高版本拒绝写入；损坏检测与恢复指引。
+- 状态：已实现，待人类验收
+- 说明：存储根目录 `manifest.json` 与数据库 schemaVersion 一致；启动时版本检查、升级前 SQLite 备份、单事务顺序迁移和失败回滚；高版本拒绝写入；损坏检测及最新备份恢复指引。详见 `runtime/src/freestudio_runtime/storage_lifecycle.py`、`runtime/tests/test_storage_lifecycle.py` 和 `harness/reports/storage_lifecycle.md`。
 
 ### CLEAN-01 缓存/临时文件清理策略
 - 条款：50
-- 状态：部分实现（目录与日志滚动已有）
-- 说明：`cache/`、`tmp/` 自动清理策略与配置；日志敏感信息审计完善。
+- 状态：已实现，待人类验收
+- 说明：`config/cleanup.json` 可配置缓存/临时文件/日志保留策略，启动和周期清理、保护活动文件和软链接安全、错误可观测；手动清理需显式确认；新日志脱敏和历史日志审计不泄露凭据。详见 `runtime/src/freestudio_runtime/cleanup.py`、`log_security.py`、`runtime/tests/test_cleanup.py` 和 `harness/reports/cleanup.md`。
 
 ### CRED-01 凭据安全存储与 `freestudio auth`
 - 条款：49、17
-- 状态：部分实现（当前本地 Fernet 加密存储）
-- 说明：优先系统安全存储/等效加密、`freestudio auth` 添加密钥命令、脱敏导出与审计。
+- 状态：已实现，待人类验收
+- 说明：OS keychain 随机密钥优先（Linux/macOS/Windows），本地 Fernet 回退并明确警告；旧密文兼容及 OS 读取重加密；Provider api_key/敏感请求头加密和界面掩码；`freestudio auth add/list/remove/status`、JSON/human 输出、稳定退出码及凭据审计 API/页面。详见 `runtime/src/freestudio_runtime/credentials.py`、`os_credentials.py`、`credential_audit.py` 和 `harness/reports/credentials.md`。
 
 ---
 
