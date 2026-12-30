@@ -27,7 +27,19 @@ export function StorageDirectoryPicker({
       const result = await client.listDirectories(path);
       setListing(result);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
+      const message = caught instanceof Error ? caught.message : String(caught);
+      if (path) {
+        try {
+          const home = await client.listDirectories();
+          setListing(home);
+          setError(`${message}；已返回主目录，请重新选择。`);
+        } catch (homeCaught) {
+          const homeMessage = homeCaught instanceof Error ? homeCaught.message : String(homeCaught);
+          setError(`${message}；也无法读取主目录：${homeMessage}`);
+        }
+      } else {
+        setError(message);
+      }
     } finally {
       setLoading(false);
     }
@@ -61,12 +73,7 @@ export function StorageDirectoryPicker({
           >
             上一级
           </button>
-          <button
-            type="button"
-            className="secondary"
-            disabled={!listing?.home || loading}
-            onClick={() => listing?.home && void load(listing.home)}
-          >
+          <button type="button" className="secondary" disabled={loading} onClick={() => void load()}>
             主目录
           </button>
           <span className="directory-picker-current">{listing?.path ?? "..."}</span>

@@ -15,6 +15,8 @@ describe("storage settings entry", () => {
     expect(panel).not.toContain("<select");
     expect(panel).not.toContain('type="text"');
     expect(picker).toContain("is_empty");
+    expect(picker).toContain("已返回主目录");
+    expect(picker).toContain("onClick={() => void load()}");
     expect(picker).not.toContain("directory-picker-path");
   });
 });
