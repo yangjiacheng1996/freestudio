@@ -182,6 +182,10 @@ class ElectronBrowserHost:
             raise ToolException(f"Electron 浏览器操作失败: {message}")
         return payload.get("result")
 
+    def protected_paths(self) -> tuple[Path, ...]:
+        with self._lock:
+            return (self._ready_path,) if self._ready_path is not None else ()
+
     def close(self) -> None:
         with self._lock:
             self._stop_locked()
