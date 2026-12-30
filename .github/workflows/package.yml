@@ -46,3 +46,44 @@ jobs:
             apps/desktop/release/*.exe
             apps/desktop/release/*.yml
           if-no-files-found: error
+
+  package-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Enable pnpm via corepack
+        run: corepack enable
+
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v7
+
+      - name: Prepare self-contained Python runtime
+        shell: bash
+        run: ./scripts/prepare-linux-runtime.sh
+
+      - name: Install RPM build tool
+        run: sudo apt-get update && sudo apt-get install -y rpm
+
+      - name: Build web and desktop
+        run: pnpm build
+
+      - name: Build Linux deb and rpm packages
+        run: pnpm --filter @freestudio/desktop package:linux
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: freestudio-linux
+          path: |
+            apps/desktop/release/*.deb
+            apps/desktop/release/*.rpm
+            apps/desktop/release/*.yml
+          if-no-files-found: error

@@ -65,19 +65,6 @@ class StorageOut(ApiModel):
     schemaVersion: int
 
 
-class StorageMigrateIn(ApiModel):
-    path: str = Field(min_length=1, max_length=4096)
-    nonempty: Literal["reject", "unique_subdirectory"] = "reject"
-
-
-class StorageMigrateOut(ApiModel):
-    storageDir: str
-    previousStorageDir: str
-    restartRequired: bool
-    autoRestart: bool = False
-    warning: str | None = None
-
-
 class CleanupConfigOut(ApiModel):
     schemaVersion: int
     enabled: bool
@@ -134,6 +121,48 @@ class CredentialAuditOut(ApiModel):
     plaintextHeaders: int
     plaintextFiles: int
     locations: list[CredentialLocationOut]
+
+
+class BrowserPairingOut(ApiModel):
+    sessionId: str
+    browserInstanceId: str
+    code: str
+    bridgeUrl: str
+
+
+class BrowserEnsureOut(ApiModel):
+    sessionId: str
+    browserInstanceId: str
+    status: Literal["electron", "extension"]
+
+
+class BrowserPairIn(ApiModel):
+    code: str = Field(min_length=1, max_length=64)
+
+
+class BrowserPollIn(ApiModel):
+    clientId: str = Field(min_length=1, max_length=256)
+
+
+class BrowserResultIn(ApiModel):
+    id: str = Field(min_length=1, max_length=256)
+    ok: bool
+    result: Any = None
+    error: str | None = None
+    sessionId: str | None = None
+
+
+class StorageMigrateIn(ApiModel):
+    path: str = Field(min_length=1, max_length=4096)
+    nonempty: Literal["reject", "unique_subdirectory"] = "reject"
+
+
+class StorageMigrateOut(ApiModel):
+    storageDir: str
+    previousStorageDir: str
+    restartRequired: bool
+    autoRestart: bool = False
+    warning: str | None = None
 
 
 class ProviderCreate(ApiModel):

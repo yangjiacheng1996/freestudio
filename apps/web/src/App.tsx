@@ -231,7 +231,7 @@ function formatTokenCount(value: number): string {
 
 const CONTEXT_BREAKDOWN_META: Array<{ key: string; label: string; colorClass: string }> = [
   { key: "system", label: "系统提示词", colorClass: "system" },
-  { key: "tools", label: "工具定义", colorClass: "tools" },
+  { key: "tools", label: "工具说明书", colorClass: "tools" },
   { key: "user", label: "用户消息", colorClass: "user" },
   { key: "assistant", label: "助手回复", colorClass: "assistant" },
   { key: "tool_outputs", label: "工具输出", colorClass: "tool-outputs" },
@@ -1137,6 +1137,22 @@ export function App(): ReactElement {
     runActivity?.phase,
   ]);
 
+  async function ensureBrowser(): Promise<void> {
+    if (!client || !activeSessionId) {
+      useAppStore.setState({
+        alertMessage: "请先连接 runtime 并选择或创建一个会话。",
+      });
+      return;
+    }
+    try {
+      await client.ensureBrowser(activeSessionId);
+    } catch (error) {
+      useAppStore.setState({
+        alertMessage: `无法自动启动当前会话的 Chromium：${error instanceof Error ? error.message : String(error)}`,
+      });
+    }
+  }
+
   async function handleStorageMigrated(result: StorageMigrateApiModel): Promise<void> {
     let lastError: unknown = null;
     for (let attempt = 0; attempt < 60; attempt += 1) {
@@ -1580,15 +1596,14 @@ export function App(): ReactElement {
           >
             模型管理
           </button>
-          {window.freestudio?.openBrowser ? (
-            <button
-              type="button"
-              className="nav-button"
-              onClick={() => void window.freestudio?.openBrowser?.()}
-            >
-              浏览器
-            </button>
-          ) : null}
+          <button
+            type="button"
+            className="nav-button"
+            title="自动启动当前会话 Chromium"
+            onClick={() => void ensureBrowser()}
+          >
+            浏览器
+          </button>
           <button
             type="button"
             className={activeView === "storage" ? "nav-button active" : "nav-button"}

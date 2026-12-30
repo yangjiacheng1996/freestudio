@@ -133,10 +133,12 @@ def _serve_child(args: argparse.Namespace, restart_file: Path | None) -> int:
         timer.start()
 
     try:
+        bridge_host = "127.0.0.1" if args.host in {"0.0.0.0", "::"} else args.host
         app = create_app(
             storage_root=args.storage_dir,
             runtime_host=args.host,
             runtime_port=bound_port,
+            browser_bridge_url=f"http://{bridge_host}:{bound_port}",
             on_storage_migrated=request_restart if restart_file is not None else None,
         )
         _configure_file_logging(

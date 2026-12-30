@@ -1,0 +1,64 @@
+from __future__ import annotations
+
+import sys
+import textwrap
+from pathlib import Path
+
+from freestudio_runtime.electron_host import ElectronBrowserHost
+
+
+def test_electron_host_automatically_starts_calls_and_closes(tmp_path: Path) -> None:
+    script = tmp_path / "fake_electron_host.py"
+    script.write_text(
+        textwrap.dedent(
+            """
+            import json
+            import os
+            from http.server import BaseHTTPRequestHandler, HTTPServer
+            from pathlib import Path
+
+            class Handler(BaseHTTPRequestHandler):
+                def do_POST(self):
+                    length = int(self.headers.get("Content-Length", "0"))
+                    payload = json.loads(self.rfile.read(length))
+                    body = json.dumps({
+                        "ok": True,
+                        "result": {
+                            "action": payload["action"],
+                            "sessionId": payload["params"]["sessionId"],
+                        },
+                    }).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+                def log_message(self, *args):
+                    pass
+
+            server = HTTPServer(("127.0.0.1", 0), Handler)
+            Path(os.environ["FREESTUDIO_BROWSER_HOST_READY"]).write_text(
+                json.dumps({"port": server.server_address[1]}), encoding="utf-8"
+            )
+            server.serve_forever()
+            """
+        ),
+        encoding="utf-8",
+    )
+    host = ElectronBrowserHost(
+        tmp_path,
+        electron_bin=sys.executable,
+        entry=str(script),
+        startup_timeout_seconds=5,
+    )
+    try:
+        result = host.call("open", {"url": "http://127.0.0.1:5173"}, session_id="ses_a")
+        assert result["action"] == "open"
+        assert result["sessionId"] == "ses_a"
+        port = host._port
+        host.ensure_started()
+        assert host._port == port
+    finally:
+        host.close()
+    assert host._process is None

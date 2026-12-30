@@ -42,7 +42,7 @@ from freegraph.contracts import GraphInterrupt, ParentCommand, RemoveMessage
 from freegraph.persistence import SqliteSaver, TypeCodec
 
 from .agents import AgentService
-from .browser import make_browser_tools
+from .browser import BrowserExtensionService, make_browser_tools
 from .cancellation import CancellationMiddleware, RunCancelled
 from .config import StoragePaths
 from .context import (
@@ -55,6 +55,7 @@ from .context import (
     scale_breakdown,
 )
 from .db import Database
+from .electron_host import ElectronBrowserHost
 from .errors import ApiError
 from .extensions import build_custom_tools, build_mcp_tools, build_skills_middleware
 from .permissions import (
@@ -209,11 +210,16 @@ class AgentRunner:
         paths: StoragePaths,
         agents: AgentService,
         providers: ProviderService,
+        *,
+        browser_extensions: BrowserExtensionService | None = None,
+        electron_host: ElectronBrowserHost | None = None,
     ) -> None:
         self.db = db
         self.paths = paths
         self.agents = agents
         self.providers = providers
+        self.browser_extensions = browser_extensions
+        self.electron_host = electron_host
         self._checkpoint_conn = sqlite3.connect(str(db.path), check_same_thread=False)
         saver = SqliteSaver(self._checkpoint_conn).with_registered_types(
             (
@@ -796,7 +802,16 @@ class AgentRunner:
                 "Subagents run in background child sessions and report back automatically "
                 'with a <background-result kind="subagent"> message; do not poll them.'
             )
-        tools = make_browser_tools(workspace) if tool_calling_enabled else []
+        tools = (
+            make_browser_tools(
+                workspace,
+                session_id=session_id,
+                extension_service=self.browser_extensions,
+                electron_host=self.electron_host,
+            )
+            if tool_calling_enabled
+            else []
+        )
         extension_sources: dict[str, str] = {}
         mcp_closers: list[Any] = []
         extension_errors: list[str] = []
