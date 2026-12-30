@@ -1,0 +1,30 @@
+# SCH-01 定时任务数据模型、API 与可视化编辑器
+
+> 日期：2026-12-30。状态：已实现，待人类验收。对应宪法条款 76、78、79。
+
+## 数据模型与约束
+
+- 数据库升级到 `schemaVersion 6`，保留现有 `schedules` 表并增加 `idx_schedules_agent`。
+- 新增 insert/update trigger：只有 `agents.type = 'main'` 的 Agent 才能创建或重新绑定定时任务；将已有任务的 Agent 转为 sub 也会被 trigger 拒绝。
+- 定时任务保存 `cron - 主 Agent ID - prompt - timezone`，并维护 `enabled`、`next_run_at`、`last_run_at`、`last_status`。
+
+## cron 与预览
+
+- 严格支持 Linux 五段式 `分 时 日 月 星期`，支持 `*`、列表、范围和 step；不支持秒级、interval、`@daily`、`L/W/#/H` 等扩展语法。
+- 支持月 names 和 weekday names， weekday 0/7 均表示周日；day-of-month 与 day-of-week 同时限制时采用标准 OR 语义。
+- 时区默认使用系统本地时区，也可显式指定 IANA 时区；下次触发时间按该时区计算，合法但十年内无 occurrence 时返回 null。
+
+## API 与 UI
+
+- `GET/POST /api/v1/schedules`
+- `POST /api/v1/schedules/preview`
+- `GET/PATCH/DELETE /api/v1/schedules/{schedule_id}`，删除必须 `confirmed: true`。
+- Web 新增“定时任务”入口，仅显示和选择 main Agent；提供五字段 cron 编辑器、时区、提示词、启用状态、下次触发预览、编辑/停用/删除。
+- SCH-02 才负责 runtime 实际调度、missed 处理和失败重试，当前不假装任务已经被执行。
+
+## 验证
+
+- `runtime/tests/test_scheduler.py` 覆盖 cron 解析/下一触发、无效语法、主 Agent API 与 DB trigger、CRUD、预览和删除确认。
+- `apps/web/tests/schedulesPanel.test.ts` 和 Core 契约测试覆盖页面入口及请求。
+- 独立临时 runtime + main Agent 的浏览器验证通过：选择 main Agent、cron 预览、创建任务、列表展示和确认删除。
+- 当前验证：Python **81 passed**、Core **10 passed**、Web **27 passed**，lint/typecheck/build 全绿。

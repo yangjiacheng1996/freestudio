@@ -25,6 +25,7 @@ from .errors import ApiError
 from .instance import InstanceIdentity, load_or_create_instance
 from .providers import ProviderService
 from .runner import AgentRunner
+from .scheduler import ScheduleService
 from .schemas import (
     AgentCloneIn,
     AgentCreate,
@@ -65,6 +66,12 @@ from .schemas import (
     ProviderTestOut,
     ProviderUpdate,
     ReasoningEffortsOut,
+    ScheduleCreate,
+    ScheduleDeleteIn,
+    ScheduleOut,
+    SchedulePreviewIn,
+    SchedulePreviewOut,
+    ScheduleUpdateIn,
     SessionCreate,
     SessionInterruptOut,
     SessionModelInfoOut,
@@ -152,6 +159,7 @@ def create_app(
     providers = ProviderService(db, cipher)
     agents = AgentService(db, paths, cipher)
     agents.seed_builtin_templates()
+    schedule_service = ScheduleService(db, agents)
     agent_io = AgentIOService(db, paths, agents)
     runner = AgentRunner(db, paths, agents, providers)
     auth_guard = AuthGuard(instance_id=identity.instance_id, token=identity.token)
@@ -171,6 +179,7 @@ def create_app(
     app.state.storage_paths = paths
     app.state.providers = providers
     app.state.agents = agents
+    app.state.schedule_service = schedule_service
     app.state.agent_io = agent_io
     app.state.runner = runner
     app.state.clipboard = clipboard_service
@@ -824,6 +833,62 @@ def create_app(
     )
     def delete_agent(agent_id: str, agent_service: AgentServiceDep) -> Response:
         agent_service.delete_agent(agent_id)
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    @app.get(
+        "/api/v1/schedules",
+        response_model=list[ScheduleOut],
+        dependencies=[Depends(_require_auth)],
+    )
+    def list_schedules(
+        request: Request, agent_id: Annotated[str | None, Query()] = None
+    ) -> list[ScheduleOut]:
+        return request.app.state.schedule_service.list(agent_id)
+
+    @app.post(
+        "/api/v1/schedules",
+        response_model=ScheduleOut,
+        status_code=status.HTTP_201_CREATED,
+        dependencies=[Depends(_require_auth)],
+    )
+    def create_schedule(request: Request, payload: ScheduleCreate) -> ScheduleOut:
+        return request.app.state.schedule_service.create(payload)
+
+    @app.post(
+        "/api/v1/schedules/preview",
+        response_model=SchedulePreviewOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def preview_schedule(request: Request, payload: SchedulePreviewIn) -> SchedulePreviewOut:
+        return SchedulePreviewOut(
+            next_run_at=request.app.state.schedule_service.preview(payload.cron, payload.timezone)
+        )
+
+    @app.get(
+        "/api/v1/schedules/{schedule_id}",
+        response_model=ScheduleOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def get_schedule(request: Request, schedule_id: str) -> ScheduleOut:
+        return request.app.state.schedule_service.get(schedule_id)
+
+    @app.patch(
+        "/api/v1/schedules/{schedule_id}",
+        response_model=ScheduleOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def update_schedule(
+        request: Request, schedule_id: str, payload: ScheduleUpdateIn
+    ) -> ScheduleOut:
+        return request.app.state.schedule_service.update(schedule_id, payload)
+
+    @app.delete(
+        "/api/v1/schedules/{schedule_id}",
+        status_code=status.HTTP_204_NO_CONTENT,
+        dependencies=[Depends(_require_auth)],
+    )
+    def delete_schedule(request: Request, schedule_id: str, payload: ScheduleDeleteIn) -> Response:
+        request.app.state.schedule_service.delete(schedule_id, payload)
         return Response(status_code=status.HTTP_204_NO_CONTENT)
 
     @app.get(

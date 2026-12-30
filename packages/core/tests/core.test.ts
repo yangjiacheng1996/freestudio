@@ -237,6 +237,59 @@ describe("core RuntimeClient", () => {
     expect(calls[10]?.init?.method).toBe("PUT");
   });
 
+  it("uses schedule CRUD, preview and confirmed delete endpoints", async () => {
+    const calls: Array<{ url: string; init?: RequestInit | undefined }> = [];
+    const headers = { "x-freestudio-instance": "instance-1" };
+    const schedule = {
+      id: "sch_1",
+      agent_id: "agt_1",
+      cron: "*/5 * * * *",
+      timezone: "UTC",
+      prompt: "check",
+      enabled: true,
+      next_run_at: "2026-12-30T09:00:00+00:00",
+      last_run_at: null,
+      last_status: null,
+      created_at: "2026-12-30T08:00:00+00:00",
+      updated_at: "2026-12-30T08:00:00+00:00",
+    };
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url, init });
+      if (url.endsWith("/schedules/preview")) {
+        return jsonResponse({ next_run_at: schedule.next_run_at }, 200, headers);
+      }
+      if (url.endsWith("/schedules/sch_1") && init?.method === "DELETE") {
+        return new Response(null, { status: 204, headers });
+      }
+      if (url.endsWith("/schedules/sch_1")) {
+        return jsonResponse(schedule, 200, headers);
+      }
+      if (url.endsWith("/schedules") && init?.method === "POST") {
+        return jsonResponse(schedule, 201, headers);
+      }
+      return jsonResponse([schedule], 200, headers);
+    });
+    const client = new RuntimeClient(
+      { baseUrl: "http://127.0.0.1:20001", instanceId: "instance-1", token: "token-1" },
+      fetchMock as unknown as typeof fetch,
+    );
+
+    await client.listSchedules("agt_1");
+    await client.createSchedule({ agent_id: "agt_1", cron: "*/5 * * * *", prompt: "check" });
+    await client.previewSchedule({ cron: "0 9 * * *", timezone: "UTC" });
+    await client.updateSchedule("sch_1", { enabled: false });
+    await client.deleteSchedule("sch_1", true);
+
+    expect(calls.map((call) => call.url)).toEqual([
+      "http://127.0.0.1:20001/api/v1/schedules?agent_id=agt_1",
+      "http://127.0.0.1:20001/api/v1/schedules",
+      "http://127.0.0.1:20001/api/v1/schedules/preview",
+      "http://127.0.0.1:20001/api/v1/schedules/sch_1",
+      "http://127.0.0.1:20001/api/v1/schedules/sch_1",
+    ]);
+    expect(JSON.parse(String(calls[4]?.init?.body))).toEqual({ confirmed: true });
+  });
+
   it("maps runtime error payloads", async () => {
     const fetchMock = vi.fn(async () =>
       jsonResponse(

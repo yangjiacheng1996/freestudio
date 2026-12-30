@@ -8,7 +8,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 
 class SchemaVersionError(RuntimeError):
@@ -272,6 +272,33 @@ CREATE INDEX IF NOT EXISTS idx_workspace_snapshots_session
 """
 
 
+MIGRATION_V6 = """
+CREATE TRIGGER IF NOT EXISTS schedules_main_agent_insert
+BEFORE INSERT ON schedules
+WHEN NOT EXISTS (SELECT 1 FROM agents WHERE id=NEW.agent_id AND type='main')
+BEGIN
+  SELECT RAISE(ABORT, 'schedules require a main agent');
+END;
+
+CREATE TRIGGER IF NOT EXISTS schedules_main_agent_update
+BEFORE UPDATE OF agent_id ON schedules
+WHEN NOT EXISTS (SELECT 1 FROM agents WHERE id=NEW.agent_id AND type='main')
+BEGIN
+  SELECT RAISE(ABORT, 'schedules require a main agent');
+END;
+
+CREATE TRIGGER IF NOT EXISTS agents_main_type_update
+BEFORE UPDATE OF type ON agents
+WHEN NEW.type='sub' AND EXISTS (SELECT 1 FROM schedules WHERE agent_id=OLD.id)
+BEGIN
+  SELECT RAISE(ABORT, 'cannot convert an agent with schedules to sub');
+END;
+
+CREATE INDEX IF NOT EXISTS idx_schedules_agent
+  ON schedules(agent_id, enabled, next_run_at);
+"""
+
+
 class Database:
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -327,6 +354,9 @@ class Database:
             if current == 4:
                 conn.executescript(MIGRATION_V5)
                 current = 5
+            if current == 5:
+                conn.executescript(MIGRATION_V6)
+                current = 6
             if current != SCHEMA_VERSION:
                 raise SchemaVersionError(
                     f"无法从数据库 schemaVersion={current} 迁移到 {SCHEMA_VERSION}"
