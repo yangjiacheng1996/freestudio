@@ -301,45 +301,46 @@ class Database:
             return int(value["value"]) if value is not None else 0
 
     def migrate(self) -> int:
-        with self.connection() as conn:
-            conn.execute(
-                "CREATE TABLE IF NOT EXISTS schema_meta ("
-                "key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL)"
+        current = self.schema_version()
+        if current > SCHEMA_VERSION:
+            raise SchemaVersionError(
+                f"数据库 schemaVersion={current} 高于当前 runtime 支持的 "
+                f"{SCHEMA_VERSION}，请升级应用，禁止静默降级"
             )
-            current = self.schema_version()
-            if current > SCHEMA_VERSION:
-                raise SchemaVersionError(
-                    f"数据库 schemaVersion={current} 高于当前 runtime 支持的 "
-                    f"{SCHEMA_VERSION}，请升级应用"
-                )
-            if current == 0:
-                conn.executescript(MIGRATION_V1)
-                current = 1
-            if current == 1:
-                conn.executescript(MIGRATION_V2)
-                current = 2
-            if current == 2:
-                conn.executescript(MIGRATION_V3)
-                current = 3
-            if current == 3:
-                conn.executescript(MIGRATION_V4)
-                current = 4
-            if current == 4:
-                conn.executescript(MIGRATION_V5)
-                current = 5
-            if current != SCHEMA_VERSION:
-                raise SchemaVersionError(
-                    f"无法从数据库 schemaVersion={current} 迁移到 {SCHEMA_VERSION}"
-                )
-            row = conn.execute("SELECT value FROM schema_meta WHERE key='schemaVersion'").fetchone()
-            if row is None or int(row["value"]) != SCHEMA_VERSION:
-                conn.execute(
-                    "INSERT OR REPLACE INTO schema_meta(key, value, updated_at) "
-                    "VALUES('schemaVersion', ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
-                    (str(SCHEMA_VERSION),),
-                )
-                conn.commit()
-            return SCHEMA_VERSION
+        if current < 0:
+            raise SchemaVersionError(f"数据库 schemaVersion={current} 非法")
+        migrations = (
+            (1, MIGRATION_V1),
+            (2, MIGRATION_V2),
+            (3, MIGRATION_V3),
+            (4, MIGRATION_V4),
+            (5, MIGRATION_V5),
+        )
+        statements: list[str] = []
+        for version, script in migrations:
+            if current >= version:
+                continue
+            statements.append(script)
+            statements.append(
+                "INSERT OR REPLACE INTO schema_meta(key, value, updated_at) "
+                f"VALUES('schemaVersion', '{version}', strftime('%Y-%m-%dT%H:%M:%fZ','now'));"
+            )
+        if not statements:
+            return current
+        with self.connection() as conn:
+            migration_sql = (
+                "BEGIN;\n"
+                "CREATE TABLE IF NOT EXISTS schema_meta ("
+                "key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);\n"
+                + "\n".join(statements)
+                + "\nCOMMIT;"
+            )
+            try:
+                conn.executescript(migration_sql)
+            except Exception:
+                conn.rollback()
+                raise
+        return SCHEMA_VERSION
 
     def close(self) -> None:
         with self._lock:

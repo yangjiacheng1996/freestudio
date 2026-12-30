@@ -237,6 +237,114 @@ describe("core RuntimeClient", () => {
     expect(calls[10]?.init?.method).toBe("PUT");
   });
 
+  it("gets and migrates the storage directory", async () => {
+    const calls: Array<{ url: string; init?: RequestInit | undefined }> = [];
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url, init });
+      if (url.endsWith("/storage/migrate")) {
+        return jsonResponse(
+          {
+            storageDir: "/tmp/new-storage",
+            previousStorageDir: "/tmp/old-storage",
+            restartRequired: true,
+            autoRestart: true,
+            warning: null,
+          },
+          200,
+          { "x-freestudio-instance": "instance-1" },
+        );
+      }
+      return jsonResponse(
+        {
+          storageDir: "/tmp/old-storage",
+          pointerFile: "/tmp/home/.freestudio.toml",
+          schemaVersion: 5,
+        },
+        200,
+        { "x-freestudio-instance": "instance-1" },
+      );
+    });
+    const client = new RuntimeClient(
+      { baseUrl: "http://127.0.0.1:20001", instanceId: "instance-1", token: "token-1" },
+      fetchMock as unknown as typeof fetch,
+    );
+    await expect(client.getStorage()).resolves.toMatchObject({ schemaVersion: 5 });
+    await client.migrateStorage({ path: "/tmp/new-storage", nonempty: "unique_subdirectory" });
+    expect(calls[1]?.url).toBe("http://127.0.0.1:20001/api/v1/storage/migrate");
+    expect(calls[1]?.init?.method).toBe("POST");
+    expect(JSON.parse(String(calls[1]?.init?.body))).toEqual({
+      path: "/tmp/new-storage",
+      nonempty: "unique_subdirectory",
+    });
+  });
+
+  it("uses cleanup config, confirmed run and audit endpoints", async () => {
+    const calls: Array<{ url: string; init?: RequestInit | undefined }> = [];
+    const headers = { "x-freestudio-instance": "instance-1" };
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url, init });
+      if (url.endsWith("/credentials/status")) {
+        return jsonResponse(
+          {
+            mode: "local",
+            warning: "local fallback",
+            credentials: 1,
+            legacyEncrypted: 0,
+            plaintextHeaders: 0,
+            plaintextFiles: 0,
+            locations: [],
+          },
+          200,
+          headers,
+        );
+      }
+      if (url.endsWith("/storage/cleanup/run")) {
+        return jsonResponse(
+          { cacheDeleted: 1, tmpDeleted: 2, logsDeleted: 3, errors: 0 },
+          200,
+          headers,
+        );
+      }
+      if (url.endsWith("/storage/cleanup/audit")) {
+        return jsonResponse({ filesScanned: 1, findings: 0, locations: [] }, 200, headers);
+      }
+      return jsonResponse(
+        {
+          schemaVersion: 1,
+          enabled: true,
+          cacheMaxAgeDays: 7,
+          tmpMaxAgeDays: 1,
+          logMaxAgeDays: 30,
+          logMaxBytes: 2097152,
+          logBackupCount: 3,
+          intervalHours: 6,
+        },
+        200,
+        headers,
+      );
+    });
+    const client = new RuntimeClient(
+      { baseUrl: "http://127.0.0.1:20001", instanceId: "instance-1", token: "token-1" },
+      fetchMock as unknown as typeof fetch,
+    );
+
+    await client.getCleanupConfig();
+    await client.updateCleanupConfig({ enabled: false });
+    await client.runCleanup(true);
+    await client.auditCleanupLogs();
+    await client.getCredentialStatus();
+
+    expect(calls.map((call) => call.url)).toEqual([
+      "http://127.0.0.1:20001/api/v1/storage/cleanup",
+      "http://127.0.0.1:20001/api/v1/storage/cleanup",
+      "http://127.0.0.1:20001/api/v1/storage/cleanup/run",
+      "http://127.0.0.1:20001/api/v1/storage/cleanup/audit",
+      "http://127.0.0.1:20001/api/v1/credentials/status",
+    ]);
+    expect(JSON.parse(String(calls[1]?.init?.body))).toEqual({ enabled: false });
+    expect(JSON.parse(String(calls[2]?.init?.body))).toEqual({ confirmed: true });
+  });
+
   it("maps runtime error payloads", async () => {
     const fetchMock = vi.fn(async () =>
       jsonResponse(

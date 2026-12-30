@@ -8,6 +8,54 @@ export interface RuntimeConnection {
   token: string;
 }
 
+export interface StorageApiModel {
+  storageDir: string;
+  pointerFile: string;
+  schemaVersion: number;
+}
+
+export interface StorageMigrateApiModel {
+  storageDir: string;
+  previousStorageDir: string;
+  restartRequired: boolean;
+  autoRestart?: boolean;
+  warning: string | null;
+}
+
+export interface CleanupConfigApiModel {
+  schemaVersion: number;
+  enabled: boolean;
+  cacheMaxAgeDays: number;
+  tmpMaxAgeDays: number;
+  logMaxAgeDays: number;
+  logMaxBytes: number;
+  logBackupCount: number;
+  intervalHours: number;
+}
+
+export interface CleanupRunApiModel {
+  cacheDeleted: number;
+  tmpDeleted: number;
+  logsDeleted: number;
+  errors: number;
+}
+
+export interface CleanupAuditApiModel {
+  filesScanned: number;
+  findings: number;
+  locations: Array<{ file: string; line: number }>;
+}
+
+export interface CredentialAuditApiModel {
+  mode: string;
+  warning: string | null;
+  credentials: number;
+  legacyEncrypted: number;
+  plaintextHeaders: number;
+  plaintextFiles: number;
+  locations: Array<{ file: string; line: number }>;
+}
+
 export interface ProviderApiModel {
   id: string;
   name: string;
@@ -237,6 +285,7 @@ export interface DirectoryListingApiModel {
   parent: string | null;
   home: string;
   entries: DirectoryEntryApiModel[];
+  is_empty: boolean;
 }
 
 export type PermissionPreset = "standard" | "strict";
@@ -569,6 +618,48 @@ export class RuntimeClient {
       });
     }
     return health;
+  }
+
+  async getStorage(): Promise<StorageApiModel> {
+    return this.request<StorageApiModel>("/storage");
+  }
+
+  async getCleanupConfig(): Promise<CleanupConfigApiModel> {
+    return this.request<CleanupConfigApiModel>("/storage/cleanup");
+  }
+
+  async updateCleanupConfig(
+    input: Partial<Omit<CleanupConfigApiModel, "schemaVersion">>,
+  ): Promise<CleanupConfigApiModel> {
+    return this.request<CleanupConfigApiModel>("/storage/cleanup", {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async runCleanup(confirmed = true): Promise<CleanupRunApiModel> {
+    return this.request<CleanupRunApiModel>("/storage/cleanup/run", {
+      method: "POST",
+      body: JSON.stringify({ confirmed }),
+    });
+  }
+
+  async auditCleanupLogs(): Promise<CleanupAuditApiModel> {
+    return this.request<CleanupAuditApiModel>("/storage/cleanup/audit");
+  }
+
+  async getCredentialStatus(): Promise<CredentialAuditApiModel> {
+    return this.request<CredentialAuditApiModel>("/credentials/status");
+  }
+
+  async migrateStorage(input: {
+    path: string;
+    nonempty?: "reject" | "unique_subdirectory";
+  }): Promise<StorageMigrateApiModel> {
+    return this.request<StorageMigrateApiModel>("/storage/migrate", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
   }
 
   async listProviders(): Promise<ProviderApiModel[]> {

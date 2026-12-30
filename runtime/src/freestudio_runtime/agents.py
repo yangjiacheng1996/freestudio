@@ -1567,6 +1567,7 @@ class AgentService:
             parent=parent,
             home=str(home),
             entries=entries,
+            is_empty=not children,
         )
 
     def active_workspace(self, agent_id: str) -> tuple[str, Path]:
