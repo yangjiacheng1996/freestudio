@@ -172,6 +172,16 @@ class StorageLifecycle:
                 candidates.append(directory)
         return max(candidates, key=lambda path: path.name) if candidates else None
 
+    def create_backup(self) -> Path:
+        """Create a consistent backup for non-schema data migrations."""
+        manifest = self._read_manifest()
+        database_version = self._peek_database_version()
+        if database_version is None:
+            raise StorageLifecycleError("storage.backup_failed", "主数据库不存在，无法创建迁移备份")
+        return self._create_backup(
+            database_version, manifest["schemaVersion"] if manifest is not None else None
+        )
+
     def _create_backup(self, database_version: int, manifest_version: int | None) -> Path:
         timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
         backup_dir = self.backup_root / f"schema-{timestamp}-{uuid.uuid4().hex}"

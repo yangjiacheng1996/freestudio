@@ -121,6 +121,19 @@ class CleanupAuditOut(ApiModel):
     locations: list[CleanupAuditLocationOut]
 
 
+class CredentialLocationOut(ApiModel):
+    file: str
+    line: int
+
+
+class CredentialAuditOut(ApiModel):
+    mode: str
+    warning: str | None
+    credentials: int
+    legacyEncrypted: int
+    plaintextHeaders: int
+    plaintextFiles: int
+    locations: list[CredentialLocationOut]
 class ProviderCreate(ApiModel):
     name: str = Field(min_length=1, max_length=128)
     base_url: str = Field(min_length=1, max_length=2048)

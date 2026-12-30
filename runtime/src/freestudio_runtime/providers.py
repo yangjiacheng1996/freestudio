@@ -6,15 +6,16 @@ import json
 import re
 import time
 import uuid
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from typing import Any
 
 import httpx
 
-from .credentials import CredentialCipher
+from .credentials import CredentialCipher, CredentialError
 from .db import Database
 from .errors import ApiError
+from .log_security import contains_secret
 from .schemas import (
     ModelCreate,
     ModelOut,
@@ -37,6 +38,116 @@ def _json_loads(raw: str, fallback: Any) -> Any:
         return json.loads(raw)
     except (TypeError, json.JSONDecodeError):
         return fallback
+
+
+_ENCRYPTED_PREFIX = "enc:"
+_MASK = "***"
+_SENSITIVE_HEADER_NAMES = {
+    "authorization",
+    "proxy-authorization",
+    "x-api-key",
+    "api-key",
+    "x-auth-token",
+    "token",
+    "secret",
+    "cookie",
+    "set-cookie",
+}
+
+
+def _sensitive_header(name: str, value: str) -> bool:
+    return name.strip().lower() in _SENSITIVE_HEADER_NAMES or contains_secret(value)
+
+
+def _encrypt_headers(cipher: CredentialCipher, headers: dict[str, str]) -> dict[str, str]:
+    result: dict[str, str] = {}
+    for name, value in headers.items():
+        if value.startswith(_ENCRYPTED_PREFIX):
+            result[name] = value
+        elif _sensitive_header(name, value):
+            result[name] = _ENCRYPTED_PREFIX + cipher.encrypt(value).decode("ascii")
+        else:
+            result[name] = value
+    return result
+
+
+def _decrypt_headers(cipher: CredentialCipher, raw: str) -> dict[str, str]:
+    headers = _json_loads(raw, {})
+    if not isinstance(headers, dict):
+        return {}
+    result: dict[str, str] = {}
+    for name, value in headers.items():
+        if not isinstance(value, str):
+            continue
+        if not value.startswith(_ENCRYPTED_PREFIX):
+            result[name] = value
+            continue
+        try:
+            result[name] = cipher.decrypt(value[len(_ENCRYPTED_PREFIX) :].encode("ascii"))
+        except (CredentialError, ValueError) as exc:
+            raise ApiError(
+                code="credentials.decrypt_failed",
+                message=f"请求头凭据解密失败：{name}",
+                status_code=500,
+            ) from exc
+    return result
+
+
+def _mask_headers(headers: dict[str, str]) -> dict[str, str]:
+    return {
+        name: (
+            _MASK
+            if value.startswith(_ENCRYPTED_PREFIX) or _sensitive_header(name, value)
+            else value
+        )
+        for name, value in headers.items()
+    }
+
+
+def _merge_masked_headers(incoming: dict[str, str], existing: dict[str, str]) -> dict[str, str]:
+    return {
+        name: existing[name] if value == _MASK and name in existing else value
+        for name, value in incoming.items()
+    }
+
+
+def headers_need_encryption(raw: str) -> bool:
+    headers = _json_loads(raw, {})
+    if not isinstance(headers, dict):
+        return False
+    return any(
+        isinstance(value, str)
+        and not value.startswith(_ENCRYPTED_PREFIX)
+        and _sensitive_header(name, value)
+        for name, value in headers.items()
+    )
+
+
+def migrate_plaintext_headers(
+    db: Database, cipher: CredentialCipher, *, backup: Callable[[], None] | None = None
+) -> int:
+    """Encrypt plaintext sensitive headers after an optional consistent backup."""
+    with db.connection() as conn:
+        rows = conn.execute("SELECT id, headers_json FROM provider_configs").fetchall()
+        targets = [row for row in rows if headers_need_encryption(row["headers_json"])]
+        if not targets:
+            return 0
+        if backup is not None:
+            backup()
+        try:
+            conn.execute("BEGIN")
+            for row in targets:
+                plain = _decrypt_headers(cipher, row["headers_json"])
+                encrypted = _encrypt_headers(cipher, plain)
+                conn.execute(
+                    "UPDATE provider_configs SET headers_json=?, updated_at=? WHERE id=?",
+                    (json.dumps(encrypted, ensure_ascii=False), _now(), row["id"]),
+                )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        return len(targets)
 
 
 _VISION_MODEL_HINTS = (
@@ -276,14 +387,13 @@ class ProviderService:
 
     # -- providers ----------------------------------------------------------
 
-    @staticmethod
-    def _provider_out(row: Any) -> ProviderOut:
+    def _provider_out(self, row: Any) -> ProviderOut:
         return ProviderOut(
             id=row["id"],
             name=row["name"],
             protocol=row["protocol"],
             base_url=row["base_url"],
-            headers=_json_loads(row["headers_json"], {}),
+            headers=_mask_headers(_decrypt_headers(self.cipher, row["headers_json"])),
             extra_params=_json_loads(row["extra_params_json"], {}),
             is_local=bool(row["is_local"]),
             enabled=bool(row["enabled"]),
@@ -347,7 +457,7 @@ class ProviderService:
                     payload.name,
                     payload.protocol,
                     payload.base_url,
-                    json.dumps(payload.headers, ensure_ascii=False),
+                    json.dumps(_encrypt_headers(self.cipher, payload.headers), ensure_ascii=False),
                     json.dumps(payload.extra_params, ensure_ascii=False),
                     int(payload.is_local),
                     credential_ref,
@@ -374,7 +484,10 @@ class ProviderService:
             assignments.append("base_url=?")
             values.append(data["base_url"])
         if "headers" in data and data["headers"] is not None:
-            headers_json = json.dumps(data["headers"], ensure_ascii=False)
+            existing_headers = _decrypt_headers(self.cipher, row["headers_json"])
+            merged_headers = _merge_masked_headers(data["headers"], existing_headers)
+            encrypted_headers = _encrypt_headers(self.cipher, merged_headers)
+            headers_json = json.dumps(encrypted_headers, ensure_ascii=False)
             if headers_json != row["headers_json"]:
                 reset_test_status = True
             assignments.append("headers_json=?")
@@ -418,6 +531,21 @@ class ProviderService:
                 conn.execute("DELETE FROM credentials WHERE id=?", (row["credential_ref"],))
             conn.commit()
 
+    def request_headers(self, row: Any) -> dict[str, str]:
+        return _decrypt_headers(self.cipher, row["headers_json"])
+
+    def remove_credential(self, provider_id: str) -> None:
+        row = self.get_provider_row(provider_id)
+        with self.db.connection() as conn:
+            if row["credential_ref"]:
+                conn.execute("DELETE FROM credentials WHERE id=?", (row["credential_ref"],))
+            conn.execute(
+                "UPDATE provider_configs SET credential_ref=NULL, last_test_status=NULL, "
+                "last_test_at=NULL, updated_at=? WHERE id=?",
+                (_now(), provider_id),
+            )
+            conn.commit()
+
     def _decrypt_provider_key(self, row: Any) -> str | None:
         if not row["credential_ref"]:
             return None
@@ -427,11 +555,20 @@ class ProviderService:
             ).fetchone()
         if cred is None:
             return None
-        return self.cipher.decrypt(bytes(cred["ciphertext"]))
+        ciphertext = bytes(cred["ciphertext"])
+        plaintext = self.cipher.decrypt(ciphertext)
+        if self.cipher.storage_mode == "os" and self.cipher.is_legacy_ciphertext(ciphertext):
+            with self.db.connection() as conn:
+                conn.execute(
+                    "UPDATE credentials SET ciphertext=?, updated_at=? WHERE id=?",
+                    (self.cipher.encrypt(plaintext), _now(), row["credential_ref"]),
+                )
+                conn.commit()
+        return plaintext
 
     def test_provider(self, provider_id: str) -> ProviderTestOut:
         row = self.get_provider_row(provider_id)
-        headers = _json_loads(row["headers_json"], {})
+        headers = self.request_headers(row)
         api_key = self._decrypt_provider_key(row)
         if api_key:
             headers = {**headers, "Authorization": f"Bearer {api_key}"}
@@ -464,7 +601,7 @@ class ProviderService:
     def discover_models(self, provider_id: str) -> list[ModelOut]:
         """Fetch available models from the provisioner's OpenAI-compatible /models."""
         row = self.get_provider_row(provider_id)
-        headers = _json_loads(row["headers_json"], {})
+        headers = self.request_headers(row)
         api_key = self._decrypt_provider_key(row)
         if api_key:
             headers = {**headers, "Authorization": f"Bearer {api_key}"}
@@ -759,7 +896,7 @@ class ProviderService:
         """Test connectivity and availability of one specific model via chat completions."""
         model = self.get_model_row(model_pk)
         provider = self.get_provider_row(model["provider_id"])
-        headers = _json_loads(provider["headers_json"], {})
+        headers = self.request_headers(provider)
         api_key = self._decrypt_provider_key(provider)
         if api_key:
             headers = {**headers, "Authorization": f"Bearer {api_key}"}

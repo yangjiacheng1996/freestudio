@@ -26,10 +26,11 @@ from .config import (
     pointer_path,
     update_runtime_endpoint,
 )
+from .credential_audit import audit_credentials
 from .credentials import CredentialCipher
 from .errors import ApiError
 from .instance import InstanceIdentity, load_or_create_instance
-from .providers import ProviderService
+from .providers import ProviderService, migrate_plaintext_headers
 from .runner import AgentRunner
 from .schemas import (
     AgentCloneIn,
@@ -52,6 +53,7 @@ from .schemas import (
     ContextCompactIn,
     ContextCompactOut,
     ContextUsageOut,
+    CredentialAuditOut,
     CustomToolFileIn,
     CustomToolTrustIn,
     DirectoryListingOut,
@@ -165,6 +167,7 @@ def create_app(
     lifecycle = StorageLifecycle(paths)
     db = lifecycle.open_database()
     cipher = CredentialCipher(identity.token)
+    migrate_plaintext_headers(db, cipher, backup=lifecycle.create_backup)
     providers = ProviderService(db, cipher)
     agents = AgentService(db, paths, cipher)
     agents.seed_builtin_templates()
@@ -209,6 +212,7 @@ def create_app(
     app = FastAPI(title="freestudio runtime", version=__version__, lifespan=lifespan)
     app.state.db = db
     app.state.identity = identity
+    app.state.credential_cipher = cipher
     app.state.storage_paths = paths
     app.state.storage_lifecycle = lifecycle
     app.state.cleanup = cleanup
@@ -300,6 +304,18 @@ def create_app(
             storageDir=str(paths.root),
             pointerFile=str(pointer),
             schemaVersion=db.schema_version(),
+        )
+
+    @app.get(
+        "/api/v1/credentials/status",
+        response_model=CredentialAuditOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def credential_status(request: Request) -> dict[str, Any]:
+        return audit_credentials(
+            request.app.state.db,
+            request.app.state.storage_paths,
+            request.app.state.credential_cipher,
         )
 
     @app.get(

@@ -283,6 +283,21 @@ describe("core RuntimeClient", () => {
     const headers = { "x-freestudio-instance": "instance-1" };
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       calls.push({ url, init });
+      if (url.endsWith("/credentials/status")) {
+        return jsonResponse(
+          {
+            mode: "local",
+            warning: "local fallback",
+            credentials: 1,
+            legacyEncrypted: 0,
+            plaintextHeaders: 0,
+            plaintextFiles: 0,
+            locations: [],
+          },
+          200,
+          headers,
+        );
+      }
       if (url.endsWith("/storage/cleanup/run")) {
         return jsonResponse(
           { cacheDeleted: 1, tmpDeleted: 2, logsDeleted: 3, errors: 0 },
@@ -317,12 +332,14 @@ describe("core RuntimeClient", () => {
     await client.updateCleanupConfig({ enabled: false });
     await client.runCleanup(true);
     await client.auditCleanupLogs();
+    await client.getCredentialStatus();
 
     expect(calls.map((call) => call.url)).toEqual([
       "http://127.0.0.1:20001/api/v1/storage/cleanup",
       "http://127.0.0.1:20001/api/v1/storage/cleanup",
       "http://127.0.0.1:20001/api/v1/storage/cleanup/run",
       "http://127.0.0.1:20001/api/v1/storage/cleanup/audit",
+      "http://127.0.0.1:20001/api/v1/credentials/status",
     ]);
     expect(JSON.parse(String(calls[1]?.init?.body))).toEqual({ enabled: false });
     expect(JSON.parse(String(calls[2]?.init?.body))).toEqual({ confirmed: true });

@@ -32,6 +32,7 @@ import { resizeComposerTextarea } from "./composerTextarea";
 import { AgentIOSection } from "./AgentIOSection";
 import { CreateAgentModal } from "./CreateAgentModal";
 import { CleanupSettings } from "./CleanupSettings";
+import { CredentialSettings } from "./CredentialSettings";
 import { DeleteAgentModal } from "./DeleteAgentModal";
 import { EditAgentModal, type AgentEditTab } from "./EditAgentModal";
 import type { ExtensionSection } from "./ExtensionsPage";
@@ -1773,6 +1774,7 @@ export function App(): ReactElement {
         <main className="settings-main">
           <StorageSettings client={client} onMigrated={handleStorageMigrated} />
           <CleanupSettings client={client} />
+          <CredentialSettings client={client} />
         </main>
       ) : (
         <main className="chat-panel">

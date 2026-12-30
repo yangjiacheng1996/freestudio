@@ -158,8 +158,8 @@
 
 ### CRED-01 凭据安全存储与 `freestudio auth`
 - 条款：49、17
-- 状态：部分实现（当前本地 Fernet 加密存储）
-- 说明：优先系统安全存储/等效加密、`freestudio auth` 添加密钥命令、脱敏导出与审计。
+- 状态：已实现，待人类验收
+- 说明：OS keychain 随机密钥优先（Linux/macOS/Windows），本地 Fernet 回退并明确警告；旧密文兼容及 OS 读取重加密；Provider api_key/敏感请求头加密和界面掩码；`freestudio auth add/list/remove/status`、JSON/human 输出、稳定退出码及凭据审计 API/页面。详见 `runtime/src/freestudio_runtime/credentials.py`、`os_credentials.py`、`credential_audit.py` 和 `harness/reports/credentials.md`。
 
 ---
 

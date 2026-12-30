@@ -46,6 +46,16 @@ export interface CleanupAuditApiModel {
   locations: Array<{ file: string; line: number }>;
 }
 
+export interface CredentialAuditApiModel {
+  mode: string;
+  warning: string | null;
+  credentials: number;
+  legacyEncrypted: number;
+  plaintextHeaders: number;
+  plaintextFiles: number;
+  locations: Array<{ file: string; line: number }>;
+}
+
 export interface ProviderApiModel {
   id: string;
   name: string;
@@ -636,6 +646,10 @@ export class RuntimeClient {
 
   async auditCleanupLogs(): Promise<CleanupAuditApiModel> {
     return this.request<CleanupAuditApiModel>("/storage/cleanup/audit");
+  }
+
+  async getCredentialStatus(): Promise<CredentialAuditApiModel> {
+    return this.request<CredentialAuditApiModel>("/credentials/status");
   }
 
   async migrateStorage(input: {

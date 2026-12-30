@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import argparse
+import getpass
+import json
 import logging
 import os
 import signal
@@ -17,10 +19,16 @@ import uvicorn
 
 from . import LOCKED_FREECHAIN_VERSION, __version__
 from .app import create_app
-from .config import ensure_storage, pointer_path
+from .config import StorageConfigError, ensure_storage, pointer_path
+from .credential_audit import audit_credentials
+from .credentials import CredentialCipher, CredentialError
+from .errors import ApiError
 from .instance import load_or_create_instance
 from .log_security import SecretRedactingFilter
 from .network import DEFAULT_RUNTIME_PORT, bind_available_socket
+from .providers import ProviderService
+from .schemas import ProviderUpdate
+from .storage_lifecycle import StorageLifecycle
 
 RESTART_FILE_ENV = "FREESTUDIO_RESTART_FILE"
 RESTART_DELAY_SECONDS = 0.75
@@ -198,8 +206,86 @@ def _serve_supervised(args: argparse.Namespace) -> int:
             pass
 
 
+def _run_auth(args: argparse.Namespace) -> int:
+    """Manage credentials without ever printing their plaintext values."""
+    db = None
+    try:
+        home = Path.home().expanduser()
+        paths = ensure_storage(home)
+        identity = load_or_create_instance(home)
+        lifecycle = StorageLifecycle(paths)
+        db = lifecycle.open_database()
+        cipher = CredentialCipher(identity.token)
+        if cipher.warning:
+            print(cipher.warning, file=sys.stderr)
+        providers = ProviderService(db, cipher)
+
+        if args.auth_command == "add":
+            if args.api_key is not None and args.stdin:
+                print("auth add: 请二选一使用 --api-key 或 --stdin", file=sys.stderr)
+                return 2
+            api_key = args.api_key
+            if api_key is None:
+                api_key = sys.stdin.read().strip() if args.stdin else getpass.getpass("API Key: ")
+            if not api_key:
+                print("auth add: 凭据不能为空", file=sys.stderr)
+                return 2
+            if args.api_key is not None:
+                print("auth add: 建议改用 --stdin 或交互提示，避免 shell 历史记录", file=sys.stderr)
+            providers.update_provider(args.provider, ProviderUpdate(api_key=api_key))
+            result = {"ok": True, "providerId": args.provider, "storageMode": cipher.storage_mode}
+            if args.json:
+                print(json.dumps(result, ensure_ascii=False))
+            else:
+                print(f"已加密保存凭据：{args.provider}（{cipher.storage_mode}）")
+            return 0
+
+        if args.auth_command == "list":
+            result = [
+                {"id": item.id, "name": item.name, "hasCredential": item.has_credential}
+                for item in providers.list_providers()
+            ]
+            if args.json:
+                print(json.dumps(result, ensure_ascii=False))
+            else:
+                for item in result:
+                    state = "已保存" if item["hasCredential"] else "未配置"
+                    print(f"{item['id']}  {item['name']}  {state}")
+            return 0
+
+        if args.auth_command == "remove":
+            providers.remove_credential(args.provider)
+            result = {"ok": True, "providerId": args.provider, "removed": True}
+            if args.json:
+                print(json.dumps(result, ensure_ascii=False))
+            else:
+                print(f"已移除凭据：{args.provider}")
+            return 0
+
+        if args.auth_command == "status":
+            result = audit_credentials(db, paths, cipher)
+            if args.json:
+                print(json.dumps(result, ensure_ascii=False))
+            else:
+                print(f"存储模式：{result['mode']}")
+                if result["warning"]:
+                    print(result["warning"])
+                print(
+                    f"加密记录：{result['credentials']}；旧密文：{result['legacyEncrypted']}；"
+                    f"潜在明文请求头：{result['plaintextHeaders']}；潜在明文文件：{result['plaintextFiles']}"
+                )
+            return 0
+        return 2
+    except (ApiError, CredentialError, StorageConfigError, OSError) as exc:
+        print(f"auth failed: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        if db is not None:
+            db.close()
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="freestudio-runtime")
+    parser = argparse.ArgumentParser(prog="freestudio")
     sub = parser.add_subparsers(dest="command")
 
     serve = sub.add_parser("serve", help="start the local runtime HTTP server")
@@ -213,6 +299,21 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument("--storage-dir", type=Path, default=None)
     serve.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
 
+    auth = sub.add_parser("auth", help="manage encrypted credentials")
+    auth_sub = auth.add_subparsers(dest="auth_command")
+    auth_add = auth_sub.add_parser("add", help="add or replace a provider API key")
+    auth_add.add_argument("--provider", required=True)
+    auth_add.add_argument("--api-key", default=None)
+    auth_add.add_argument("--stdin", action="store_true")
+    auth_add.add_argument("--json", action="store_true")
+    auth_list = auth_sub.add_parser("list", help="list providers without secrets")
+    auth_list.add_argument("--json", action="store_true")
+    auth_remove = auth_sub.add_parser("remove", help="remove a provider API key")
+    auth_remove.add_argument("--provider", required=True)
+    auth_remove.add_argument("--json", action="store_true")
+    auth_status = auth_sub.add_parser("status", help="audit credential storage")
+    auth_status.add_argument("--json", action="store_true")
+
     sub.add_parser("info", help="show runtime storage and instance info")
 
     args = parser.parse_args(argv)
@@ -225,6 +326,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"storage_dir: {paths.root}")
         print(f"pointer_file: {pointer_path(home)}")
         return 0
+    if args.command == "auth":
+        return _run_auth(args)
     if args.command == "serve":
         if args.child:
             restart_file = (
