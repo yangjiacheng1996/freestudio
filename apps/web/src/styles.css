@@ -3647,3 +3647,50 @@ button.secondary.danger {
   font-size: 1rem;
   line-height: 1;
 }
+
+.cron-editor {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 0.45rem;
+}
+
+.cron-editor label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.cron-editor input {
+  width: 100%;
+  min-width: 0;
+}
+
+.schedule-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  margin-top: 0.75rem;
+}
+
+.schedule-item {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: 0.55rem;
+}
+
+.schedule-item p {
+  margin: 0;
+}
+
+.schedule-item small {
+  color: var(--muted);
+}
+
+@media (max-width: 700px) {
+  .cron-editor {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

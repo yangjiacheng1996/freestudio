@@ -167,8 +167,8 @@
 
 ### SCH-01 定时任务数据模型与 API/UI
 - 条款：76、78、79
-- 状态：未开始（仅有 `schedules` 空表）
-- 说明：标准五段 cron 校验、时区、三元组（cron - 主 Agent ID - prompt）、主 Agent 强制约束（DB/API/UI）、可视化编辑器与下次触发预览。
+- 状态：已实现，待人类验收
+- 说明：schemaVersion 7 与主 Agent/主会话 DB trigger；严格五段 cron、时区和下次触发预览；定时任务必须指定 Agent ID + 会话 ID + prompt，CRUD/API、删除确认及 main Agent/main 会话专用可视化编辑器。详见 `runtime/src/freestudio_runtime/cron.py`、`scheduler.py`、`apps/web/src/SchedulesPanel.tsx` 和 `harness/reports/scheduler.md`。
 
 ### SCH-02 调度器、错过处理与失败策略
 - 条款：77、78

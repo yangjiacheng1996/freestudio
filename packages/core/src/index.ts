@@ -288,6 +288,48 @@ export interface SessionModelInfoApiModel {
   options: SessionModelOptionApiModel[];
 }
 
+export interface ScheduleApiModel {
+  id: string;
+  agent_id: string;
+  session_id: string;
+  cron: string;
+  timezone: string;
+  prompt: string;
+  enabled: boolean;
+  next_run_at: string | null;
+  last_run_at: string | null;
+  last_status: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ScheduleCreateInput {
+  agent_id: string;
+  session_id: string;
+  cron: string;
+  timezone?: string | null;
+  prompt: string;
+  enabled?: boolean;
+}
+
+export interface ScheduleUpdateInput {
+  agent_id?: string;
+  session_id?: string;
+  cron?: string;
+  timezone?: string | null;
+  prompt?: string;
+  enabled?: boolean;
+}
+
+export interface SchedulePreviewInput {
+  cron: string;
+  timezone?: string | null;
+}
+
+export interface SchedulePreviewApiModel {
+  next_run_at: string | null;
+}
+
 export interface SessionApiModel {
   id: string;
   agent_id: string;
@@ -871,6 +913,46 @@ export class RuntimeClient {
       body: JSON.stringify({ text }),
     });
     return Boolean(result.ok);
+  }
+
+  async listSchedules(agentId?: string): Promise<ScheduleApiModel[]> {
+    const query = agentId ? `?agent_id=${encodeURIComponent(agentId)}` : "";
+    return this.request<ScheduleApiModel[]>(`/schedules${query}`);
+  }
+
+  async createSchedule(input: ScheduleCreateInput): Promise<ScheduleApiModel> {
+    return this.request<ScheduleApiModel>("/schedules", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async previewSchedule(input: SchedulePreviewInput): Promise<SchedulePreviewApiModel> {
+    return this.request<SchedulePreviewApiModel>("/schedules/preview", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async getSchedule(scheduleId: string): Promise<ScheduleApiModel> {
+    return this.request<ScheduleApiModel>(`/schedules/${scheduleId}`);
+  }
+
+  async updateSchedule(
+    scheduleId: string,
+    input: ScheduleUpdateInput,
+  ): Promise<ScheduleApiModel> {
+    return this.request<ScheduleApiModel>(`/schedules/${scheduleId}`, {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async deleteSchedule(scheduleId: string, confirmed = true): Promise<void> {
+    return this.request<void>(`/schedules/${scheduleId}`, {
+      method: "DELETE",
+      body: JSON.stringify({ confirmed }),
+    });
   }
 
   async listSessions(agentId: string): Promise<SessionApiModel[]> {

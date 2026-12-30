@@ -438,6 +438,52 @@ class ToolPermissionsUpdate(ApiModel):
     rules: list[PermissionRuleOut] = Field(default_factory=list, max_length=200)
 
 
+class ScheduleCreate(ApiModel):
+    agent_id: str = Field(min_length=1, max_length=128)
+    session_id: str = Field(min_length=1, max_length=128)
+    cron: str = Field(min_length=1, max_length=255)
+    timezone: str | None = Field(default=None, max_length=128)
+    prompt: str = Field(min_length=1, max_length=100_000)
+    enabled: bool = True
+
+
+class ScheduleUpdateIn(ApiModel):
+    agent_id: str | None = Field(default=None, min_length=1, max_length=128)
+    session_id: str | None = Field(default=None, min_length=1, max_length=128)
+    cron: str | None = Field(default=None, min_length=1, max_length=255)
+    timezone: str | None = Field(default=None, max_length=128)
+    prompt: str | None = Field(default=None, min_length=1, max_length=100_000)
+    enabled: bool | None = None
+
+
+class SchedulePreviewIn(ApiModel):
+    cron: str = Field(min_length=1, max_length=255)
+    timezone: str | None = Field(default=None, max_length=128)
+
+
+class SchedulePreviewOut(ApiModel):
+    next_run_at: str | None = None
+
+
+class ScheduleOut(ApiModel):
+    id: str
+    agent_id: str
+    session_id: str
+    cron: str
+    timezone: str
+    prompt: str
+    enabled: bool
+    next_run_at: str | None = None
+    last_run_at: str | None = None
+    last_status: str | None = None
+    created_at: str
+    updated_at: str
+
+
+class ScheduleDeleteIn(ApiModel):
+    confirmed: bool = False
+
+
 class SessionCreate(ApiModel):
     title: str | None = Field(default=None, max_length=200)
 

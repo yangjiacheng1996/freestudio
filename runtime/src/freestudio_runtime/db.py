@@ -8,7 +8,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 7
 
 
 class SchemaVersionError(RuntimeError):
@@ -272,6 +272,90 @@ CREATE INDEX IF NOT EXISTS idx_workspace_snapshots_session
 """
 
 
+MIGRATION_V6 = """
+CREATE TRIGGER IF NOT EXISTS schedules_main_agent_insert
+BEFORE INSERT ON schedules
+WHEN NOT EXISTS (SELECT 1 FROM agents WHERE id=NEW.agent_id AND type='main')
+BEGIN
+  SELECT RAISE(ABORT, 'schedules require a main agent');
+END;
+
+CREATE TRIGGER IF NOT EXISTS schedules_main_agent_update
+BEFORE UPDATE OF agent_id ON schedules
+WHEN NOT EXISTS (SELECT 1 FROM agents WHERE id=NEW.agent_id AND type='main')
+BEGIN
+  SELECT RAISE(ABORT, 'schedules require a main agent');
+END;
+
+CREATE TRIGGER IF NOT EXISTS agents_main_type_update
+BEFORE UPDATE OF type ON agents
+WHEN NEW.type='sub' AND EXISTS (SELECT 1 FROM schedules WHERE agent_id=OLD.id)
+BEGIN
+  SELECT RAISE(ABORT, 'cannot convert an agent with schedules to sub');
+END;
+
+CREATE INDEX IF NOT EXISTS idx_schedules_agent
+  ON schedules(agent_id, enabled, next_run_at);
+"""
+
+
+MIGRATION_V7 = """
+CREATE TABLE IF NOT EXISTS workspaces (
+  id TEXT PRIMARY KEY,
+  agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('default', 'external')),
+  path TEXT NOT NULL,
+  is_active INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  id TEXT PRIMARY KEY,
+  agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+  workspace_id TEXT REFERENCES workspaces(id) ON DELETE SET NULL,
+  title TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'idle',
+  parent_session_id TEXT,
+  last_seq INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+ALTER TABLE schedules ADD COLUMN session_id TEXT REFERENCES sessions(id) ON DELETE CASCADE;
+
+CREATE TRIGGER IF NOT EXISTS schedules_main_session_insert
+BEFORE INSERT ON schedules
+WHEN NOT EXISTS (
+  SELECT 1 FROM sessions s JOIN agents a ON a.id=s.agent_id
+  WHERE s.id=NEW.session_id AND s.agent_id=NEW.agent_id
+  AND a.type='main' AND s.subagent_type IS NULL
+)
+BEGIN
+  SELECT RAISE(ABORT, 'schedules require a main agent session');
+END;
+
+CREATE TRIGGER IF NOT EXISTS schedules_main_session_update
+BEFORE UPDATE OF agent_id, session_id ON schedules
+WHEN NOT EXISTS (
+  SELECT 1 FROM sessions s JOIN agents a ON a.id=s.agent_id
+  WHERE s.id=NEW.session_id AND s.agent_id=NEW.agent_id
+  AND a.type='main' AND s.subagent_type IS NULL
+)
+BEGIN
+  SELECT RAISE(ABORT, 'schedules require a main agent session');
+END;
+
+CREATE TRIGGER IF NOT EXISTS sessions_schedule_owner_update
+BEFORE UPDATE OF agent_id, subagent_type ON sessions
+WHEN EXISTS (SELECT 1 FROM schedules WHERE session_id=OLD.id)
+AND (NEW.agent_id<>OLD.agent_id OR NEW.subagent_type IS NOT NULL)
+BEGIN
+  SELECT RAISE(ABORT, 'cannot change scheduled session owner or type');
+END;
+"""
+
+
 class Database:
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -312,6 +396,22 @@ class Database:
                     f"数据库 schemaVersion={current} 高于当前 runtime 支持的 "
                     f"{SCHEMA_VERSION}，请升级应用"
                 )
+            if current <= 6:
+                table = conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name='schedules'"
+                ).fetchone()
+                if table is not None:
+                    columns = {row[1] for row in conn.execute("PRAGMA table_info(schedules)")}
+                    if "session_id" in columns:
+                        invalid = conn.execute(
+                            "SELECT 1 FROM schedules WHERE session_id IS NULL LIMIT 1"
+                        ).fetchone()
+                    else:
+                        invalid = conn.execute("SELECT 1 FROM schedules LIMIT 1").fetchone()
+                    if invalid is not None:
+                        raise SchemaVersionError(
+                            "现有定时任务缺少会话 ID，请先手动指定会话或删除，禁止静默创建新会话"
+                        )
             if current == 0:
                 conn.executescript(MIGRATION_V1)
                 current = 1
@@ -327,6 +427,12 @@ class Database:
             if current == 4:
                 conn.executescript(MIGRATION_V5)
                 current = 5
+            if current == 5:
+                conn.executescript(MIGRATION_V6)
+                current = 6
+            if current == 6:
+                conn.executescript(MIGRATION_V7)
+                current = 7
             if current != SCHEMA_VERSION:
                 raise SchemaVersionError(
                     f"无法从数据库 schemaVersion={current} 迁移到 {SCHEMA_VERSION}"
