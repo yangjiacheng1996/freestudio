@@ -19,4 +19,4 @@
 ## 下一项
 
 - 在 macOS runner 完成真实打包并上传产物。
-- 补齐 ENG-04 Playwright 端到端测试并纳入三平台 CI；新增依赖需单独记录许可证、必要性和人类批准。
+- ENG-04 已批准并安装 `@playwright/test@1.66.1`（Apache-2.0），已补齐 Playwright 配置、真实 runtime + 本地假模型的核心 E2E 用例和 CI 步骤；本地 **4 passed**（编码闭环、审批、会话恢复、子智能体），三平台实际运行仍待验证。依赖审批记录见 `harness/reports/dependencies.md`，用例说明见 `harness/reports/engineering_quality.md`。

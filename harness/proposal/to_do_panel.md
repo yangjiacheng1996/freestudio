@@ -251,8 +251,8 @@
 
 ### ENG-04 Playwright 端到端测试
 - 条款：9、18、98
-- 状态：未开始
-- 说明：覆盖 v0.1.0 三条验收场景与权限审批/子智能体/会话恢复等关键 E2E，纳入 CI。
+- 状态：进行中（本地 4 项 E2E 已通过，待三平台 CI 验证）
+- 说明：已覆盖 v0.1.0 核心编码闭环、权限审批、会话恢复和子智能体委派，并纳入三平台 CI。`@playwright/test@1.66.1` 的 Apache-2.0 许可证、必要性和人类批准记录见 `harness/reports/dependencies.md`，用例说明见 `harness/reports/engineering_quality.md`。
 
 ### ENG-05 依赖与许可证台账
 - 条款：28、100
