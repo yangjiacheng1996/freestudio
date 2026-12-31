@@ -175,17 +175,16 @@
 - 说明：schemaVersion 8、runtime 常驻调度、`missed` 标记与补跑/跳过 API、重叠跳过/排队、有限次重试、连续失败暂停、系统/站内通知；运行中禁止修改四元组或删除任务。
 
 ### SYNC-01 S3/WebDAV Agent 远端备份
-- 状态：已实现，待人类验收
+- 状态：已验收
 - 说明：S3 兼容存储/WebDAV、加密凭据、单 Bucket + 前缀目录、Agent 级备份频率、运行中 Agent 任务互斥、排除 `logs/cache/tmp` 和 `sync.json`；已取消远端 config 备份模块。详见 `runtime/src/freestudio_runtime/sync.py` 和 `harness/reports/sync.md`。
 
 ### SYNC-02 笔记增量同步与冲突
-- 条款：81
-- 状态：未开始
-- 说明：30 秒自动增量同步、离线队列与失败重试、版本/时间戳冲突保留双方并提示解决、同步状态 UI。
+- 状态：已取消
+- 说明：人类决定不开发；该功能与“不做笔记/RAG”的宪法边界冲突。
 
 ### SYNC-03 恢复、版本保留与传输安全
-- 状态：已验收
-- 说明：远端版本列表、下载与校验、staging 合并恢复、同 ID 跳过、同名不同 ID 自动后缀、原子替换与回滚、runtime 重启；TLS 和有限重试已接入。详见 `runtime/src/freestudio_runtime/restore.py` 和 `harness/reports/sync.md`。
+- 状态：部分实现
+- 说明：核心恢复流程已验收；继续开发版本保留策略、多设备锁/冲突处理、可选端到端加密和断点续传。详见 `runtime/src/freestudio_runtime/restore.py` 和 `harness/reports/sync.md`。
 
 ---
 
