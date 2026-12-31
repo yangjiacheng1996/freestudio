@@ -1641,6 +1641,7 @@ export function App(): ReactElement {
             定时任务
           </button>
         </nav>
+        <div className="primary-nav-divider" aria-hidden="true" />
 
         {activeView === "storage" ? (
           <div className="storage-submenu" aria-label="存储与安全子菜单">

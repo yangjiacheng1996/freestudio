@@ -737,8 +737,12 @@ button.secondary.danger {
   flex-direction: column;
   gap: 0.4rem;
   margin-top: 0.75rem;
-  padding-top: 0.75rem;
-  border-top: 1px solid var(--border);
+}
+
+.primary-nav-divider {
+  height: 1px;
+  margin: 0.75rem 0;
+  background: var(--border);
 }
 
 .storage-submenu .nav-button {
