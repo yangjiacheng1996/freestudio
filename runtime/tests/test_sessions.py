@@ -229,3 +229,6 @@ def test_session_event_list_returns_runtime_events(tmp_path: Path) -> None:
         assert events[0]["protocolVersion"] == 1
         missing = client.get("/api/v1/sessions/ses_missing/events", headers=headers)
         assert missing.status_code == 404
+        cursor = client.get("/api/v1/events/cursor", headers=headers)
+        assert cursor.status_code == 200, cursor.text
+        assert cursor.json()["cursor"] >= 1

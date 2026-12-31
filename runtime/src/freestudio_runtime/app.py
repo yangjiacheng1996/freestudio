@@ -1536,6 +1536,16 @@ def create_app(
     ) -> PromptOut:
         return runner_service.resume_interaction(interaction_id, payload)
 
+    @app.get(
+        "/api/v1/events/cursor",
+        response_model=EventCursorOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def global_event_cursor() -> dict[str, int]:
+        with db.connection() as conn:
+            row = conn.execute("SELECT COALESCE(MAX(rowid), 0) AS cursor FROM events").fetchone()
+        return {"cursor": int(row["cursor"]) if row is not None else 0}
+
     @app.get("/api/v1/events", dependencies=[Depends(_require_auth)])
     async def events(
         request: Request,

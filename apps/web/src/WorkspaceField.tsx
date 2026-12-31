@@ -21,6 +21,23 @@ export function WorkspaceField({
   onChange,
 }: WorkspaceFieldProps): ReactElement {
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [openError, setOpenError] = useState<string | null>(null);
+
+  async function openDirectory(target: string): Promise<void> {
+    setOpenError(null);
+    if (!window.freestudio?.openDirectory) {
+      setOpenError("当前环境不支持打开目录");
+      return;
+    }
+    try {
+      const opened = await window.freestudio.openDirectory(target);
+      if (!opened) {
+        setOpenError("无法打开该目录");
+      }
+    } catch {
+      setOpenError("无法打开该目录");
+    }
+  }
 
   async function browse(): Promise<void> {
     if (window.freestudio?.selectDirectory) {
@@ -75,6 +92,11 @@ export function WorkspaceField({
             <button type="button" className="secondary" onClick={() => void browse()}>
               浏览...
             </button>
+            {window.freestudio?.openDirectory && path ? (
+              <button type="button" className="secondary" onClick={() => void openDirectory(path)}>
+                打开
+              </button>
+            ) : null}
           </div>
           <small className="hint">
             如果多个 Agent 共用同一外部目录，可能会并发修改文件，请确认冲突风险；切换到外部目录后原默认工作区仍会保留。
@@ -86,10 +108,23 @@ export function WorkspaceField({
           ) : null}
         </>
       ) : (
-        <small className="hint">
-          {defaultPath ? `默认工作区位置：${defaultPath}` : "默认工作区会随 Agent 自动创建并保留。"}
-        </small>
+        <div className="workspace-path-row">
+          <small className="hint">
+            {defaultPath ? `默认工作区位置：${defaultPath}` : "默认工作区会随 Agent 自动创建并保留。"}
+          </small>
+          {defaultPath && window.freestudio?.openDirectory ? (
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => void openDirectory(defaultPath)}
+            >
+              打开默认工作区
+            </button>
+          ) : null}
+        </div>
       )}
+
+      {openError ? <small className="error">{openError}</small> : null}
 
       {pickerOpen ? (
         <DirectoryPicker

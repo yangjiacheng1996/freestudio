@@ -12,6 +12,7 @@ interface FreestudioBridge {
   getConnection(): Promise<RuntimeConnectionInfo>;
   openBrowser?(): Promise<boolean>;
   selectDirectory?(): Promise<string | null>;
+  openDirectory?(target: string): Promise<boolean>;
   writeClipboard?(text: string): Promise<boolean>;
 }
 

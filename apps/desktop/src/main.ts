@@ -14,11 +14,18 @@ import {
   dialog,
   ipcMain,
   Menu,
+  Notification,
+  screen,
   shell,
   type OpenDialogOptions,
 } from "electron";
 
 import { BrowserHost, createBrowserHostServer } from "./browser_host";
+import {
+  ScheduleNotificationListener,
+  notificationForEvent,
+} from "./schedule_notifications";
+import { loadWindowState, saveWindowState } from "./window_state";
 
 const RUNTIME_HOST = "127.0.0.1";
 const DEFAULT_RUNTIME_PORT = 20001;
@@ -35,6 +42,28 @@ let connectionPromise: Promise<RuntimeConnection> | null = null;
 let bridgeServer: http.Server | null = null;
 let bridgePort = 0;
 const bridgeToken = randomBytes(32).toString("hex");
+const scheduleNotifications = new ScheduleNotificationListener((event) => {
+  const text = notificationForEvent(event);
+  if (!text || !Notification.isSupported()) {
+    return;
+  }
+  try {
+    new Notification(text).show();
+  } catch {
+    console.error("Failed to show schedule notification");
+  }
+});
+let notificationConnectionKey: string | null = null;
+
+function activateScheduleNotifications(connection: RuntimeConnection): void {
+  const key = `${connection.baseUrl}/${connection.instanceId}`;
+  if (key === notificationConnectionKey) {
+    return;
+  }
+  notificationConnectionKey = key;
+  scheduleNotifications.start(connection);
+}
+
 Menu.setApplicationMenu(null);
 
 const browserHost = new BrowserHost();
@@ -250,9 +279,20 @@ async function startBrowserBridge(): Promise<void> {
 }
 
 function createWindow(): void {
+  const statePath = path.join(app.getPath("userData"), "window-state.json");
+  const state = loadWindowState(statePath);
+  const display = screen.getDisplayMatching({
+    x: state.x ?? 0,
+    y: state.y ?? 0,
+    width: state.width,
+    height: state.height,
+  });
+  const bounds = display.bounds;
   const window = new BrowserWindow({
-    width: 1280,
-    height: 800,
+    width: state.width,
+    height: state.height,
+    x: state.x ?? bounds.x + Math.floor((bounds.width - state.width) / 2),
+    y: state.y ?? bounds.y + Math.floor((bounds.height - state.height) / 2),
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
@@ -262,7 +302,40 @@ function createWindow(): void {
       webviewTag: false,
     },
   });
+  if (state.maximized) {
+    window.maximize();
+  }
   window.removeMenu();
+
+  const persistState = (): void => {
+    try {
+      const [width, height] = window.getSize();
+      const [x, y] = window.getPosition();
+      if (width === undefined || height === undefined || x === undefined || y === undefined) {
+        return;
+      }
+      saveWindowState(statePath, { width, height, x, y, maximized: window.isMaximized() });
+    } catch {
+      console.error("Failed to save window state");
+    }
+  };
+  let saveTimer: NodeJS.Timeout | null = null;
+  const scheduleSave = (): void => {
+    if (saveTimer) {
+      clearTimeout(saveTimer);
+    }
+    saveTimer = setTimeout(persistState, 100);
+  };
+  window.on("resize", scheduleSave);
+  window.on("move", scheduleSave);
+  window.on("maximize", scheduleSave);
+  window.on("unmaximize", scheduleSave);
+  window.on("close", persistState);
+  window.on("closed", () => {
+    if (saveTimer) {
+      clearTimeout(saveTimer);
+    }
+  });
 
   window.webContents.setWindowOpenHandler(({ url }) => {
     void shell.openExternal(url);
@@ -276,7 +349,14 @@ void app.whenReady().then(async () => {
   await startBrowserBridge().catch((error) => {
     console.error("Failed to start browser bridge", error);
   });
-  ipcMain.handle("freestudio:get-connection", () => ensureRuntimeConnection());
+  void ensureRuntimeConnection()
+    .then(activateScheduleNotifications)
+    .catch(() => console.error("Failed to start schedule notifications"));
+  ipcMain.handle("freestudio:get-connection", async () => {
+    const connection = await ensureRuntimeConnection();
+    activateScheduleNotifications(connection);
+    return connection;
+  });
   ipcMain.handle("freestudio:open-browser", () => {
     browserHost.ensure("default");
     return true;
@@ -302,6 +382,21 @@ void app.whenReady().then(async () => {
     }
     return result.filePaths[0] ?? null;
   });
+  ipcMain.handle("freestudio:open-directory", async (_event, target: unknown) => {
+    if (typeof target !== "string" || !target.trim()) {
+      return false;
+    }
+    const directory = path.resolve(target);
+    try {
+      const stat = await fs.promises.stat(directory);
+      if (!stat.isDirectory()) {
+        return false;
+      }
+      return (await shell.openPath(directory)) === "";
+    } catch {
+      return false;
+    }
+  });
   createWindow();
 
   app.on("activate", () => {
@@ -312,6 +407,8 @@ void app.whenReady().then(async () => {
 });
 
 app.on("before-quit", () => {
+  notificationConnectionKey = null;
+  scheduleNotifications.stop();
   browserHost.close();
   bridgeServer?.close();
   const childToStop = runtimeProcess;
