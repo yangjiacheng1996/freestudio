@@ -837,6 +837,15 @@ button.secondary.danger {
   color: var(--text);
 }
 
+.io-progress {
+  margin: 0.75rem 0;
+}
+
+.io-progress progress {
+  width: 100%;
+  height: 8px;
+}
+
 .sidebar-section.disabled {
   opacity: 0.5;
 }

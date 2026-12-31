@@ -212,6 +212,8 @@ export function SyncSettings({ client }: SyncSettingsProps): ReactElement {
     }
   }
 
+  const ioBusy = running !== null || restoring !== null;
+
   return (
     <section className="settings-panel sync-settings">
       <h3>同步与远端备份</h3>
@@ -223,6 +225,7 @@ export function SyncSettings({ client }: SyncSettingsProps): ReactElement {
               type="button"
               role="switch"
               aria-checked={config.enabled}
+              disabled={ioBusy}
               aria-label="启用远端备份"
               className={`sync-switch${config.enabled ? " on" : ""}`}
               onClick={() =>
@@ -406,16 +409,16 @@ export function SyncSettings({ client }: SyncSettingsProps): ReactElement {
             <p className="hint">远端备份尚未启用，请先勾选“启用远端备份”并保存配置。</p>
           ) : null}
           <div className="modal-actions">
-            <button type="submit" disabled={saving}>
+            <button type="submit" disabled={saving || ioBusy}>
               {saving ? "保存中..." : "保存同步配置"}
             </button>
-            <button type="button" className="secondary" disabled={testing} onClick={() => void testConnection()}>
+            <button type="button" className="secondary" disabled={testing || ioBusy} onClick={() => void testConnection()}>
               {testing ? "测试中..." : "测试连接"}
             </button>
             <button
               type="button"
               className="secondary"
-              disabled={!config.enabled || running !== null}
+              disabled={!config.enabled || ioBusy}
               title={!config.enabled ? "请先启用远端备份并保存配置" : undefined}
               onClick={() => void runBackup("storage")}
             >
@@ -424,16 +427,16 @@ export function SyncSettings({ client }: SyncSettingsProps): ReactElement {
             <button
               type="button"
               className="secondary"
-              disabled={!config.enabled || running !== null}
+              disabled={!config.enabled || ioBusy}
               title={!config.enabled ? "请先启用远端备份并保存配置" : undefined}
               onClick={() => void runBackup("config")}
             >
               {running === "config" ? "备份中..." : "立即备份配置"}
             </button>
-            <button type="button" className="secondary" onClick={() => void clearErrors()}>
+            <button type="button" className="secondary" disabled={ioBusy} onClick={() => void clearErrors()}>
               清除历史错误记录
             </button>
-            <button type="button" className="secondary" disabled={loadingBackups} onClick={() => void loadBackups()}>
+            <button type="button" className="secondary" disabled={loadingBackups || ioBusy} onClick={() => void loadBackups()}>
               {loadingBackups ? "加载中..." : "加载远端备份"}
             </button>
           </div>
@@ -458,13 +461,23 @@ export function SyncSettings({ client }: SyncSettingsProps): ReactElement {
               <button
                 type="button"
                 className="secondary"
-                disabled={restoring !== null}
+                disabled={ioBusy}
                 onClick={() => void restoreBackup(item.name)}
               >
                 {restoring === item.name ? "恢复中..." : "恢复"}
               </button>
             </p>
           ))}
+        </div>
+      ) : null}
+      {ioBusy ? (
+        <div className="io-progress" role="status" aria-live="polite">
+          <progress aria-label="备份或恢复进度" />
+          <p>
+            {restoring
+              ? `正在恢复备份 ${restoring}，请稍候...`
+              : `正在备份 ${running === "storage" ? "存储" : "配置"}，请稍候...`}
+          </p>
         </div>
       ) : null}
       {message ? <p className="settings-message">{message}</p> : null}
