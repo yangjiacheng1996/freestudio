@@ -8,9 +8,11 @@ import hmac
 import json
 import logging
 import os
+import re
 import tempfile
 import threading
 import time
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
@@ -28,7 +30,35 @@ from .storage_lifecycle import StorageLifecycle
 logger = logging.getLogger(__name__)
 SYNC_CONFIG_FILENAME = "sync.json"
 SYNC_SCHEMA_VERSION = 1
+_BACKUP_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 _BACKOFF_SECONDS = (1.0, 2.0, 4.0)
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}-", suffix=".tmp")
+    tmp_path = Path(tmp_name)
+    try:
+        os.chmod(tmp_path, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, ensure_ascii=False, indent=2)
+            handle.write("\n")
+        os.replace(tmp_path, path)
+        os.chmod(path, 0o600)
+    except BaseException:
+        try:
+            tmp_path.unlink()
+        except OSError:
+            pass
+        raise
 
 
 class RemoteBackendError(RuntimeError):
@@ -179,6 +209,35 @@ class S3Backend:
             raise RemoteBackendError(f"S3 连接测试失败：HTTP {status}", status)
         return {"ok": True, "status_code": status, "message": "S3 连接成功"}
 
+    def list_objects(self, prefix: str) -> list[dict[str, Any]]:
+        query = urllib_parse.urlencode({"list-type": "2", "prefix": prefix})
+        status, body = self._request_signed("GET", "", query=query)
+        if status != 200:
+            raise RemoteBackendError(f"S3 列表失败：HTTP {status}", status)
+        try:
+            root = ET.fromstring(body)
+        except ET.ParseError as exc:
+            raise RemoteBackendError("S3 列表响应不是合法 XML") from exc
+        result: list[dict[str, Any]] = []
+        for item in root.findall(".//{*}Contents"):
+            key = item.findtext("{*}Key")
+            if not key:
+                continue
+            result.append(
+                {
+                    "key": key,
+                    "size": int(item.findtext("{*}Size") or 0),
+                    "last_modified": item.findtext("{*}LastModified"),
+                }
+            )
+        return result
+
+    def download_file(self, key: str) -> bytes:
+        status, body = self._request_signed("GET", key)
+        if status != 200:
+            raise RemoteBackendError(f"S3 下载失败：HTTP {status}", status)
+        return body
+
 
 class WebDAVBackend:
     def __init__(self, endpoint: str, username: str = "", password: str = "") -> None:
@@ -210,6 +269,58 @@ class WebDAVBackend:
         if status not in {200, 207}:
             raise RemoteBackendError(f"WebDAV 连接测试失败：HTTP {status}", status)
         return {"ok": True, "status_code": status, "message": "WebDAV 连接成功"}
+
+    def _key_from_href(self, href: str) -> str:
+        path = urllib_parse.unquote(urllib_parse.urlparse(href).path)
+        endpoint_path = urllib_parse.urlparse(self.endpoint).path.rstrip("/")
+        if endpoint_path and path.startswith(endpoint_path):
+            path = path[len(endpoint_path) :]
+        return path.strip("/")
+
+    def list_objects(self, prefix: str) -> list[dict[str, Any]]:
+        pending = [prefix.strip("/")]
+        visited: set[str] = set()
+        result: list[dict[str, Any]] = []
+        while pending:
+            current = pending.pop()
+            if current in visited:
+                continue
+            visited.add(current)
+            url = self._url(current) if current else self.endpoint
+            headers = self._headers()
+            headers["Depth"] = "1"
+            status, body = _request(url, "PROPFIND", headers=headers)
+            if status not in {200, 207}:
+                raise RemoteBackendError(f"WebDAV 列表失败：HTTP {status}", status)
+            try:
+                root = ET.fromstring(body)
+            except ET.ParseError as exc:
+                raise RemoteBackendError("WebDAV 列表响应不是合法 XML") from exc
+            for response in root.findall(".//{*}response"):
+                href = response.findtext("{*}href") or ""
+                if not href:
+                    continue
+                key = self._key_from_href(href)
+                if response.find(".//{*}collection") is not None:
+                    if key and key != current:
+                        pending.append(key)
+                    continue
+                if not key or key == current:
+                    continue
+                result.append(
+                    {
+                        "key": key,
+                        "size": int(response.findtext(".//{*}getcontentlength") or 0),
+                        "last_modified": response.findtext(".//{*}getlastmodified"),
+                    }
+                )
+        return result
+
+    def download_file(self, key: str) -> bytes:
+        status, body = _request(self._url(key), "GET", headers=self._headers())
+        if status != 200:
+            raise RemoteBackendError(f"WebDAV 下载失败：HTTP {status}", status)
+        return body
 
 
 @dataclass(frozen=True)
@@ -386,11 +497,17 @@ class SyncManager:
         cipher: CredentialCipher,
         lifecycle: StorageLifecycle,
         ensure_idle: Any,
+        agents: Any = None,
+        agent_io: Any = None,
+        device_id: str = "",
     ) -> None:
         self.paths = paths
         self.cipher = cipher
         self.lifecycle = lifecycle
         self.ensure_idle = ensure_idle
+        self.agents = agents
+        self.agent_io = agent_io
+        self.device_id = device_id
         self.config_path = paths.config / SYNC_CONFIG_FILENAME
         self._lock = threading.RLock()
         self._stop = threading.Event()
@@ -517,6 +634,50 @@ class SyncManager:
         except RemoteBackendError as exc:
             return {"ok": False, "status_code": exc.status_code, "message": exc.message}
 
+    def list_backups(self) -> list[dict[str, Any]]:
+        backend = self._backend()
+        prefix = self._key("backups")
+        prefix = f"{prefix}/" if prefix else "backups/"
+        objects = backend.list_objects(prefix)
+        names: set[str] = set()
+        for item in objects:
+            key = str(item["key"])
+            if not key.endswith("/backup.json"):
+                continue
+            name = key.split("/")[-2]
+            if _BACKUP_NAME_RE.fullmatch(name) and name not in {"..", "."}:
+                names.add(name)
+        result: list[dict[str, Any]] = []
+        for name in sorted(names):
+            key = self._key("backups", name, "backup.json")
+            try:
+                metadata = json.loads(backend.download_file(key))
+            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+                raise ApiError(
+                    code="sync.backup_invalid",
+                    message=f"备份 {name} 的 backup.json 不合法",
+                    status_code=422,
+                ) from exc
+            if not isinstance(metadata, dict):
+                raise ApiError(
+                    code="sync.backup_invalid",
+                    message=f"备份 {name} 的 backup.json 必须是对象",
+                    status_code=422,
+                )
+            files = metadata.get("files", {})
+            result.append(
+                {
+                    "name": name,
+                    "createdAt": metadata.get("createdAt"),
+                    "databaseSchemaVersion": metadata.get("databaseSchemaVersion"),
+                    "rootSchemaVersion": metadata.get("rootSchemaVersion"),
+                    "deviceId": metadata.get("deviceId", ""),
+                    "module": metadata.get("module", "storage"),
+                    "fileCount": len(files) if isinstance(files, dict) else 0,
+                }
+            )
+        return result
+
     def _key(self, *parts: str) -> str:
         return "/".join(part for part in (self._config.root_prefix, *parts) if part)
 
@@ -527,6 +688,25 @@ class SyncManager:
             manifest = backup_dir / "manifest.json"
             if manifest.exists():
                 files.append(manifest)
+            agent_files: list[Path] = []
+            if self.agent_io is not None and self.agents is not None:
+                for agent in self.agents.list_agents():
+                    package = self.agent_io.export_agent(agent.id)
+                    data = base64.b64decode(package.package_base64)
+                    target = backup_dir / "agents" / f"{agent.id}.zip"
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(data)
+                    os.chmod(target, 0o600)
+                    agent_files.append(target)
+            metadata_path = backup_dir / "backup.json"
+            metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+            metadata["deviceId"] = self.device_id
+            metadata["module"] = "storage"
+            metadata_files = metadata.setdefault("files", {})
+            for path in agent_files:
+                metadata_files[path.relative_to(backup_dir).as_posix()] = _sha256(path)
+            _write_json_atomic(metadata_path, metadata)
+            files.extend(agent_files)
             keys = [
                 self._key("backups", backup_dir.name, path.relative_to(backup_dir).as_posix())
                 for path in files

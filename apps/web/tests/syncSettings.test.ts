@@ -18,5 +18,8 @@ describe("sync settings", () => {
     expect(panel).toContain("logs/cache/tmp");
     expect(panel).toContain("立即备份存储");
     expect(panel).toContain("立即备份配置");
+    expect(panel).toContain("client.listSyncBackups");
+    expect(panel).toContain("client.restoreSyncBackup");
+    expect(panel).toContain("恢复备份");
   });
 });

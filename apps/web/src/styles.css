@@ -738,6 +738,17 @@ button.secondary.danger {
   gap: 0.4rem;
 }
 
+.restore-backups h4 {
+  margin: 0.5rem 0;
+}
+
+.restore-backups p {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
 .sidebar-section.disabled {
   opacity: 0.5;
 }

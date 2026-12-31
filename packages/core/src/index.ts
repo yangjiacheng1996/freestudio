@@ -117,6 +117,26 @@ export interface SyncTestApiModel {
   message: string;
 }
 
+export interface SyncBackupVersionApiModel {
+  name: string;
+  createdAt: string | null;
+  databaseSchemaVersion: number | null;
+  rootSchemaVersion: number | null;
+  deviceId: string;
+  module: string;
+  fileCount: number;
+}
+
+export interface SyncRestoreApiModel {
+  ok: boolean;
+  status: string;
+  backup: string;
+  imported: string[];
+  skipped: string[];
+  restartRequired: boolean;
+  warning: string | null;
+}
+
 export interface ProviderApiModel {
   id: string;
   name: string;
@@ -799,6 +819,20 @@ export class RuntimeClient {
     return this.request<SyncRunApiModel>("/sync/run", {
       method: "POST",
       body: JSON.stringify({ module }),
+    });
+  }
+
+  async listSyncBackups(): Promise<SyncBackupVersionApiModel[]> {
+    return this.request<SyncBackupVersionApiModel[]>("/sync/backups");
+  }
+
+  async restoreSyncBackup(
+    name: string,
+    confirmed = true,
+  ): Promise<SyncRestoreApiModel> {
+    return this.request<SyncRestoreApiModel>("/sync/restore", {
+      method: "POST",
+      body: JSON.stringify({ name, confirmed }),
     });
   }
 

@@ -662,6 +662,31 @@ class SyncTestOut(ApiModel):
     message: str
 
 
+class SyncBackupVersionOut(ApiModel):
+    name: str
+    createdAt: str | None = None
+    databaseSchemaVersion: int | None = None
+    rootSchemaVersion: int | None = None
+    deviceId: str = ""
+    module: str = "storage"
+    fileCount: int = 0
+
+
+class SyncRestoreIn(ApiModel):
+    name: str = Field(min_length=1, max_length=128)
+    confirmed: bool = False
+
+
+class SyncRestoreOut(ApiModel):
+    ok: bool
+    status: str
+    backup: str
+    imported: list[str]
+    skipped: list[str]
+    restartRequired: bool
+    warning: str | None = None
+
+
 class SessionCreate(ApiModel):
     title: str | None = Field(default=None, max_length=200)
 

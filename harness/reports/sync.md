@@ -31,3 +31,11 @@
 - 浏览器已实际检查同步面板加载和保存配置，无页面错误。
 - 通过 1Panel 安装 Silo `2026-10-15`（容器 `1Panel-silo-VyIX`，API 9000、控制台 9001），使用测试 Bucket `freestudio-test` 验证 S3 签名、上传和时钟偏移重试。
 - 使用仅测试用途的 HTTPS 反向代理 `freestudio-silo-tls:9443` 和测试 CA完成端到端验证：`POST /api/v1/sync/test` 返回成功，`POST /api/v1/sync/run` 的 `config` 模块上传 `config/<时间戳>/cleanup.json` 并在 Silo 中确认。为避免上传真实数据，已将 `storage` 间隔设为 0，并在测试后将全局同步开关关闭。
+
+## 恢复备份（SYNC-03）
+
+- storage 备份额外包含每个 Agent 的完整迁移 ZIP，并记录设备 ID 和文件校验和。
+- `GET /api/v1/sync/backups` 列出远端版本；`POST /api/v1/sync/restore` 下载并校验 backup.json、数据库和 Agent ZIP。
+- 恢复在 staging 中复制当前存储并导入远端 Agent：同 ID 跳过，同名不同 ID 自动使用 ` (恢复)` / ` (恢复 2)` 后缀；完成后原子替换并支持回滚和 runtime 重启。
+- 不上传凭据，新设备需要重新配置 Provider。
+- 隔离的 Silo 端到端验证已成功：本地 `Coder` 保留，远端同名不同 ID Agent 导入为 `Coder (恢复)`。

@@ -1,4 +1,9 @@
-import type { RuntimeClient, SyncConfigApiModel, SyncConfigUpdateInput } from "@freestudio/core";
+import type {
+  RuntimeClient,
+  SyncBackupVersionApiModel,
+  SyncConfigApiModel,
+  SyncConfigUpdateInput,
+} from "@freestudio/core";
 import { useEffect, useState, type FormEvent, type ReactElement } from "react";
 
 interface SyncSettingsProps {
@@ -21,6 +26,9 @@ export function SyncSettings({ client }: SyncSettingsProps): ReactElement {
   const [secretAccessKey, setSecretAccessKey] = useState("");
   const [webdavUsername, setWebdavUsername] = useState("");
   const [webdavPassword, setWebdavPassword] = useState("");
+  const [backups, setBackups] = useState<SyncBackupVersionApiModel[]>([]);
+  const [loadingBackups, setLoadingBackups] = useState(false);
+  const [restoring, setRestoring] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -145,6 +153,44 @@ export function SyncSettings({ client }: SyncSettingsProps): ReactElement {
       setMessage("已清除历史错误记录。");
     } catch (caught) {
       setError(errorText(caught));
+    }
+  }
+
+  async function loadBackups(): Promise<void> {
+    setLoadingBackups(true);
+    setError(null);
+    try {
+      setBackups(await client.listSyncBackups());
+    } catch (caught) {
+      setError(errorText(caught));
+    } finally {
+      setLoadingBackups(false);
+    }
+  }
+
+  async function restoreBackup(name: string): Promise<void> {
+    if (!window.confirm(`确定从远端备份 ${name} 恢复吗？当前数据会先备份，恢复后 runtime 会自动重启。`)) {
+      return;
+    }
+    setRestoring(name);
+    setMessage(null);
+    setError(null);
+    try {
+      const result = await client.restoreSyncBackup(name, true);
+      setMessage(
+        result.ok
+          ? `恢复完成：导入 ${result.imported.length} 个 Agent，跳过 ${result.skipped.length} 个同 ID Agent。`
+          : `恢复失败：${result.warning ?? result.status}`,
+      );
+      if (!result.ok) {
+        setError(result.warning ?? result.status);
+      }
+      await refresh();
+      await loadBackups();
+    } catch (caught) {
+      setError(errorText(caught));
+    } finally {
+      setRestoring(null);
     }
   }
 
@@ -335,6 +381,9 @@ export function SyncSettings({ client }: SyncSettingsProps): ReactElement {
             <button type="button" className="secondary" onClick={() => void clearErrors()}>
               清除历史错误记录
             </button>
+            <button type="button" className="secondary" disabled={loadingBackups} onClick={() => void loadBackups()}>
+              {loadingBackups ? "加载中..." : "加载远端备份"}
+            </button>
           </div>
         </form>
       ) : null}
@@ -344,6 +393,24 @@ export function SyncSettings({ client }: SyncSettingsProps): ReactElement {
             <p key={item.module}>
               {item.module}：{item.last_status ?? "未运行"}
               {item.last_error ? `（上次记录：${item.last_error}）` : ""}
+            </p>
+          ))}
+        </div>
+      ) : null}
+      {backups.length > 0 ? (
+        <div className="hint restore-backups">
+          <h4>恢复备份</h4>
+          {backups.map((item) => (
+            <p key={item.name}>
+              <span>{item.name} · {item.createdAt ?? "未知时间"} · schema {item.databaseSchemaVersion ?? "未知"}</span>
+              <button
+                type="button"
+                className="secondary"
+                disabled={restoring !== null}
+                onClick={() => void restoreBackup(item.name)}
+              >
+                {restoring === item.name ? "恢复中..." : "恢复"}
+              </button>
             </p>
           ))}
         </div>

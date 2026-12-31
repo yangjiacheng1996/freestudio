@@ -648,7 +648,11 @@ class AgentIOService:
         return result
 
     def _materialize_files(
-        self, files: dict[str, bytes], target_dir: Path, new_agent_id: str
+        self,
+        files: dict[str, bytes],
+        target_dir: Path,
+        new_agent_id: str,
+        display_name: str | None = None,
     ) -> None:
         target_dir.mkdir(parents=True, exist_ok=False)
         (target_dir / "default_workspace").mkdir(parents=True, exist_ok=True)
@@ -670,6 +674,8 @@ class AgentIOService:
         config_path = target_dir / "agent.json"
         config = json.loads(config_path.read_text(encoding="utf-8"))
         config["id"] = new_agent_id
+        if display_name is not None:
+            config["name"] = display_name
         config["remote_consent_providers"] = []
         config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
         if "agent/mcp.json" not in files:
@@ -696,7 +702,23 @@ class AgentIOService:
             conflictAgentName=str(existing["name"]) if existing is not None else None,
         )
 
-    def import_agent(self, payload: AgentImportIn) -> AgentImportOut:
+    @staticmethod
+    def _unique_restore_name(conn: sqlite3.Connection, base: str) -> str:
+        candidate = f"{base} (恢复)"
+        index = 2
+        while (
+            conn.execute("SELECT 1 FROM agents WHERE name_key=?", (name_key(candidate),)).fetchone()
+            is not None
+        ):
+            candidate = f"{base} (恢复 {index})"
+            index += 1
+        return candidate
+
+    def import_agent(
+        self, payload: AgentImportIn, *, on_name_conflict: str = "reject"
+    ) -> AgentImportOut:
+        if on_name_conflict not in {"reject", "rename"}:
+            raise ApiError(code="validation", message="非法的同名处理策略", status_code=422)
         raw = _decode_package(payload.package_base64)
         files, manifest = _read_zip(raw, self.db.schema_version())
         agent_config = json.loads(files["agent/agent.json"].decode("utf-8"))
@@ -711,12 +733,15 @@ class AgentIOService:
         with self.db.connection() as conn:
             existing = conn.execute("SELECT id FROM agents WHERE name_key=?", (key,)).fetchone()
             if existing is not None:
-                raise ApiError(
-                    code="conflict",
-                    message="已存在同名 Agent（大小写不敏感），导入已被拒绝",
-                    hint="请先将本地同名 Agent 改名，再重新导入。",
-                    status_code=409,
-                )
+                if on_name_conflict != "rename":
+                    raise ApiError(
+                        code="conflict",
+                        message="已存在同名 Agent（大小写不敏感），导入已被拒绝",
+                        hint="请先将本地同名 Agent 改名，再重新导入。",
+                        status_code=409,
+                    )
+                name = self._unique_restore_name(conn, name)
+                key = name_key(name)
         new_agent_id = _new_id("agt_")
         rows: dict[str, list[dict[str, Any]]] = {}
         table_sql: dict[str, str] = {}
@@ -756,7 +781,7 @@ class AgentIOService:
             default_workspace_id = mappings["workspaces"][str(rows["workspaces"][0]["id"])]
         target_dir = self.paths.agents / new_agent_id
         try:
-            self._materialize_files(files, target_dir, new_agent_id)
+            self._materialize_files(files, target_dir, new_agent_id, name)
             with self.db.connection() as conn:
                 conn.execute("BEGIN")
                 if rows.get("agents"):
@@ -774,6 +799,8 @@ class AgentIOService:
                         "created_at": now,
                         "updated_at": now,
                     }
+                agent_row = dict(agent_row)
+                agent_row["name"] = name
                 agent_values = self._remap_row(
                     "agents", agent_row, mappings, all_mappings, new_agent_id, default_workspace_id
                 )

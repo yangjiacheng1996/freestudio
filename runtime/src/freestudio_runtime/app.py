@@ -34,6 +34,7 @@ from .electron_host import ElectronBrowserHost
 from .errors import ApiError
 from .instance import InstanceIdentity, load_or_create_instance
 from .providers import ProviderService, migrate_plaintext_headers
+from .restore import RestoreManager
 from .runner import AgentRunner
 from .scheduler import ScheduleService
 from .scheduler_runtime import ScheduleRunner
@@ -110,8 +111,11 @@ from .schemas import (
     StorageMigrateOut,
     StorageOut,
     SubagentSessionOut,
+    SyncBackupVersionOut,
     SyncConfigOut,
     SyncConfigUpdate,
+    SyncRestoreIn,
+    SyncRestoreOut,
     SyncRunIn,
     SyncRunOut,
     SyncTestOut,
@@ -258,7 +262,26 @@ def create_app(
             )
 
     storage_migration = StorageMigrationService(home_dir, paths.root, ensure_storage_idle)
-    sync_manager = SyncManager(paths, cipher, lifecycle, ensure_storage_idle)
+    sync_manager = SyncManager(
+        paths,
+        cipher,
+        lifecycle,
+        ensure_storage_idle,
+        agents=agents,
+        agent_io=agent_io,
+        device_id=identity.instance_id,
+    )
+    restore_manager = RestoreManager(
+        sync_manager,
+        paths,
+        cipher,
+        lifecycle,
+        agents,
+        agent_io,
+        ensure_storage_idle,
+        identity.instance_id,
+        on_restart=on_storage_migrated,
+    )
     auth_guard = AuthGuard(instance_id=identity.instance_id, token=identity.token)
     clipboard_service = LocalClipboard()
     pointer = pointer_path(home_dir)
@@ -292,6 +315,7 @@ def create_app(
     app.state.schedule_service = schedule_service
     app.state.schedule_runner = schedule_runner
     app.state.sync_manager = sync_manager
+    app.state.restore_manager = restore_manager
     app.state.agent_io = agent_io
     app.state.runner = runner
     app.state.browser_extensions = browser_extensions
@@ -1163,6 +1187,22 @@ def create_app(
     )
     def test_sync(request: Request) -> dict[str, Any]:
         return request.app.state.sync_manager.test_connection()
+
+    @app.get(
+        "/api/v1/sync/backups",
+        response_model=list[SyncBackupVersionOut],
+        dependencies=[Depends(_require_auth)],
+    )
+    def list_sync_backups(request: Request) -> list[dict[str, Any]]:
+        return request.app.state.restore_manager.list_backups()
+
+    @app.post(
+        "/api/v1/sync/restore",
+        response_model=SyncRestoreOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def restore_sync(request: Request, payload: SyncRestoreIn) -> dict[str, Any]:
+        return request.app.state.restore_manager.restore(payload.name, payload.confirmed)
 
     @app.post(
         "/api/v1/sync/clear-errors",
