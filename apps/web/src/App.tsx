@@ -68,6 +68,8 @@ import { parseToolResult } from "./toolResultContract";
 import { useAppStore } from "./store";
 
 const SIDEBAR_WIDTH_STORAGE_KEY = "freestudio.sidebarWidth";
+const SIDEBAR_COLLAPSED_STORAGE_KEY = "freestudio.sidebarCollapsed";
+const SIDEBAR_COLLAPSED_WIDTH = 48;
 const SIDEBAR_DEFAULT_WIDTH = 288;
 const SIDEBAR_MIN_WIDTH = 220;
 const SIDEBAR_MAX_WIDTH = 520;
@@ -955,6 +957,13 @@ export function App(): ReactElement {
   const [renameSessionId, setRenameSessionId] = useState<string | null>(null);
   const [deleteSessionId, setDeleteSessionId] = useState<string | null>(null);
   const [sidebarWidth, setSidebarWidth] = useState<number>(initialSidebarWidth);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY) === "true";
+    } catch {
+      return false;
+    }
+  });
   const messageListRef = useRef<HTMLElement | null>(null);
   const stickToBottomRef = useRef(true);
   const autoBootstrap = Boolean(window.freestudio?.getConnection) || import.meta.env.DEV;
@@ -1022,6 +1031,14 @@ export function App(): ReactElement {
       // Ignore storage failures (e.g. restricted origins); resizing still works in-session.
     }
   }, [sidebarWidth]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, String(sidebarCollapsed));
+    } catch {
+      // Ignore storage failures; collapsing still works in-session.
+    }
+  }, [sidebarCollapsed]);
 
   function startSidebarResize(event: ReactPointerEvent<HTMLDivElement>): void {
     event.preventDefault();
@@ -1573,9 +1590,21 @@ export function App(): ReactElement {
   return (
     <div
       className="studio-layout"
-      style={{ gridTemplateColumns: `${sidebarWidth}px minmax(0, 1fr)` }}
+      style={{
+        gridTemplateColumns: `${sidebarCollapsed ? SIDEBAR_COLLAPSED_WIDTH : sidebarWidth}px minmax(0, 1fr)`,
+      }}
     >
-      <aside className="sidebar">
+      <aside className={sidebarCollapsed ? "sidebar sidebar-collapsed" : "sidebar"}>
+        <button
+          type="button"
+          className="sidebar-collapse-toggle"
+          aria-label={sidebarCollapsed ? "展开菜单" : "收起菜单"}
+          aria-expanded={!sidebarCollapsed}
+          title={sidebarCollapsed ? "展开菜单" : "收起菜单"}
+          onClick={() => setSidebarCollapsed((current) => !current)}
+        >
+          {sidebarCollapsed ? "☰" : "◀ 收起菜单"}
+        </button>
         <div className="brand">
           <h1>freestudio</h1>
           <small>{status}</small>
@@ -1625,6 +1654,7 @@ export function App(): ReactElement {
 
         {activeView === "storage" ? (
           <div className="storage-submenu" aria-label="存储与安全子菜单">
+            <div className="storage-submenu-title">存储与安全 · 子菜单</div>
             {([
               ["directory", "存储目录更改"],
               ["cleanup", "清理与日志安全"],

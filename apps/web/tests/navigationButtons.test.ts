@@ -14,5 +14,9 @@ describe("Web and storage navigation entries", () => {
     expect(source).toContain("凭据安全");
     expect(source).toContain("同步与远端备份");
     expect(source).toContain("storage-submenu");
+    expect(source).toContain("storage-submenu-title");
+    expect(source).toContain("sidebar-collapse-toggle");
+    expect(source).toContain("sidebarCollapsed");
+    expect(source).toContain("SIDEBAR_COLLAPSED_WIDTH");
   });
 });

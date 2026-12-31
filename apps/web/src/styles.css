@@ -733,9 +733,45 @@ button.secondary.danger {
 }
 
 .storage-submenu {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  display: flex;
+  flex-direction: column;
   gap: 0.4rem;
+  padding: 0.55rem;
+  border: 1px solid var(--border);
+  border-radius: 0.55rem;
+  background: color-mix(in srgb, var(--panel) 70%, var(--bg));
+}
+
+.storage-submenu-title {
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.storage-submenu .nav-button {
+  flex: 0 0 auto;
+  width: 100%;
+  text-align: left;
+}
+
+.sidebar-collapse-toggle {
+  align-self: flex-start;
+  width: auto;
+  white-space: nowrap;
+}
+
+.sidebar-collapsed {
+  align-items: center;
+  padding: 0.5rem;
+}
+
+.sidebar-collapsed > :not(.sidebar-collapse-toggle) {
+  display: none;
+}
+
+.sidebar-collapsed .sidebar-collapse-toggle {
+  align-self: center;
+  font-size: 1.1rem;
 }
 
 .restore-backups h4 {
