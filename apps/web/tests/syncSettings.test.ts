@@ -6,6 +6,7 @@ describe("sync settings", () => {
   it("exposes encrypted remote backup configuration and actions", () => {
     const app = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
     const panel = readFileSync(new URL("../src/SyncSettings.tsx", import.meta.url), "utf8");
+    const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
     expect(app).toContain("<SyncSettings");
     expect(panel).toContain("client.getSyncConfig");
     expect(panel).toContain('role="switch"');
@@ -35,6 +36,10 @@ describe("sync settings", () => {
     expect(panel).toContain("switching");
     expect(panel).toContain("<progress");
     expect(panel).toContain("恢复备份");
+    expect(panel).toContain("restore-backup-actions");
+    expect(panel).toContain('<div className="restore-backup-row"');
+    expect(css).toContain(".restore-backup-actions");
+    expect(css).toContain("margin-left: auto");
     expect(panel).toContain("formatBackupTime");
     expect(panel).toContain("toLocaleString");
     expect(panel).toContain("backup-日期-时间-16位UUID");

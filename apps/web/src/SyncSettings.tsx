@@ -479,27 +479,29 @@ export function SyncSettings({ client }: SyncSettingsProps): ReactElement {
           <h4>恢复备份</h4>
           <p>新备份使用 backup-日期-时间-16位UUID 固定格式；页面时间按浏览器本地时区显示，旧备份仍可恢复。</p>
           {backups.map((item) => (
-            <p key={item.name}>
-              <span title={item.createdAt ?? undefined}>
+            <div className="restore-backup-row" key={item.name}>
+              <span className="restore-backup-info" title={item.createdAt ?? undefined}>
                 {item.name} · {formatBackupTime(item.createdAt)} · schema {item.databaseSchemaVersion ?? "未知"}
               </span>
-              <button
-                type="button"
-                className="secondary"
-                disabled={ioBusy}
-                onClick={() => void restoreBackup(item.name)}
-              >
-                {restoring === item.name ? "恢复中..." : "恢复"}
-              </button>
-              <button
-                type="button"
-                className="secondary"
-                disabled={ioBusy}
-                onClick={() => void deleteBackup(item.name)}
-              >
-                {deleting === item.name ? "删除中..." : "删除"}
-              </button>
-            </p>
+              <div className="restore-backup-actions">
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={ioBusy}
+                  onClick={() => void restoreBackup(item.name)}
+                >
+                  {restoring === item.name ? "恢复中..." : "恢复"}
+                </button>
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={ioBusy}
+                  onClick={() => void deleteBackup(item.name)}
+                >
+                  {deleting === item.name ? "删除中..." : "删除"}
+                </button>
+              </div>
+            </div>
           ))}
         </div>
       ) : null}

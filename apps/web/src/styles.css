@@ -787,11 +787,35 @@ button.secondary.danger {
   margin: 0.5rem 0;
 }
 
-.restore-backups p {
+.restore-backups p,
+.restore-backup-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 0.5rem;
+}
+
+.restore-backup-row > .restore-backup-info {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.restore-backup-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.4rem;
+  margin-left: auto;
+  flex: 0 0 auto;
+}
+
+@media (width<=760px) {
+  .restore-backup-row {
+    flex-wrap: wrap;
+  }
+
+  .restore-backup-actions {
+    width: 100%;
+  }
 }
 
 .sync-enabled-row {
