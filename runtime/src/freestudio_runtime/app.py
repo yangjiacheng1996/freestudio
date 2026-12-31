@@ -111,6 +111,8 @@ from .schemas import (
     StorageMigrateOut,
     StorageOut,
     SubagentSessionOut,
+    SyncBackupDeleteIn,
+    SyncBackupDeleteOut,
     SyncBackupVersionOut,
     SyncConfigOut,
     SyncConfigUpdate,
@@ -1195,6 +1197,16 @@ def create_app(
     )
     def list_sync_backups(request: Request) -> list[dict[str, Any]]:
         return request.app.state.restore_manager.list_backups()
+
+    @app.delete(
+        "/api/v1/sync/backups/{name}",
+        response_model=SyncBackupDeleteOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def delete_sync_backup(
+        request: Request, name: str, payload: SyncBackupDeleteIn
+    ) -> dict[str, Any]:
+        return request.app.state.sync_manager.delete_backup(name, payload.confirmed)
 
     @app.post(
         "/api/v1/sync/restore",

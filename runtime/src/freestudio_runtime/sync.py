@@ -243,6 +243,11 @@ class S3Backend:
             raise RemoteBackendError(f"S3 下载失败：HTTP {status}", status)
         return body
 
+    def delete_file(self, key: str) -> None:
+        status, _ = self._request_signed("DELETE", key)
+        if status not in {200, 204}:
+            raise RemoteBackendError(f"S3 删除失败：HTTP {status}", status)
+
 
 class WebDAVBackend:
     def __init__(self, endpoint: str, username: str = "", password: str = "") -> None:
@@ -326,6 +331,11 @@ class WebDAVBackend:
         if status != 200:
             raise RemoteBackendError(f"WebDAV 下载失败：HTTP {status}", status)
         return body
+
+    def delete_file(self, key: str) -> None:
+        status, _ = _request(self._url(key), "DELETE", headers=self._headers())
+        if status not in {200, 204}:
+            raise RemoteBackendError(f"WebDAV 删除失败：HTTP {status}", status)
 
 
 @dataclass(frozen=True)
@@ -686,6 +696,47 @@ class SyncManager:
             )
         return result
 
+    def begin_operation(self, operation: str) -> None:
+        """Serialize backup, restore and deletion within one runtime."""
+        with self._run_lock:
+            if self._running_modules:
+                raise ApiError(
+                    code="sync.backup_in_progress",
+                    message="备份、恢复或删除操作正在进行，请勿重复触发",
+                    status_code=409,
+                )
+            self._running_modules.add(operation)
+
+    def end_operation(self, operation: str) -> None:
+        with self._run_lock:
+            self._running_modules.discard(operation)
+
+    def delete_backup(self, name: str, confirmed: bool) -> dict[str, Any]:
+        if not confirmed:
+            raise ApiError(
+                code="sync.confirmation_required",
+                message="删除远端备份需要显式确认",
+                status_code=409,
+            )
+        if not _BACKUP_NAME_RE.fullmatch(name) or name in {"..", "."}:
+            raise ApiError(code="sync.invalid_backup", message="非法的备份名称", status_code=422)
+        self.begin_operation("delete")
+        try:
+            backend = self._backend()
+            prefix = self._key("backups", name) + "/"
+            objects = backend.list_objects(prefix)
+            if not objects:
+                raise ApiError(
+                    code="sync.backup_not_found", message="远端备份不存在", status_code=404
+                )
+            # Keep backup.json until the last so a failed deletion remains visible.
+            objects.sort(key=lambda item: str(item["key"]).endswith("/backup.json"))
+            for item in objects:
+                backend.delete_file(str(item["key"]))
+            return {"ok": True, "name": name, "deleted": len(objects)}
+        finally:
+            self.end_operation("delete")
+
     def _key(self, *parts: str) -> str:
         return "/".join(part for part in (self._config.root_prefix, *parts) if part)
 
@@ -762,19 +813,11 @@ class SyncManager:
                 message="立即备份需要显式确认",
                 status_code=409,
             )
-        with self._run_lock:
-            if module in self._running_modules:
-                raise ApiError(
-                    code="sync.backup_in_progress",
-                    message="该模块备份正在进行，请勿重复触发",
-                    status_code=409,
-                )
-            self._running_modules.add(module)
+        self.begin_operation(module)
         try:
             return self._run_module_unlocked(module)
         finally:
-            with self._run_lock:
-                self._running_modules.discard(module)
+            self.end_operation(module)
 
     def _run_module_unlocked(self, module: str) -> dict[str, Any]:
         if module != "storage":

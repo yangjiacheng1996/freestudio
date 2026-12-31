@@ -127,6 +127,12 @@ export interface SyncBackupVersionApiModel {
   fileCount: number;
 }
 
+export interface SyncBackupDeleteApiModel {
+  ok: boolean;
+  name: string;
+  deleted: number;
+}
+
 export interface SyncRestoreApiModel {
   ok: boolean;
   status: string;
@@ -827,6 +833,13 @@ export class RuntimeClient {
 
   async listSyncBackups(): Promise<SyncBackupVersionApiModel[]> {
     return this.request<SyncBackupVersionApiModel[]>("/sync/backups");
+  }
+
+  async deleteSyncBackup(name: string, confirmed = true): Promise<SyncBackupDeleteApiModel> {
+    return this.request<SyncBackupDeleteApiModel>(`/sync/backups/${encodeURIComponent(name)}`, {
+      method: "DELETE",
+      body: JSON.stringify({ confirmed }),
+    });
   }
 
   async restoreSyncBackup(

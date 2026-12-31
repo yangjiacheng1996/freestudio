@@ -9,8 +9,10 @@ import json
 import os
 import shutil
 import sqlite3
+import threading
 import uuid
 import zipfile
+from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -120,6 +122,8 @@ class RestoreManager:
         self.ensure_idle = ensure_idle
         self.device_id = device_id
         self.on_restart = on_restart
+        self._restore_lock = threading.Lock()
+        self._restore_active = False
 
     def list_backups(self) -> list[dict[str, Any]]:
         return self.sync_manager.list_backups()
@@ -156,34 +160,42 @@ class RestoreManager:
             )
         target_dir = self.paths.tmp / f"restore-{uuid.uuid4().hex}"
         target_dir.mkdir(parents=True, exist_ok=False)
-        for relative, expected_hash in files.items():
-            pure = PurePosixPath(str(relative))
-            if pure.is_absolute() or ".." in pure.parts or "\\" in str(relative):
-                raise _error("restore.unsafe_path", f"备份包含不安全路径：{relative}")
-            target = target_dir.joinpath(*pure.parts)
-            if target_dir not in target.parents:
-                raise _error("restore.unsafe_path", f"备份路径越界：{relative}")
-            data = backend.download_file(self.sync_manager._key("backups", name, str(relative)))
-            if hashlib.sha256(data).hexdigest() != expected_hash:
-                raise _error("restore.checksum_mismatch", f"文件校验和不匹配：{relative}")
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(data)
-            os.chmod(target, 0o600)
-        database = target_dir / "data" / "freestudio.db"
-        if not database.is_file():
-            raise _error("restore.backup_invalid", "备份缺少 data/freestudio.db")
-        conn: sqlite3.Connection | None = None
         try:
-            conn = sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True)
-            if any(row[0] != "ok" for row in conn.execute("PRAGMA integrity_check")):
-                raise _error("restore.database_corrupt", "备份数据库完整性检查失败")
-            row = conn.execute("SELECT value FROM schema_meta WHERE key='schemaVersion'").fetchone()
-            if row is None or int(row[0]) != database_version:
-                raise _error("restore.schema_mismatch", "backup.json 与数据库 schemaVersion 不一致")
-        finally:
-            if conn is not None:
-                conn.close()
-        return target_dir, metadata
+            for relative, expected_hash in files.items():
+                pure = PurePosixPath(str(relative))
+                if pure.is_absolute() or ".." in pure.parts or "\\" in str(relative):
+                    raise _error("restore.unsafe_path", f"备份包含不安全路径：{relative}")
+                target = target_dir.joinpath(*pure.parts)
+                if target_dir not in target.parents:
+                    raise _error("restore.unsafe_path", f"备份路径越界：{relative}")
+                data = backend.download_file(self.sync_manager._key("backups", name, str(relative)))
+                if hashlib.sha256(data).hexdigest() != expected_hash:
+                    raise _error("restore.checksum_mismatch", f"文件校验和不匹配：{relative}")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
+                os.chmod(target, 0o600)
+            database = target_dir / "data" / "freestudio.db"
+            if not database.is_file():
+                raise _error("restore.backup_invalid", "备份缺少 data/freestudio.db")
+            conn: sqlite3.Connection | None = None
+            try:
+                conn = sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True)
+                if any(row[0] != "ok" for row in conn.execute("PRAGMA integrity_check")):
+                    raise _error("restore.database_corrupt", "备份数据库完整性检查失败")
+                row = conn.execute(
+                    "SELECT value FROM schema_meta WHERE key='schemaVersion'"
+                ).fetchone()
+                if row is None or int(row[0]) != database_version:
+                    raise _error(
+                        "restore.schema_mismatch", "backup.json 与数据库 schemaVersion 不一致"
+                    )
+            finally:
+                if conn is not None:
+                    conn.close()
+            return target_dir, metadata
+        except BaseException:
+            shutil.rmtree(target_dir, ignore_errors=True)
+            raise
 
     def _import_agents(
         self, backup_dir: Path, metadata: dict[str, Any], staging: Path
@@ -219,7 +231,114 @@ class RestoreManager:
         finally:
             staging_db.close()
 
+    def _lock_path(self) -> Path:
+        return self.paths.root.parent / f".{self.paths.root.name}.restore.lock"
+
+    def _acquire_lock(self) -> tuple[Path, str]:
+        lock_path = self._lock_path()
+        token = uuid.uuid4().hex
+        now = datetime.now(UTC)
+        for _attempt in range(2):
+            try:
+                fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            except FileExistsError:
+                try:
+                    payload = json.loads(lock_path.read_text(encoding="utf-8"))
+                    updated = datetime.fromisoformat(payload.get("updatedAt", payload["createdAt"]))
+                    stale = now - updated > timedelta(minutes=30)
+                except (
+                    OSError,
+                    ValueError,
+                    KeyError,
+                    TypeError,
+                    AttributeError,
+                    json.JSONDecodeError,
+                ):
+                    try:
+                        modified = datetime.fromtimestamp(lock_path.stat().st_mtime, UTC)
+                        stale = now - modified > timedelta(minutes=30)
+                    except FileNotFoundError:
+                        continue
+                    except OSError:
+                        stale = False
+                if not stale:
+                    raise _error("restore.lock_busy", "另一个恢复任务正在进行", 409) from None
+                lock_path.unlink(missing_ok=True)
+                continue
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(
+                    {
+                        "deviceId": self.device_id,
+                        "pid": os.getpid(),
+                        "token": token,
+                        "createdAt": now.isoformat(),
+                        "updatedAt": now.isoformat(),
+                    },
+                    handle,
+                )
+            return lock_path, token
+        raise _error("restore.lock_busy", "无法获取恢复锁", 409)
+
+    def _heartbeat_lock(self, lock_path: Path, token: str, stop: threading.Event) -> None:
+        while not stop.wait(10):
+            try:
+                payload = json.loads(lock_path.read_text(encoding="utf-8"))
+                if payload.get("token") != token:
+                    return
+                payload["updatedAt"] = datetime.now(UTC).isoformat()
+                tmp_path = lock_path.with_name(f".{lock_path.name}.{token}.tmp")
+                try:
+                    tmp_path.write_text(json.dumps(payload), encoding="utf-8")
+                    os.chmod(tmp_path, 0o600)
+                    os.replace(tmp_path, lock_path)
+                finally:
+                    tmp_path.unlink(missing_ok=True)
+            except (OSError, ValueError, AttributeError, json.JSONDecodeError):
+                return
+
+    def _release_lock(self, lock_path: Path, token: str) -> None:
+        try:
+            payload = json.loads(lock_path.read_text(encoding="utf-8"))
+            if payload.get("token") == token:
+                lock_path.unlink(missing_ok=True)
+        except (OSError, ValueError, AttributeError, json.JSONDecodeError):
+            pass
+
     def restore(self, name: str, confirmed: bool) -> dict[str, Any]:
+        if not confirmed:
+            raise _error("restore.confirmation_required", "恢复备份需要显式确认", 409)
+        with self._restore_lock:
+            if self._restore_active:
+                raise _error("restore.lock_busy", "另一个恢复任务正在进行", 409)
+            self._restore_active = True
+        try:
+            lock_path, token = self._acquire_lock()
+        except BaseException:
+            with self._restore_lock:
+                self._restore_active = False
+            raise
+        heartbeat_stop = threading.Event()
+        heartbeat = threading.Thread(
+            target=self._heartbeat_lock,
+            args=(lock_path, token, heartbeat_stop),
+            daemon=True,
+            name="freestudio-restore-lock-heartbeat",
+        )
+        heartbeat.start()
+        try:
+            self.sync_manager.begin_operation("restore")
+            try:
+                return self._restore_unlocked(name, confirmed)
+            finally:
+                self.sync_manager.end_operation("restore")
+        finally:
+            heartbeat_stop.set()
+            heartbeat.join(timeout=2)
+            self._release_lock(lock_path, token)
+            with self._restore_lock:
+                self._restore_active = False
+
+    def _restore_unlocked(self, name: str, confirmed: bool) -> dict[str, Any]:
         if not confirmed:
             raise _error("restore.confirmation_required", "恢复备份需要显式确认", 409)
         self.ensure_idle()

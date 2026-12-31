@@ -86,6 +86,9 @@ class MemoryBackend:
             if key.startswith(prefix)
         ]
 
+    def delete_file(self, key: str) -> None:
+        del self.files[key]
+
     def test(self) -> dict:
         return {"ok": True, "status_code": 200, "message": "ok"}
 
@@ -170,3 +173,41 @@ def test_restore_requires_confirmation(tmp_path: Path) -> None:
         with pytest.raises(ApiError) as caught:
             app.state.restore_manager.restore(backup_name, confirmed=False)
         assert caught.value.code == "restore.confirmation_required"
+
+
+def test_restore_lock_busy_is_released_after_failed_acquire(tmp_path: Path) -> None:
+    app, headers = _setup(tmp_path)
+    with TestClient(app) as client:
+        _create_agent(client, headers)
+        backend = MemoryBackend()
+        backup_name = _enable_and_backup(app, backend)
+        restore = app.state.restore_manager
+        lock_path, token = restore._acquire_lock()
+        try:
+            with pytest.raises(ApiError) as caught:
+                restore.restore(backup_name, confirmed=True)
+            assert caught.value.code == "restore.lock_busy"
+            assert restore._restore_active is False
+        finally:
+            restore._release_lock(lock_path, token)
+        result = restore.restore(backup_name, confirmed=True)
+        assert result["ok"] is True
+        assert not restore._lock_path().exists()
+        assert restore._restore_active is False
+
+
+def test_restore_rejects_active_backup_operation(tmp_path: Path) -> None:
+    app, headers = _setup(tmp_path)
+    with TestClient(app) as client:
+        _create_agent(client, headers)
+        backend = MemoryBackend()
+        backup_name = _enable_and_backup(app, backend)
+        manager = app.state.sync_manager
+        manager.begin_operation("storage")
+        try:
+            with pytest.raises(ApiError) as caught:
+                app.state.restore_manager.restore(backup_name, confirmed=True)
+            assert caught.value.code == "sync.backup_in_progress"
+            assert not app.state.restore_manager._lock_path().exists()
+        finally:
+            manager.end_operation("storage")

@@ -31,6 +31,7 @@ export function SyncSettings({ client }: SyncSettingsProps): ReactElement {
   const [backups, setBackups] = useState<SyncBackupVersionApiModel[]>([]);
   const [loadingBackups, setLoadingBackups] = useState(false);
   const [restoring, setRestoring] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<TestResultData | null>(null);
   const [switching, setSwitching] = useState(false);
 
@@ -212,6 +213,25 @@ export function SyncSettings({ client }: SyncSettingsProps): ReactElement {
     }
   }
 
+  async function deleteBackup(name: string): Promise<void> {
+    if (!window.confirm(`确定永久删除远端备份 ${name} 吗？此操作不可撤销。`)) {
+      return;
+    }
+    setDeleting(name);
+    setMessage(null);
+    setError(null);
+    try {
+      const result = await client.deleteSyncBackup(name, true);
+      setMessage(`已删除远端备份 ${result.name}，共删除 ${result.deleted} 个文件。`);
+      setBackups((current) => current.filter((item) => item.name !== name));
+      await refresh();
+    } catch (caught) {
+      setError(errorText(caught));
+    } finally {
+      setDeleting(null);
+    }
+  }
+
   async function toggleEnabled(): Promise<void> {
     if (!config) {
       return;
@@ -228,7 +248,7 @@ export function SyncSettings({ client }: SyncSettingsProps): ReactElement {
     }
   }
 
-  const ioBusy = running !== null || restoring !== null || switching;
+  const ioBusy = running !== null || restoring !== null || deleting !== null || switching;
 
   return (
     <section className="settings-panel sync-settings">
@@ -311,7 +331,7 @@ export function SyncSettings({ client }: SyncSettingsProps): ReactElement {
                   current ? { ...current, root_prefix: event.target.value } : current,
                 )
               }
-              placeholder="留空使用 backups/ 和 config/"
+              placeholder="留空使用 backups/"
             />
           </label>
           <div className="workspace-path-row">
@@ -457,6 +477,14 @@ export function SyncSettings({ client }: SyncSettingsProps): ReactElement {
               >
                 {restoring === item.name ? "恢复中..." : "恢复"}
               </button>
+              <button
+                type="button"
+                className="secondary"
+                disabled={ioBusy}
+                onClick={() => void deleteBackup(item.name)}
+              >
+                {deleting === item.name ? "删除中..." : "删除"}
+              </button>
             </p>
           ))}
         </div>
@@ -465,11 +493,13 @@ export function SyncSettings({ client }: SyncSettingsProps): ReactElement {
         <div className="io-progress" role="status" aria-live="polite">
           <progress aria-label="备份或恢复进度" />
           <p>
-            {switching
-              ? "正在保存同步配置，请稍候..."
-              : restoring
-                ? `正在恢复备份 ${restoring}，请稍候...`
-                : "正在备份存储，请稍候..."}
+            {deleting
+              ? `正在删除远端备份 ${deleting}，请稍候...`
+              : switching
+                ? "正在保存同步配置，请稍候..."
+                : restoring
+                  ? `正在恢复备份 ${restoring}，请稍候...`
+                  : "正在备份存储，请稍候..."}
           </p>
         </div>
       ) : null}

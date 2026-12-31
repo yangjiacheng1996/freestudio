@@ -184,7 +184,7 @@
 
 ### SYNC-03 恢复、版本保留与传输安全
 - 状态：部分实现
-- 说明：核心恢复流程已验收；继续开发版本保留策略、多设备锁/冲突处理、可选端到端加密和断点续传。详见 `runtime/src/freestudio_runtime/restore.py` 和 `harness/reports/sync.md`。
+- 说明：核心恢复流程已验收；已增加显式确认的远端删除和备份/恢复/删除后端互斥锁。继续开发跨设备远程租约/冲突处理、可选端到端加密和断点续传；旧版本不自动清理。详见 `runtime/src/freestudio_runtime/restore.py` 和 `harness/reports/sync.md`。
 
 ---
 

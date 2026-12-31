@@ -673,6 +673,16 @@ class SyncBackupVersionOut(ApiModel):
     fileCount: int = 0
 
 
+class SyncBackupDeleteIn(ApiModel):
+    confirmed: bool = False
+
+
+class SyncBackupDeleteOut(ApiModel):
+    ok: bool
+    name: str
+    deleted: int
+
+
 class SyncRestoreIn(ApiModel):
     name: str = Field(min_length=1, max_length=128)
     confirmed: bool = False

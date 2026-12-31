@@ -27,6 +27,9 @@ describe("sync settings", () => {
     expect(panel).toContain("存储自动备份已关闭，但可以手动立即备份");
     expect(panel).toContain("client.listSyncBackups");
     expect(panel).toContain("client.restoreSyncBackup");
+    expect(panel).toContain("client.deleteSyncBackup");
+    expect(panel).toContain("永久删除远端备份");
+    expect(panel).toContain("deleting");
     expect(panel).toContain("ioBusy");
     expect(panel).toContain("toggleEnabled");
     expect(panel).toContain("switching");

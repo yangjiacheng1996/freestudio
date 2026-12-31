@@ -29,6 +29,7 @@ class FakeBackend:
     def __init__(self, *, fail: bool = False) -> None:
         self.fail = fail
         self.uploads: list[tuple[str, bytes]] = []
+        self.deleted: list[str] = []
         self.attempts = 0
 
     def put_file(self, key: str, data: bytes) -> None:
@@ -43,6 +44,13 @@ class FakeBackend:
             for key, data in self.uploads
             if key.startswith(prefix)
         ]
+
+    def download_file(self, key: str) -> bytes:
+        return dict(self.uploads)[key]
+
+    def delete_file(self, key: str) -> None:
+        self.deleted.append(key)
+        self.uploads = [(item_key, data) for item_key, data in self.uploads if item_key != key]
 
     def test(self) -> dict:
         return {"ok": True, "status_code": 200, "message": "ok"}
@@ -221,6 +229,54 @@ def test_manual_backup_allowed_when_automatic_schedule_disabled(tmp_path: Path) 
     manager._backend = lambda: fake
     result = manager.run_module("storage")
     assert result["ok"] is True
+
+
+def test_remote_backup_delete_requires_confirmation_and_removes_version(
+    tmp_path: Path,
+) -> None:
+    app, headers = _setup(tmp_path)
+    manager = app.state.sync_manager
+    _enable_s3(manager)
+    fake = FakeBackend()
+    manager._backend = lambda: fake
+    backup = manager.run_module("storage")
+    assert backup["ok"] is True
+    name = manager.list_backups()[0]["name"]
+    with pytest.raises(ApiError) as caught:
+        manager.delete_backup(name, confirmed=False)
+    assert caught.value.code == "sync.confirmation_required"
+    assert fake.uploads
+
+    result = manager.delete_backup(name, confirmed=True)
+    assert result == {"ok": True, "name": name, "deleted": 3}
+    assert fake.uploads == []
+    assert fake.deleted[-1].endswith("/backup.json")
+    assert manager.list_backups() == []
+
+    with TestClient(app) as client:
+        response = client.request(
+            "DELETE",
+            f"/api/v1/sync/backups/{name}",
+            headers=headers,
+            json={"confirmed": True},
+        )
+        assert response.status_code == 404
+        assert response.json()["error"]["code"] == "sync.backup_not_found"
+
+
+def test_backup_and_restore_operations_are_mutually_exclusive(tmp_path: Path) -> None:
+    app, _headers = _setup(tmp_path)
+    manager = app.state.sync_manager
+    manager.begin_operation("restore")
+    with pytest.raises(ApiError) as caught:
+        manager.run_module("storage")
+    assert caught.value.code == "sync.backup_in_progress"
+    manager.end_operation("restore")
+    manager.begin_operation("delete")
+    with pytest.raises(ApiError) as caught:
+        manager.run_module("storage")
+    assert caught.value.code == "sync.backup_in_progress"
+    manager.end_operation("delete")
 
 
 def test_s3_sigv4_request_is_signed() -> None:
