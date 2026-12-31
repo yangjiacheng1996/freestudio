@@ -87,8 +87,13 @@ def _request(
             return response.status, response.read()
     except urllib_error.HTTPError as exc:
         # Do not return response bodies: they can contain provider-specific details.
+        message = (
+            "请求体过大（HTTP 413），请检查远端代理的 client_max_body_size"
+            if exc.code == 413
+            else f"远端请求失败：HTTP {exc.code}"
+        )
         raise RemoteBackendError(
-            f"远端请求失败：HTTP {exc.code}",
+            message,
             status_code=exc.code,
             response_headers=dict(exc.headers.items()) if exc.headers else {},
         ) from exc
