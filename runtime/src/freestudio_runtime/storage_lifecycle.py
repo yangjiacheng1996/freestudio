@@ -9,7 +9,7 @@ import shutil
 import sqlite3
 import tempfile
 import uuid
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -76,6 +76,11 @@ def _copy_atomic(source: Path, target: Path) -> None:
         except OSError:
             pass
         raise
+
+
+def _local_now() -> datetime:
+    """Return an aware datetime in the runtime operating system's local timezone."""
+    return datetime.now().astimezone()
 
 
 class StorageLifecycle:
@@ -183,7 +188,8 @@ class StorageLifecycle:
         )
 
     def _create_backup(self, database_version: int, manifest_version: int | None) -> Path:
-        timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+        now = _local_now()
+        timestamp = now.strftime("%Y%m%dT%H%M%S%f%z")
         backup_dir = self.backup_root / f"schema-{timestamp}-{uuid.uuid4().hex}"
         backup_db = backup_dir / "data" / "freestudio.db"
         backup_db.parent.mkdir(parents=True, exist_ok=True)
@@ -203,7 +209,7 @@ class StorageLifecycle:
                 _copy_atomic(self.manifest_path, backup_dir / ROOT_MANIFEST_FILENAME)
             metadata = {
                 "formatVersion": ROOT_FORMAT_VERSION,
-                "createdAt": datetime.now(UTC).isoformat(),
+                "createdAt": now.isoformat(),
                 "databaseSchemaVersion": database_version,
                 "rootSchemaVersion": manifest_version,
                 "manifestExisted": manifest_existed,

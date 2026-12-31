@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -78,6 +79,30 @@ def test_legacy_upgrade_creates_backup_and_updates_manifest(tmp_path: Path) -> N
     assert not (backup / "logs").exists()
     assert not (backup / "cache").exists()
     assert not (backup / "tmp").exists()
+
+
+def test_backup_name_uses_os_local_timezone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = ensure_storage(tmp_path / "home")
+    lifecycle = StorageLifecycle(paths)
+    db = lifecycle.open_database()
+    db.close()
+    local_now = datetime(
+        2026,
+        12,
+        31,
+        10,
+        35,
+        44,
+        925123,
+        tzinfo=timezone(timedelta(hours=8)),
+    )
+    monkeypatch.setattr("freestudio_runtime.storage_lifecycle._local_now", lambda: local_now)
+    backup = lifecycle.create_backup()
+    assert backup.name.startswith("schema-20261231T103544925123+0800-")
+    metadata = json.loads((backup / "backup.json").read_text(encoding="utf-8"))
+    assert metadata["createdAt"] == "2026-12-31T10:35:44.925123+08:00"
 
 
 def test_failed_upgrade_restores_database_and_legacy_manifest_state(

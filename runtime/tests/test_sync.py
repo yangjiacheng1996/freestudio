@@ -279,6 +279,11 @@ def test_backup_and_restore_operations_are_mutually_exclusive(tmp_path: Path) ->
     manager.end_operation("delete")
 
 
+def test_backup_name_accepts_local_offset_and_legacy_utc() -> None:
+    assert sync_module._BACKUP_NAME_RE.fullmatch("schema-20261231T103544925123+0800-abc123")
+    assert sync_module._BACKUP_NAME_RE.fullmatch("schema-20261231T023544912018Z-abc123")
+
+
 def test_s3_sigv4_request_is_signed() -> None:
     backend = S3Backend("https://s3.example.com", "test-bucket", "us-east-1", "AKID", "SECRET")
     url, headers = backend._signed_request("PUT", "backups/test/file.txt", b"abc")

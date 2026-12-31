@@ -30,7 +30,7 @@ from .storage_lifecycle import StorageLifecycle
 logger = logging.getLogger(__name__)
 SYNC_CONFIG_FILENAME = "sync.json"
 SYNC_SCHEMA_VERSION = 1
-_BACKUP_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
+_BACKUP_NAME_RE = re.compile(r"^[A-Za-z0-9_.+-]+$")
 _BACKOFF_SECONDS = (1.0, 2.0, 4.0)
 
 
