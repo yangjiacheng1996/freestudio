@@ -6,7 +6,7 @@ describe("Web and storage navigation entries", () => {
   it("keeps both browser and storage settings buttons", () => {
     const source = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
     expect(source).toContain("浏览器");
-    expect(source).toContain("存储与安全");
+    expect(source).toContain("存储安全");
     expect(source).toContain("onClick={() => void ensureBrowser()}");
     expect(source).toContain("onClick={() => setActiveView(\"storage\")}");
     expect(source).toContain("存储目录更改");

@@ -1631,7 +1631,7 @@ export function App(): ReactElement {
             className={activeView === "storage" ? "nav-button active" : "nav-button"}
             onClick={() => setActiveView("storage")}
           >
-            存储与安全
+            存储安全
           </button>
           <button
             type="button"
@@ -1644,7 +1644,7 @@ export function App(): ReactElement {
         <div className="primary-nav-divider" aria-hidden="true" />
 
         {activeView === "storage" ? (
-          <div className="storage-submenu" aria-label="存储与安全子菜单">
+          <div className="storage-submenu" aria-label="存储安全子菜单">
             {([
               ["directory", "存储目录更改"],
               ["cleanup", "清理与日志安全"],
