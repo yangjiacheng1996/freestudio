@@ -100,25 +100,44 @@ def test_backup_name_uses_os_local_timezone(
     )
     monkeypatch.setattr("freestudio_runtime.storage_lifecycle._local_now", lambda: local_now)
     backup = lifecycle.create_backup()
-    assert backup.name.startswith("schema-20261231T103544925123+0800-")
+    assert backup.name.startswith("backup-20261231-103544-")
+    assert len(backup.name.rsplit("-", 1)[1]) == 16
     metadata = json.loads((backup / "backup.json").read_text(encoding="utf-8"))
     assert metadata["createdAt"] == "2026-12-31T10:35:44.925123+08:00"
 
 
-def test_backup_name_includes_safe_hostname_and_instance_identity(tmp_path: Path) -> None:
+def test_backup_name_uses_fixed_format_without_hostname(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     paths = ensure_storage(tmp_path / "home")
     instance_id = "12345678-1234-5678-9abc-def012345678"
-    lifecycle = StorageLifecycle(paths, hostname="My Host/上海", instance_id=instance_id)
+    lifecycle = StorageLifecycle(paths, instance_id=instance_id)
     db = lifecycle.open_database()
     db.close()
+    local_now = datetime(2026, 12, 31, 19, 9, 3, tzinfo=timezone(timedelta(hours=8)))
+    monkeypatch.setattr("freestudio_runtime.storage_lifecycle._local_now", lambda: local_now)
     backup = lifecycle.create_backup()
-    assert "-my-host-12345678-" in backup.name
-    assert "/" not in backup.name
-    assert "\\" not in backup.name
-    assert len(backup.name) <= 128
+    assert backup.name.startswith("backup-20261231-190903-")
+    assert len(backup.name) == 39
+    assert len(backup.name.rsplit("-", 1)[1]) == 16
     metadata = json.loads((backup / "backup.json").read_text(encoding="utf-8"))
-    assert metadata["hostname"] == "My Host/上海"
     assert metadata["deviceId"] == instance_id
+    assert "hostname" not in metadata
+
+
+def test_latest_backup_uses_created_at_across_name_formats(tmp_path: Path) -> None:
+    paths = ensure_storage(tmp_path / "home")
+    lifecycle = StorageLifecycle(paths)
+    db = lifecycle.open_database()
+    db.close()
+    newest = lifecycle.create_backup()
+    legacy = paths.root / "backups" / "schema-20200101T000000000000Z-legacy"
+    legacy.mkdir(parents=True)
+    (legacy / "backup.json").write_text(
+        json.dumps({"formatVersion": 1, "createdAt": "2020-01-01T00:00:00+00:00"}),
+        encoding="utf-8",
+    )
+    assert lifecycle.latest_backup() == newest
 
 
 def test_failed_upgrade_restores_database_and_legacy_manifest_state(

@@ -279,7 +279,8 @@ def test_backup_and_restore_operations_are_mutually_exclusive(tmp_path: Path) ->
     manager.end_operation("delete")
 
 
-def test_backup_name_accepts_local_offset_and_legacy_utc() -> None:
+def test_backup_name_accepts_fixed_and_legacy_formats() -> None:
+    assert sync_module._BACKUP_NAME_RE.fullmatch("backup-20261231-190903-0123456789abcdef")
     assert sync_module._BACKUP_NAME_RE.fullmatch("schema-20261231T103544925123+0800-abc123")
     assert sync_module._BACKUP_NAME_RE.fullmatch(
         "schema-20261231T103544925123+0800-my-host-12345678-abc123"

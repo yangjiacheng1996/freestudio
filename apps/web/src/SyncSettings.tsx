@@ -477,7 +477,7 @@ export function SyncSettings({ client }: SyncSettingsProps): ReactElement {
       {backups.length > 0 ? (
         <div className="hint restore-backups">
           <h4>恢复备份</h4>
-          <p>新备份名称使用操作系统本地时区；页面时间按浏览器本地时区显示，旧 UTC 备份仍可恢复。</p>
+          <p>新备份使用 backup-日期-时间-16位UUID 固定格式；页面时间按浏览器本地时区显示，旧备份仍可恢复。</p>
           {backups.map((item) => (
             <p key={item.name}>
               <span title={item.createdAt ?? undefined}>

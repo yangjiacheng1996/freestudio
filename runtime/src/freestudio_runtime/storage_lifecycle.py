@@ -5,14 +5,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import re
 import shutil
-import socket
 import sqlite3
 import tempfile
-import unicodedata
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -86,24 +83,13 @@ def _local_now() -> datetime:
     return datetime.now().astimezone()
 
 
-def _hostname_slug(value: str) -> str:
-    normalized = unicodedata.normalize("NFKC", value).casefold()
-    slug = re.sub(r"[^a-z0-9_.-]+", "-", normalized).strip("-._")
-    slug = slug[:32].rstrip("-._")
-    return slug or "unknown"
-
-
 class StorageLifecycle:
     """Open and upgrade a storage root without silently downgrading it."""
 
-    def __init__(
-        self, paths: StoragePaths, *, hostname: str | None = None, instance_id: str = ""
-    ) -> None:
+    def __init__(self, paths: StoragePaths, *, instance_id: str = "") -> None:
         self.paths = paths
         self.manifest_path = paths.root / ROOT_MANIFEST_FILENAME
         self.backup_root = paths.root / BACKUP_DIRNAME
-        self.hostname = hostname or socket.gethostname()
-        self.hostname_slug = _hostname_slug(self.hostname)
         self.instance_id = instance_id
 
     def _corruption(self, message: str) -> StorageLifecycleError:
@@ -179,7 +165,7 @@ class StorageLifecycle:
     def latest_backup(self) -> Path | None:
         if not self.backup_root.exists():
             return None
-        candidates: list[Path] = []
+        candidates: list[tuple[float, str, Path]] = []
         for directory in self.backup_root.iterdir():
             if not directory.is_dir():
                 continue
@@ -188,9 +174,24 @@ class StorageLifecycle:
                 metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
             except (OSError, UnicodeDecodeError, json.JSONDecodeError):
                 continue
-            if isinstance(metadata, dict) and metadata.get("formatVersion") == ROOT_FORMAT_VERSION:
-                candidates.append(directory)
-        return max(candidates, key=lambda path: path.name) if candidates else None
+            if (
+                not isinstance(metadata, dict)
+                or metadata.get("formatVersion") != ROOT_FORMAT_VERSION
+            ):
+                continue
+            try:
+                created_at = datetime.fromisoformat(
+                    str(metadata.get("createdAt", "")).replace("Z", "+00:00")
+                )
+                if created_at.tzinfo is None:
+                    created_at = created_at.replace(tzinfo=UTC)
+                timestamp = created_at.timestamp()
+            except (OSError, TypeError, ValueError, OverflowError):
+                timestamp = float("-inf")
+            candidates.append((timestamp, directory.name, directory))
+        if not candidates:
+            return None
+        return max(candidates, key=lambda item: (item[0], item[1]))[2]
 
     def create_backup(self) -> Path:
         """Create a consistent backup for non-schema data migrations."""
@@ -204,11 +205,8 @@ class StorageLifecycle:
 
     def _create_backup(self, database_version: int, manifest_version: int | None) -> Path:
         now = _local_now()
-        timestamp = now.strftime("%Y%m%dT%H%M%S%f%z")
-        instance_part = f"-{self.instance_id[:8]}" if self.instance_id else ""
-        backup_dir = self.backup_root / (
-            f"schema-{timestamp}-{self.hostname_slug}{instance_part}-{uuid.uuid4().hex}"
-        )
+        timestamp = now.strftime("%Y%m%d-%H%M%S")
+        backup_dir = self.backup_root / f"backup-{timestamp}-{uuid.uuid4().hex[:16]}"
         backup_db = backup_dir / "data" / "freestudio.db"
         backup_db.parent.mkdir(parents=True, exist_ok=True)
         source: sqlite3.Connection | None = None
@@ -228,7 +226,6 @@ class StorageLifecycle:
             metadata = {
                 "formatVersion": ROOT_FORMAT_VERSION,
                 "createdAt": now.isoformat(),
-                "hostname": self.hostname,
                 "deviceId": self.instance_id,
                 "databaseSchemaVersion": database_version,
                 "rootSchemaVersion": manifest_version,

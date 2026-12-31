@@ -37,6 +37,6 @@ describe("sync settings", () => {
     expect(panel).toContain("恢复备份");
     expect(panel).toContain("formatBackupTime");
     expect(panel).toContain("toLocaleString");
-    expect(panel).toContain("操作系统本地时区");
+    expect(panel).toContain("backup-日期-时间-16位UUID");
   });
 });
