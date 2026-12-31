@@ -231,7 +231,7 @@ def create_app(
         bridge_host = "127.0.0.1"
     bridge_url = browser_bridge_url or f"http://{bridge_host}:{runtime_port or 20001}"
     browser_extensions = BrowserExtensionService(bridge_url)
-    electron_host = ElectronBrowserHost(paths.tmp)
+    electron_host = ElectronBrowserHost(paths.tmp, config_home=home_dir)
     cleanup = CleanupManager(paths, protected_paths=electron_host.protected_paths)
     runner = AgentRunner(
         db,

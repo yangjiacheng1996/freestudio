@@ -16,6 +16,8 @@ from typing import Any
 import httpx
 from freechain.tools import ToolException
 
+from .config import read_config_file
+
 
 class ElectronBrowserHost:
     """Start and call an Electron Chromium helper without user pairing."""
@@ -27,9 +29,17 @@ class ElectronBrowserHost:
         electron_bin: str | None = None,
         entry: str | None = None,
         startup_timeout_seconds: float = 20.0,
+        config_home: Path | None = None,
     ) -> None:
         self.tmp_dir = tmp_dir
         self.electron_bin = electron_bin or os.environ.get("FREESTUDIO_ELECTRON_BIN")
+        if not self.electron_bin and config_home is not None:
+            try:
+                configured = read_config_file(config_home).get("electron_bin")
+                if isinstance(configured, str) and configured.strip():
+                    self.electron_bin = configured.strip()
+            except Exception:
+                pass
         self.entry = entry or os.environ.get("FREESTUDIO_BROWSER_HOST_ENTRY")
         self.startup_timeout_seconds = startup_timeout_seconds
         self._lock = threading.RLock()
@@ -37,6 +47,7 @@ class ElectronBrowserHost:
         self._token = ""
         self._port: int | None = None
         self._ready_path: Path | None = None
+        self._log_path: Path | None = None
         self._project_root = Path(__file__).resolve().parents[3]
 
     def _command(self) -> tuple[str, str]:
@@ -101,6 +112,17 @@ class ElectronBrowserHost:
                 pass
             self._ready_path = None
 
+    def _error_detail(self) -> str:
+        if self._log_path is None or not self._log_path.exists():
+            return ""
+        try:
+            detail = self._log_path.read_text(encoding="utf-8", errors="ignore")[-2000:].strip()
+        except OSError:
+            return ""
+        if self._token:
+            detail = detail.replace(self._token, "<redacted>")
+        return detail
+
     def ensure_started(self) -> None:
         with self._lock:
             if (
@@ -121,15 +143,18 @@ class ElectronBrowserHost:
                     "FREESTUDIO_BROWSER_HOST_READY": str(ready_path),
                 }
             )
+            log_path = self.tmp_dir / f"electron-browser-host-{uuid.uuid4().hex}.log"
+            self._log_path = log_path
             try:
-                process = subprocess.Popen(
-                    [binary, entry],
-                    cwd=str(self._project_root),
-                    env=env,
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
+                with log_path.open("wb") as log_handle:
+                    process = subprocess.Popen(
+                        [binary, entry],
+                        cwd=str(self._project_root),
+                        env=env,
+                        stdin=subprocess.DEVNULL,
+                        stdout=log_handle,
+                        stderr=log_handle,
+                    )
             except OSError as exc:
                 raise ToolException(f"无法启动 Electron 浏览器宿主: {type(exc).__name__}") from exc
             self._process = process
@@ -147,13 +172,19 @@ class ElectronBrowserHost:
                     except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
                         pass
                 if process.poll() is not None:
+                    detail = self._error_detail()
                     self._stop_locked()
-                    raise ToolException(
-                        "Electron 浏览器宿主启动后退出；请检查 Electron 二进制和 sandbox 权限"
-                    )
+                    message = "Electron 浏览器宿主启动后退出；请检查 Electron 二进制和 sandbox 权限"
+                    if detail:
+                        message += f"；错误输出：{detail}"
+                    raise ToolException(message)
                 time.sleep(0.05)
+            detail = self._error_detail()
             self._stop_locked()
-            raise ToolException("Electron 浏览器宿主启动超时；请检查 Electron 安装和 sandbox 权限")
+            message = "Electron 浏览器宿主启动超时；请检查 Electron 安装和 sandbox 权限"
+            if detail:
+                message += f"；错误输出：{detail}"
+            raise ToolException(message)
 
     def call(self, action: str, params: dict[str, Any], *, session_id: str) -> Any:
         self.ensure_started()
@@ -184,7 +215,8 @@ class ElectronBrowserHost:
 
     def protected_paths(self) -> tuple[Path, ...]:
         with self._lock:
-            return (self._ready_path,) if self._ready_path is not None else ()
+            paths = tuple(path for path in (self._ready_path, self._log_path) if path is not None)
+            return paths
 
     def close(self) -> None:
         with self._lock:
