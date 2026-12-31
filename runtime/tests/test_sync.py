@@ -169,6 +169,9 @@ def test_s3_sigv4_request_is_signed() -> None:
     backend = S3Backend("https://s3.example.com", "test-bucket", "us-east-1", "AKID", "SECRET")
     url, headers = backend._signed_request("PUT", "backups/test/file.txt", b"abc")
     assert url.startswith("https://s3.example.com/test-bucket/backups/test/file.txt")
+    assert backend._url("backups/test", "list-type=2&max-keys=1").endswith(
+        "?list-type=2&max-keys=1"
+    )
     assert headers["Authorization"].startswith("AWS4-HMAC-SHA256")
     assert headers["x-amz-content-sha256"] == (
         "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"

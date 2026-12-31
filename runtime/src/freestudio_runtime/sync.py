@@ -13,6 +13,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
 from urllib import error as urllib_error
@@ -31,9 +32,15 @@ _BACKOFF_SECONDS = (1.0, 2.0, 4.0)
 
 
 class RemoteBackendError(RuntimeError):
-    def __init__(self, message: str, status_code: int | None = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        status_code: int | None = None,
+        response_headers: dict[str, str] | None = None,
+    ) -> None:
         self.status_code = status_code
         self.message = message
+        self.response_headers = response_headers or {}
         super().__init__(message)
 
 
@@ -50,7 +57,11 @@ def _request(
             return response.status, response.read()
     except urllib_error.HTTPError as exc:
         # Do not return response bodies: they can contain provider-specific details.
-        raise RemoteBackendError(f"远端请求失败：HTTP {exc.code}", status_code=exc.code) from exc
+        raise RemoteBackendError(
+            f"远端请求失败：HTTP {exc.code}",
+            status_code=exc.code,
+            response_headers=dict(exc.headers.items()) if exc.headers else {},
+        ) from exc
     except urllib_error.URLError as exc:
         raise RemoteBackendError(f"网络错误：{exc.reason}") from exc
 
@@ -74,18 +85,25 @@ class S3Backend:
 
     def _url(self, key: str, query: str = "") -> str:
         path = f"/{self.bucket}/{key}" if key else f"/{self.bucket}"
-        return self.endpoint + urllib_parse.quote(path, safe="/-_.~") + query
+        return (
+            self.endpoint + urllib_parse.quote(path, safe="/-_.~") + ("?" + query if query else "")
+        )
 
     @staticmethod
     def _hmac(key: bytes, value: str) -> bytes:
         return hmac.new(key, value.encode("utf-8"), hashlib.sha256).digest()
 
     def _signed_request(
-        self, method: str, key: str, body: bytes = b"", query: str = ""
+        self,
+        method: str,
+        key: str,
+        body: bytes = b"",
+        query: str = "",
+        now: datetime | None = None,
     ) -> tuple[str, dict[str, str]]:
         url = self._url(key, query)
         parsed = urllib_parse.urlparse(url)
-        now = datetime.now(UTC)
+        now = now or datetime.now(UTC)
         amz_date = now.strftime("%Y%m%dT%H%M%SZ")
         date_stamp = now.strftime("%Y%m%d")
         payload_hash = hashlib.sha256(body).hexdigest()
@@ -131,15 +149,32 @@ class S3Backend:
         )
         return url, headers
 
+    def _request_signed(
+        self,
+        method: str,
+        key: str,
+        body: bytes = b"",
+        query: str = "",
+        now: datetime | None = None,
+    ) -> tuple[int, bytes]:
+        try:
+            url, headers = self._signed_request(method, key, body, query, now=now)
+            return _request(url, method, body=body, headers=headers)
+        except RemoteBackendError as exc:
+            date_value = exc.response_headers.get("Date")
+            if exc.status_code != 403 or now is not None or not date_value:
+                raise
+            server_time = parsedate_to_datetime(date_value)
+            url, headers = self._signed_request(method, key, body, query, now=server_time)
+            return _request(url, method, body=body, headers=headers)
+
     def put_file(self, key: str, data: bytes) -> None:
-        url, headers = self._signed_request("PUT", key, data)
-        status, _ = _request(url, "PUT", body=data, headers=headers)
+        status, _ = self._request_signed("PUT", key, data)
         if status not in {200, 201, 204}:
             raise RemoteBackendError(f"S3 上传失败：HTTP {status}", status)
 
-    def test(self) -> dict[str, Any]:
-        url, headers = self._signed_request("GET", "", query="list-type=2&max-keys=1")
-        status, _ = _request(url, "GET", headers=headers)
+    def test(self, now: datetime | None = None) -> dict[str, Any]:
+        status, _ = self._request_signed("GET", "", query="list-type=2&max-keys=1", now=now)
         if status != 200:
             raise RemoteBackendError(f"S3 连接测试失败：HTTP {status}", status)
         return {"ok": True, "status_code": status, "message": "S3 连接成功"}
