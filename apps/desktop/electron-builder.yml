@@ -53,3 +53,10 @@ deb:
 rpm:
   packageName: freestudio
   artifactName: freestudio-${version}-${arch}.${ext}
+
+mac:
+  target:
+    - dmg
+    - zip
+  artifactName: freestudio-${version}-${arch}.${ext}
+  category: public.app-category.developer-tools

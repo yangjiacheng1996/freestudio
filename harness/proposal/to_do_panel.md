@@ -213,8 +213,8 @@
 
 ### PKG-01 macOS / Linux 自包含运行时与打包
 - 条款：6、19、90
-- 状态：部分实现（仅 Windows 打包脚本/产物）
-- 说明：macOS/Linux 自包含 Python 运行时准备、electron-builder 对应平台安装包、CI 三平台构建验证与发布产物。
+- 状态：部分实现（Windows/Linux/macOS 脚本与 CI 配置已补齐，待三平台构建验证）
+- 说明：macOS/Linux 自包含 Python 运行时准备、electron-builder 对应平台安装包、CI 三平台构建验证与发布产物；macOS DMG/ZIP 配置和 package-macos job 已补齐，详见 `harness/reports/packaging.md`。
 
 ---
 
@@ -268,7 +268,7 @@
 | 顺序 | 待办编号 | 决策/备注 | 负责人/分支 | 状态 |
 |---|---|---|---|---|
 | 1 | DESK-01 | Electron能力补齐，含定时任务系统通知 | PM / feat/integration/web-gui-navigation | 进行中 |
-| 2 | PKG-01 + ENG-04 | macOS/Linux打包、Playwright与三平台CI | PM / feat/desktop/pkg-01 | 待开发 |
+| 2 | PKG-01 + ENG-04 | macOS/Linux打包、Playwright与三平台CI | PM / feat/desktop/pkg-01 | 进行中 |
 | 3 | UI-I18N-01 | 中英文、主题与无障碍 | PM / feat/frontend/i18n-theme | 待开发 |
 | 4 | DOC-01 | 16语言README与中英文用户文档 | PM / docs/readme-i18n | 待开发 |
 | 5 | CLI-01 → MOBILE-01 → VSC-01 | 多端瘦客户端 | PM / 后续模块分支 | 待开发 |

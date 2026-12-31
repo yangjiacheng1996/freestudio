@@ -15,7 +15,8 @@
     "start": "electron .",
     "package": "electron-builder",
     "package:win": "electron-builder --win nsis portable --x64",
-    "package:linux": "electron-builder --linux deb rpm --x64"
+    "package:linux": "electron-builder --linux deb rpm --x64",
+    "package:mac": "electron-builder --mac dmg zip --x64"
   },
   "devDependencies": {
     "@freestudio/web": "workspace:*",
