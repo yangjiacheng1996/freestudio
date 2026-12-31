@@ -184,7 +184,7 @@
 - 说明：30 秒自动增量同步、离线队列与失败重试、版本/时间戳冲突保留双方并提示解决、同步状态 UI。
 
 ### SYNC-03 恢复、版本保留与传输安全
-- 状态：已实现，待人类验收
+- 状态：已验收
 - 说明：远端版本列表、下载与校验、staging 合并恢复、同 ID 跳过、同名不同 ID 自动后缀、原子替换与回滚、runtime 重启；TLS 和有限重试已接入。详见 `runtime/src/freestudio_runtime/restore.py` 和 `harness/reports/sync.md`。
 
 ---
