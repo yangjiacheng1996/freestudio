@@ -8,6 +8,8 @@ describe("sync settings", () => {
     const panel = readFileSync(new URL("../src/SyncSettings.tsx", import.meta.url), "utf8");
     expect(app).toContain("<SyncSettings");
     expect(panel).toContain("client.getSyncConfig");
+    expect(panel).toContain('role="switch"');
+    expect(panel).toContain("aria-checked");
     expect(panel).toContain("client.updateSyncConfig");
     expect(panel).toContain("client.testSyncConnection");
     expect(panel).toContain("TestResultModal");

@@ -214,18 +214,23 @@ export function SyncSettings({ client }: SyncSettingsProps): ReactElement {
       {loading ? <p className="hint">正在读取同步配置...</p> : null}
       {config ? (
         <form className="settings-form" onSubmit={(event) => void save(event)}>
-          <label className="hint">
-            <input
-              type="checkbox"
-              checked={config.enabled}
-              onChange={(event) =>
+          <div className="sync-enabled-row">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={config.enabled}
+              aria-label="启用远端备份"
+              className={`sync-switch${config.enabled ? " on" : ""}`}
+              onClick={() =>
                 setConfig((current) =>
-                  current ? { ...current, enabled: event.target.checked } : current,
+                  current ? { ...current, enabled: !current.enabled } : current,
                 )
               }
-            />
-            启用远端备份
-          </label>
+            >
+              <span className="sync-switch-thumb" />
+            </button>
+            <span className="sync-switch-label">启用远端备份</span>
+          </div>
           <label className="hint">
             后端
             <select

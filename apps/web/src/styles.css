@@ -794,6 +794,49 @@ button.secondary.danger {
   gap: 0.5rem;
 }
 
+.sync-enabled-row {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.sync-switch {
+  position: relative;
+  width: 40px;
+  height: 22px;
+  flex: 0 0 auto;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--muted);
+  cursor: pointer;
+}
+
+.sync-switch.on {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.sync-switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 0.15s ease;
+}
+
+.sync-switch.on .sync-switch-thumb {
+  transform: translateX(18px);
+}
+
+.sync-switch-label,
+.sync-settings .hint {
+  color: var(--text);
+}
+
 .sidebar-section.disabled {
   opacity: 0.5;
 }
