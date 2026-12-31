@@ -406,7 +406,7 @@ class SyncConfig:
             "max_retries",
             "max_backups",
         ):
-            value = raw.get(key)
+            value = raw.get(key, 10 if key == "max_backups" else None)
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                 raise ApiError(
                     code="sync.invalid_interval",
