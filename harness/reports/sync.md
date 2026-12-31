@@ -12,7 +12,7 @@
 ## 备份行为
 
 - `storage` 模块复用 `StorageLifecycle.create_backup()` 创建一致性主库、根清单和 `backup.json`，上传前检查运行中的 Agent 任务；忙碌时记录 `skipped_busy`，不上传。
-- `config` 模块上传 `config/cleanup.json`。`logs/`、`cache/`、`tmp/` 不参与备份。
+- 已取消远端 `config` 备份模块和按钮，仅保留 Agent 的 `storage` 备份与恢复；本地 `cleanup.json` 的清理功能不受影响。`logs/`、`cache/`、`tmp/` 不参与备份。
 - 远端采用单 Bucket + 根前缀：`backups/<时间戳>/...` 和 `config/<时间戳>/cleanup.json`，时间戳保留不同版本，避免静默覆盖。
 - 网络失败按 1、2、4 秒有限退避重试；失败状态、错误和文件数持久化，下一周期重试，不静默丢任务。
 - 手动备份要求显式确认，后端按模块加锁防止重复并发；`max_backups` 默认 10，0 表示不限，达到上限会阻止新备份，不自动删除旧版本。

@@ -136,22 +136,22 @@ def test_busy_storage_is_skipped_without_upload(tmp_path: Path) -> None:
     assert storage["last_status"] == "skipped_busy"
 
 
-def test_config_module_and_retry_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_storage_retry_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sync_module, "_BACKOFF_SECONDS", (0.0,))
     app, _headers = _setup(tmp_path)
     manager = app.state.sync_manager
     _enable_s3(manager)
     fake = FakeBackend()
     manager._backend = lambda: fake
-    result = manager.run_module("config")
+    result = manager.run_module("storage")
     assert result["ok"] is True
-    assert result["files"] == 1
-    assert fake.uploads[0][0].startswith("config/")
+    assert result["files"] == 3
+    assert fake.uploads[0][0].startswith("backups/")
 
     failing = FakeBackend(fail=True)
     manager._backend = lambda: failing
     manager.update({"max_retries": 2})
-    failed = manager.run_module("config")
+    failed = manager.run_module("storage")
     assert failed["ok"] is False
     assert failed["status"] == "failed"
     assert failing.attempts == 3
@@ -165,7 +165,7 @@ def test_sync_run_and_test_routes(tmp_path: Path) -> None:
         fake = FakeBackend()
         manager._backend = lambda: fake
         run = client.post(
-            "/api/v1/sync/run", headers=headers, json={"module": "config", "confirmed": True}
+            "/api/v1/sync/run", headers=headers, json={"module": "storage", "confirmed": True}
         )
         assert run.status_code == 200
         assert run.json()["ok"] is True
@@ -191,11 +191,11 @@ def test_backup_requires_confirmation_and_rejects_concurrent_run(tmp_path: Path)
         manager.run_module("config", confirmed=False)
     assert caught.value.code == "sync.confirmation_required"
 
-    manager._running_modules.add("config")
+    manager._running_modules.add("storage")
     with pytest.raises(ApiError) as caught:
-        manager.run_module("config")
+        manager.run_module("storage")
     assert caught.value.code == "sync.backup_in_progress"
-    manager._running_modules.discard("config")
+    manager._running_modules.discard("storage")
 
 
 def test_retention_limit_blocks_new_backup(tmp_path: Path) -> None:
@@ -216,7 +216,7 @@ def test_manual_backup_allowed_when_automatic_schedule_disabled(tmp_path: Path) 
     app, _headers = _setup(tmp_path)
     manager = app.state.sync_manager
     _enable_s3(manager)
-    manager.update({"storage_interval_hours": 0, "config_interval_hours": 0})
+    manager.update({"storage_interval_hours": 0})
     fake = FakeBackend()
     manager._backend = lambda: fake
     result = manager.run_module("storage")

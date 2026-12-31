@@ -339,7 +339,6 @@ class SyncConfig:
     region: str = "us-east-1"
     use_tls: bool = True
     storage_interval_hours: int = 6
-    config_interval_hours: int = 24
     max_retries: int = 3
     max_backups: int = 10
     s3_access_key_id_enc: str = ""
@@ -407,7 +406,6 @@ class SyncConfig:
         intervals: dict[str, int] = {}
         for key in (
             "storage_interval_hours",
-            "config_interval_hours",
             "max_retries",
             "max_backups",
         ):
@@ -435,7 +433,6 @@ class SyncConfig:
             region=str(raw.get("region", "us-east-1")),
             use_tls=True,
             storage_interval_hours=intervals["storage_interval_hours"],
-            config_interval_hours=intervals["config_interval_hours"],
             max_retries=intervals["max_retries"],
             max_backups=intervals["max_backups"],
             s3_access_key_id_enc=str(raw.get("s3_access_key_id_enc", "")),
@@ -456,7 +453,6 @@ class SyncConfig:
             "region": self.region,
             "use_tls": self.use_tls,
             "storage_interval_hours": self.storage_interval_hours,
-            "config_interval_hours": self.config_interval_hours,
             "max_retries": self.max_retries,
             "max_backups": self.max_backups,
             "s3_access_key_id_enc": self.s3_access_key_id_enc,
@@ -468,10 +464,7 @@ class SyncConfig:
 
     def public(self) -> dict[str, Any]:
         modules = []
-        for module, interval in (
-            ("storage", self.storage_interval_hours),
-            ("config", self.config_interval_hours),
-        ):
+        for module, interval in (("storage", self.storage_interval_hours),):
             status = self.module_status.get(module, {})
             modules.append(
                 {
@@ -493,7 +486,6 @@ class SyncConfig:
             "region": self.region,
             "use_tls": self.use_tls,
             "storage_interval_hours": self.storage_interval_hours,
-            "config_interval_hours": self.config_interval_hours,
             "max_retries": self.max_retries,
             "max_backups": self.max_backups,
             "modules": modules,
@@ -697,46 +689,36 @@ class SyncManager:
     def _key(self, *parts: str) -> str:
         return "/".join(part for part in (self._config.root_prefix, *parts) if part)
 
-    def _prepare(self, module: str) -> tuple[list[Path], list[str]]:
-        if module == "storage":
-            backup_dir = self.lifecycle.create_backup()
-            files = [backup_dir / "data" / "freestudio.db", backup_dir / "backup.json"]
-            manifest = backup_dir / "manifest.json"
-            if manifest.exists():
-                files.append(manifest)
-            agent_files: list[Path] = []
-            if self.agent_io is not None and self.agents is not None:
-                for agent in self.agents.list_agents():
-                    package = self.agent_io.export_agent(agent.id)
-                    data = base64.b64decode(package.package_base64)
-                    target = backup_dir / "agents" / f"{agent.id}.zip"
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    target.write_bytes(data)
-                    os.chmod(target, 0o600)
-                    agent_files.append(target)
-            metadata_path = backup_dir / "backup.json"
-            metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
-            metadata["deviceId"] = self.device_id
-            metadata["module"] = "storage"
-            metadata_files = metadata.setdefault("files", {})
-            for path in agent_files:
-                metadata_files[path.relative_to(backup_dir).as_posix()] = _sha256(path)
-            _write_json_atomic(metadata_path, metadata)
-            files.extend(agent_files)
-            keys = [
-                self._key("backups", backup_dir.name, path.relative_to(backup_dir).as_posix())
-                for path in files
-            ]
-            return files, keys
-        source = self.paths.config / "cleanup.json"
-        if not source.exists():
-            raise ApiError(
-                code="sync.config_missing",
-                message="config/cleanup.json 不存在",
-                status_code=409,
-            )
-        timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
-        return [source], [self._key("config", timestamp, "cleanup.json")]
+    def _prepare(self) -> tuple[list[Path], list[str]]:
+        backup_dir = self.lifecycle.create_backup()
+        files = [backup_dir / "data" / "freestudio.db", backup_dir / "backup.json"]
+        manifest = backup_dir / "manifest.json"
+        if manifest.exists():
+            files.append(manifest)
+        agent_files: list[Path] = []
+        if self.agent_io is not None and self.agents is not None:
+            for agent in self.agents.list_agents():
+                package = self.agent_io.export_agent(agent.id)
+                data = base64.b64decode(package.package_base64)
+                target = backup_dir / "agents" / f"{agent.id}.zip"
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
+                os.chmod(target, 0o600)
+                agent_files.append(target)
+        metadata_path = backup_dir / "backup.json"
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        metadata["deviceId"] = self.device_id
+        metadata["module"] = "storage"
+        metadata_files = metadata.setdefault("files", {})
+        for path in agent_files:
+            metadata_files[path.relative_to(backup_dir).as_posix()] = _sha256(path)
+        _write_json_atomic(metadata_path, metadata)
+        files.extend(agent_files)
+        keys = [
+            self._key("backups", backup_dir.name, path.relative_to(backup_dir).as_posix())
+            for path in files
+        ]
+        return files, keys
 
     def _record_status(self, module: str, status: str, error: str | None, files: int) -> None:
         with self._lock:
@@ -771,9 +753,7 @@ class SyncManager:
                 if _BACKUP_NAME_RE.fullmatch(name):
                     names.add(name)
             return len(names) >= limit
-        prefix = self._key("config")
-        prefix = f"{prefix}/" if prefix else "config/"
-        return len(backend.list_objects(prefix)) >= limit
+        return False
 
     def run_module(self, module: str, *, confirmed: bool = True) -> dict[str, Any]:
         if not confirmed:
@@ -797,10 +777,10 @@ class SyncManager:
                 self._running_modules.discard(module)
 
     def _run_module_unlocked(self, module: str) -> dict[str, Any]:
-        if module not in {"storage", "config"}:
+        if module != "storage":
             raise ApiError(
                 code="sync.invalid_module",
-                message="模块必须是 storage 或 config",
+                message="当前只支持 storage 备份",
                 status_code=422,
             )
         if not self._config.enabled:
@@ -825,7 +805,7 @@ class SyncManager:
                     "error": exc.message,
                 }
         try:
-            files, keys = self._prepare(module)
+            files, keys = self._prepare()
         except ApiError:
             raise
         except Exception as exc:
@@ -883,10 +863,7 @@ class SyncManager:
         if not self._config.enabled:
             return
         now = datetime.now(UTC)
-        for module, interval in (
-            ("storage", self._config.storage_interval_hours),
-            ("config", self._config.config_interval_hours),
-        ):
+        for module, interval in (("storage", self._config.storage_interval_hours),):
             if interval <= 0:
                 continue
             status = self._config.module_status.get(module, {})

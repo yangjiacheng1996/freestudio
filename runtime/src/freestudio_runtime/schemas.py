@@ -600,7 +600,7 @@ class ScheduleMissedAction(ApiModel):
 
 
 class SyncModuleStatusOut(ApiModel):
-    module: Literal["storage", "config"]
+    module: Literal["storage"]
     interval_hours: int
     enabled: bool
     last_status: str | None = None
@@ -618,7 +618,6 @@ class SyncConfigOut(ApiModel):
     region: str
     use_tls: bool
     storage_interval_hours: int
-    config_interval_hours: int
     max_retries: int
     max_backups: int
     modules: list[SyncModuleStatusOut]
@@ -637,7 +636,6 @@ class SyncConfigUpdate(ApiModel):
     region: str | None = Field(default=None, max_length=128)
     use_tls: bool | None = None
     storage_interval_hours: int | None = Field(default=None, ge=0)
-    config_interval_hours: int | None = Field(default=None, ge=0)
     max_retries: int | None = Field(default=None, ge=0)
     max_backups: int | None = Field(default=None, ge=0)
     access_key_id: str | None = Field(default=None, max_length=4096)
@@ -647,7 +645,7 @@ class SyncConfigUpdate(ApiModel):
 
 
 class SyncRunIn(ApiModel):
-    module: Literal["storage", "config"] = "storage"
+    module: Literal["storage"] = "storage"
     confirmed: bool = False
 
 

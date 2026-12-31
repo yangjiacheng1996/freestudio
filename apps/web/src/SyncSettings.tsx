@@ -79,7 +79,6 @@ export function SyncSettings({ client }: SyncSettingsProps): ReactElement {
         region: config.region,
         use_tls: true,
         storage_interval_hours: config.storage_interval_hours,
-        config_interval_hours: config.config_interval_hours,
         max_retries: config.max_retries,
         max_backups: config.max_backups,
       };
@@ -138,7 +137,7 @@ export function SyncSettings({ client }: SyncSettingsProps): ReactElement {
     }
   }
 
-  async function runBackup(module: "storage" | "config"): Promise<void> {
+  async function runBackup(module: "storage"): Promise<void> {
     if (!window.confirm("立即备份将上传到远端，可能需要较长时间，确认继续吗？")) {
       return;
     }
@@ -332,21 +331,6 @@ export function SyncSettings({ client }: SyncSettingsProps): ReactElement {
               />
             </label>
             <label className="hint">
-              配置备份间隔（小时，0 关闭）
-              <input
-                type="number"
-                min="0"
-                value={config.config_interval_hours}
-                onChange={(event) =>
-                  setConfig((current) =>
-                    current
-                      ? { ...current, config_interval_hours: Number(event.target.value) }
-                      : current,
-                  )
-                }
-              />
-            </label>
-            <label className="hint">
               最大重试次数
               <input
                 type="number"
@@ -421,8 +405,8 @@ export function SyncSettings({ client }: SyncSettingsProps): ReactElement {
           {!config.enabled ? (
             <p className="hint">远端备份尚未启用，请先勾选“启用远端备份”并保存配置。</p>
           ) : null}
-          {config.enabled && (config.storage_interval_hours === 0 || config.config_interval_hours === 0) ? (
-            <p className="hint">自动备份频率已关闭的模块仍可手动立即备份。</p>
+          {config.enabled && config.storage_interval_hours === 0 ? (
+            <p className="hint">存储自动备份已关闭，但可以手动立即备份。</p>
           ) : null}
           <div className="modal-actions">
             <button type="submit" disabled={saving || ioBusy}>
@@ -439,15 +423,6 @@ export function SyncSettings({ client }: SyncSettingsProps): ReactElement {
               onClick={() => void runBackup("storage")}
             >
               {running === "storage" ? "备份中..." : "立即备份存储"}
-            </button>
-            <button
-              type="button"
-              className="secondary"
-              disabled={!config.enabled || ioBusy}
-              title={!config.enabled ? "请先启用远端备份并保存配置" : undefined}
-              onClick={() => void runBackup("config")}
-            >
-              {running === "config" ? "备份中..." : "立即备份配置"}
             </button>
             <button type="button" className="secondary" disabled={ioBusy} onClick={() => void clearErrors()}>
               清除历史错误记录
@@ -494,7 +469,7 @@ export function SyncSettings({ client }: SyncSettingsProps): ReactElement {
               ? "正在保存同步配置，请稍候..."
               : restoring
                 ? `正在恢复备份 ${restoring}，请稍候...`
-                : `正在备份 ${running === "storage" ? "存储" : "配置"}，请稍候...`}
+                : "正在备份存储，请稍候..."}
           </p>
         </div>
       ) : null}

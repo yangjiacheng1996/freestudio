@@ -59,7 +59,7 @@ export interface CredentialAuditApiModel {
 export type SyncBackend = "s3" | "webdav";
 
 export interface SyncModuleStatusApiModel {
-  module: "storage" | "config";
+  module: "storage";
   interval_hours: number;
   enabled: boolean;
   last_status: string | null;
@@ -77,7 +77,6 @@ export interface SyncConfigApiModel {
   region: string;
   use_tls: boolean;
   storage_interval_hours: number;
-  config_interval_hours: number;
   max_retries: number;
   max_backups: number;
   modules: SyncModuleStatusApiModel[];
@@ -96,7 +95,6 @@ export interface SyncConfigUpdateInput {
   region?: string;
   use_tls?: boolean;
   storage_interval_hours?: number;
-  config_interval_hours?: number;
   max_retries?: number;
   max_backups?: number;
   access_key_id?: string;
@@ -818,7 +816,7 @@ export class RuntimeClient {
   }
 
   async runSyncBackup(
-    module: "storage" | "config" = "storage",
+    module: "storage" = "storage",
     confirmed = true,
   ): Promise<SyncRunApiModel> {
     return this.request<SyncRunApiModel>("/sync/run", {

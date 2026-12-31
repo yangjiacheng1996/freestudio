@@ -21,10 +21,10 @@ describe("sync settings", () => {
     expect(panel).toContain("config/sync.json");
     expect(panel).toContain("logs/cache/tmp");
     expect(panel).toContain("立即备份存储");
-    expect(panel).toContain("立即备份配置");
+    expect(panel).not.toContain("立即备份配置");
     expect(panel).toContain("!config.enabled || ioBusy");
     expect(panel).toContain("请先勾选“启用远端备份”并保存配置");
-    expect(panel).toContain("自动备份频率已关闭的模块仍可手动立即备份");
+    expect(panel).toContain("存储自动备份已关闭，但可以手动立即备份");
     expect(panel).toContain("client.listSyncBackups");
     expect(panel).toContain("client.restoreSyncBackup");
     expect(panel).toContain("ioBusy");

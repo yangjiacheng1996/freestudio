@@ -25,7 +25,7 @@ describe("sync client", () => {
     await client.updateSyncConfig({ enabled: true });
     await client.testSyncConnection();
     await client.clearSyncErrors();
-    await client.runSyncBackup("config");
+    await client.runSyncBackup("storage");
     await client.listSyncBackups();
     await client.restoreSyncBackup("backup-1", true);
 
@@ -39,7 +39,7 @@ describe("sync client", () => {
       "http://127.0.0.1:20001/api/v1/sync/restore",
     ]);
     expect(JSON.parse(String(calls[1]?.init?.body))).toEqual({ enabled: true });
-    expect(JSON.parse(String(calls[4]?.init?.body))).toEqual({ module: "config", confirmed: true });
+    expect(JSON.parse(String(calls[4]?.init?.body))).toEqual({ module: "storage", confirmed: true });
     expect(JSON.parse(String(calls[6]?.init?.body))).toEqual({ name: "backup-1", confirmed: true });
   });
 });
