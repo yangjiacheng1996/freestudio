@@ -1,0 +1,30 @@
+# SYNC-01 远端备份与模块频率
+
+> 日期：2026-12-31。状态：已实现，待人类验收。对应宪法条款 82、83、85。
+
+## 配置与安全
+
+- 配置保存在 `config/sync.json`，`schemaVersion = 1`，文件权限 `0600`。
+- S3 Access Key ID/Secret Access Key 与 WebDAV 用户名/密码通过 `CredentialCipher` 加密存储；API 只返回是否已保存的布尔标记，不返回明文凭据。
+- 远端 endpoint 必须使用 HTTPS，禁止 HTTP；`sync.json` 本身不上传远端，也不进入 Agent 导出包。
+- 支持 S3 兼容存储和 WebDAV，不引入新的第三方依赖；S3 使用 SigV4 签名，WebDAV 使用 PUT/PROPFIND。
+
+## 备份行为
+
+- `storage` 模块复用 `StorageLifecycle.create_backup()` 创建一致性主库、根清单和 `backup.json`，上传前检查运行中的 Agent 任务；忙碌时记录 `skipped_busy`，不上传。
+- `config` 模块上传 `config/cleanup.json`。`logs/`、`cache/`、`tmp/` 不参与备份。
+- 远端采用单 Bucket + 根前缀：`backups/<时间戳>/...` 和 `config/<时间戳>/cleanup.json`，时间戳保留不同版本，避免静默覆盖。
+- 网络失败按 1、2、4 秒有限退避重试；失败状态、错误和文件数持久化，下一周期重试，不静默丢任务。
+
+## API 与 UI
+
+- `GET/PUT /api/v1/sync`
+- `POST /api/v1/sync/test`
+- `POST /api/v1/sync/run`
+- “存储与安全”页面新增“同步与远端备份”面板，提供后端、endpoint、Bucket、根前缀、分模块间隔、凭据和 immediate backup 操作。
+
+## 验证
+
+- `runtime/tests/test_sync.py` 覆盖配置加密、TLS 校验、一致性备份上传、busy 跳过、配置模块、有限重试、API 路由和 S3 SigV4 签名，6 项测试通过。
+- integration/release：Python **128 passed**、Core **15 passed**、Web **34 passed**、Desktop **6 passed**，lint/typecheck/build 全绿。
+- 浏览器已实际检查同步面板加载和保存配置，无页面错误。

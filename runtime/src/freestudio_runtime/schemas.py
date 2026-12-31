@@ -599,6 +599,69 @@ class ScheduleMissedAction(ApiModel):
     action: Literal["rerun_once", "skip"]
 
 
+class SyncModuleStatusOut(ApiModel):
+    module: Literal["storage", "config"]
+    interval_hours: int
+    enabled: bool
+    last_status: str | None = None
+    last_attempt_at: str | None = None
+    last_error: str | None = None
+
+
+class SyncConfigOut(ApiModel):
+    schemaVersion: int
+    enabled: bool
+    backend: Literal["s3", "webdav"]
+    endpoint: str
+    bucket: str
+    root_prefix: str
+    region: str
+    use_tls: bool
+    storage_interval_hours: int
+    config_interval_hours: int
+    max_retries: int
+    modules: list[SyncModuleStatusOut]
+    has_s3_access_key: bool
+    has_s3_secret_key: bool
+    has_webdav_username: bool
+    has_webdav_password: bool
+
+
+class SyncConfigUpdate(ApiModel):
+    enabled: bool | None = None
+    backend: Literal["s3", "webdav"] | None = None
+    endpoint: str | None = Field(default=None, max_length=2048)
+    bucket: str | None = Field(default=None, max_length=255)
+    root_prefix: str | None = Field(default=None, max_length=512)
+    region: str | None = Field(default=None, max_length=128)
+    use_tls: bool | None = None
+    storage_interval_hours: int | None = Field(default=None, ge=0)
+    config_interval_hours: int | None = Field(default=None, ge=0)
+    max_retries: int | None = Field(default=None, ge=0)
+    access_key_id: str | None = Field(default=None, max_length=4096)
+    secret_access_key: str | None = Field(default=None, max_length=4096)
+    webdav_username: str | None = Field(default=None, max_length=4096)
+    webdav_password: str | None = Field(default=None, max_length=4096)
+
+
+class SyncRunIn(ApiModel):
+    module: Literal["storage", "config"] = "storage"
+
+
+class SyncRunOut(ApiModel):
+    ok: bool
+    module: str
+    status: str
+    files: int
+    error: str | None = None
+
+
+class SyncTestOut(ApiModel):
+    ok: bool
+    status_code: int | None = None
+    message: str
+
+
 class SessionCreate(ApiModel):
     title: str | None = Field(default=None, max_length=200)
 

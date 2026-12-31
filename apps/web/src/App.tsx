@@ -45,6 +45,7 @@ import { RenameSessionModal } from "./RenameSessionModal";
 import { SettingsPage } from "./SettingsPage";
 import { SchedulesPanel } from "./SchedulesPanel";
 import { StorageSettings } from "./StorageSettings";
+import { SyncSettings } from "./SyncSettings";
 import {
   matchSubagentChild,
   subagentAgentType,
@@ -1807,6 +1808,7 @@ export function App(): ReactElement {
           <StorageSettings client={client} onMigrated={handleStorageMigrated} />
           <CleanupSettings client={client} />
           <CredentialSettings client={client} />
+          <SyncSettings client={client} />
         </main>
       ) : (
         <main className="chat-panel">

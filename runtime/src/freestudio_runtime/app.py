@@ -110,6 +110,11 @@ from .schemas import (
     StorageMigrateOut,
     StorageOut,
     SubagentSessionOut,
+    SyncConfigOut,
+    SyncConfigUpdate,
+    SyncRunIn,
+    SyncRunOut,
+    SyncTestOut,
     TemplateForkIn,
     TemplateOut,
     TemplateUpdateIn,
@@ -128,6 +133,7 @@ from .security import (
 )
 from .storage_lifecycle import StorageLifecycle
 from .storage_migration import StorageMigrationService
+from .sync import SyncManager
 
 PROTOCOL_VERSION = 1
 
@@ -252,6 +258,7 @@ def create_app(
             )
 
     storage_migration = StorageMigrationService(home_dir, paths.root, ensure_storage_idle)
+    sync_manager = SyncManager(paths, cipher, lifecycle, ensure_storage_idle)
     auth_guard = AuthGuard(instance_id=identity.instance_id, token=identity.token)
     clipboard_service = LocalClipboard()
     pointer = pointer_path(home_dir)
@@ -262,8 +269,10 @@ def create_app(
             cleanup.run()
             cleanup.start()
             schedule_runner.start()
+            sync_manager.start()
             yield
         finally:
+            sync_manager.stop()
             schedule_runner.stop()
             cleanup.close()
             clipboard_service.close()
@@ -282,6 +291,7 @@ def create_app(
     app.state.agents = agents
     app.state.schedule_service = schedule_service
     app.state.schedule_runner = schedule_runner
+    app.state.sync_manager = sync_manager
     app.state.agent_io = agent_io
     app.state.runner = runner
     app.state.browser_extensions = browser_extensions
@@ -1129,6 +1139,38 @@ def create_app(
         request: Request, schedule_id: str, payload: ScheduleMissedAction
     ) -> ScheduleOut:
         return request.app.state.schedule_runner.resolve_missed(schedule_id, payload.action)
+
+    @app.get(
+        "/api/v1/sync",
+        response_model=SyncConfigOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def get_sync(request: Request) -> dict[str, Any]:
+        return request.app.state.sync_manager.public()
+
+    @app.put(
+        "/api/v1/sync",
+        response_model=SyncConfigOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def update_sync(request: Request, payload: SyncConfigUpdate) -> dict[str, Any]:
+        return request.app.state.sync_manager.update(payload.model_dump(exclude_unset=True))
+
+    @app.post(
+        "/api/v1/sync/test",
+        response_model=SyncTestOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def test_sync(request: Request) -> dict[str, Any]:
+        return request.app.state.sync_manager.test_connection()
+
+    @app.post(
+        "/api/v1/sync/run",
+        response_model=SyncRunOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def run_sync(request: Request, payload: SyncRunIn) -> dict[str, Any]:
+        return request.app.state.sync_manager.run_module(payload.module)
 
     @app.get(
         "/api/v1/agents/{agent_id}/sessions",

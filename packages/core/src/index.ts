@@ -56,6 +56,67 @@ export interface CredentialAuditApiModel {
   locations: Array<{ file: string; line: number }>;
 }
 
+export type SyncBackend = "s3" | "webdav";
+
+export interface SyncModuleStatusApiModel {
+  module: "storage" | "config";
+  interval_hours: number;
+  enabled: boolean;
+  last_status: string | null;
+  last_attempt_at: string | null;
+  last_error: string | null;
+}
+
+export interface SyncConfigApiModel {
+  schemaVersion: number;
+  enabled: boolean;
+  backend: SyncBackend;
+  endpoint: string;
+  bucket: string;
+  root_prefix: string;
+  region: string;
+  use_tls: boolean;
+  storage_interval_hours: number;
+  config_interval_hours: number;
+  max_retries: number;
+  modules: SyncModuleStatusApiModel[];
+  has_s3_access_key: boolean;
+  has_s3_secret_key: boolean;
+  has_webdav_username: boolean;
+  has_webdav_password: boolean;
+}
+
+export interface SyncConfigUpdateInput {
+  enabled?: boolean;
+  backend?: SyncBackend;
+  endpoint?: string;
+  bucket?: string;
+  root_prefix?: string;
+  region?: string;
+  use_tls?: boolean;
+  storage_interval_hours?: number;
+  config_interval_hours?: number;
+  max_retries?: number;
+  access_key_id?: string;
+  secret_access_key?: string;
+  webdav_username?: string;
+  webdav_password?: string;
+}
+
+export interface SyncRunApiModel {
+  ok: boolean;
+  module: string;
+  status: string;
+  files: number;
+  error: string | null;
+}
+
+export interface SyncTestApiModel {
+  ok: boolean;
+  status_code: number | null;
+  message: string;
+}
+
 export interface ProviderApiModel {
   id: string;
   name: string;
@@ -713,6 +774,28 @@ export class RuntimeClient {
 
   async auditCleanupLogs(): Promise<CleanupAuditApiModel> {
     return this.request<CleanupAuditApiModel>("/storage/cleanup/audit");
+  }
+
+  async getSyncConfig(): Promise<SyncConfigApiModel> {
+    return this.request<SyncConfigApiModel>("/sync");
+  }
+
+  async updateSyncConfig(input: SyncConfigUpdateInput): Promise<SyncConfigApiModel> {
+    return this.request<SyncConfigApiModel>("/sync", {
+      method: "PUT",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async testSyncConnection(): Promise<SyncTestApiModel> {
+    return this.request<SyncTestApiModel>("/sync/test", { method: "POST" });
+  }
+
+  async runSyncBackup(module: "storage" | "config" = "storage"): Promise<SyncRunApiModel> {
+    return this.request<SyncRunApiModel>("/sync/run", {
+      method: "POST",
+      body: JSON.stringify({ module }),
+    });
   }
 
   async getCredentialStatus(): Promise<CredentialAuditApiModel> {

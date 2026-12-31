@@ -1,0 +1,19 @@
+import { readFileSync } from "node:fs";
+
+import { describe, expect, it } from "vitest";
+
+describe("sync settings", () => {
+  it("exposes encrypted remote backup configuration and actions", () => {
+    const app = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
+    const panel = readFileSync(new URL("../src/SyncSettings.tsx", import.meta.url), "utf8");
+    expect(app).toContain("<SyncSettings");
+    expect(panel).toContain("client.getSyncConfig");
+    expect(panel).toContain("client.updateSyncConfig");
+    expect(panel).toContain("client.testSyncConnection");
+    expect(panel).toContain("client.runSyncBackup");
+    expect(panel).toContain("config/sync.json");
+    expect(panel).toContain("logs/cache/tmp");
+    expect(panel).toContain("立即备份存储");
+    expect(panel).toContain("立即备份配置");
+  });
+});

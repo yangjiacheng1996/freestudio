@@ -175,9 +175,8 @@
 - 说明：schemaVersion 8、runtime 常驻调度、`missed` 标记与补跑/跳过 API、重叠跳过/排队、有限次重试、连续失败暂停、系统/站内通知；运行中禁止修改四元组或删除任务。
 
 ### SYNC-01 S3/WebDAV 远端备份与模块频率
-- 条款：82、83
-- 状态：未开始
-- 说明：S3 兼容存储/WebDAV、加密凭据、单 Bucket + 前缀目录、分模块备份频率、运行中 Agent/RAG 互斥、排除 `logs/cache/tmp`。
+- 状态：已实现，待人类验收
+- 说明：S3 兼容存储/WebDAV、加密凭据、单 Bucket + 前缀目录、分模块备份频率、运行中 Agent 任务互斥、排除 `logs/cache/tmp` 和 `sync.json`；详见 `runtime/src/freestudio_runtime/sync.py` 和 `harness/reports/sync.md`。
 
 ### SYNC-02 笔记增量同步与冲突
 - 条款：81
