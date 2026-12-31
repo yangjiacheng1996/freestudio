@@ -32,6 +32,7 @@ export function SyncSettings({ client }: SyncSettingsProps): ReactElement {
   const [loadingBackups, setLoadingBackups] = useState(false);
   const [restoring, setRestoring] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<TestResultData | null>(null);
+  const [switching, setSwitching] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -212,7 +213,23 @@ export function SyncSettings({ client }: SyncSettingsProps): ReactElement {
     }
   }
 
-  const ioBusy = running !== null || restoring !== null;
+  async function toggleEnabled(): Promise<void> {
+    if (!config) {
+      return;
+    }
+    setSwitching(true);
+    setError(null);
+    try {
+      const next = await client.updateSyncConfig({ enabled: !config.enabled });
+      setConfig(next);
+    } catch (caught) {
+      setError(errorText(caught));
+    } finally {
+      setSwitching(false);
+    }
+  }
+
+  const ioBusy = running !== null || restoring !== null || switching;
 
   return (
     <section className="settings-panel sync-settings">
@@ -228,11 +245,7 @@ export function SyncSettings({ client }: SyncSettingsProps): ReactElement {
               disabled={ioBusy}
               aria-label="启用远端备份"
               className={`sync-switch${config.enabled ? " on" : ""}`}
-              onClick={() =>
-                setConfig((current) =>
-                  current ? { ...current, enabled: !current.enabled } : current,
-                )
-              }
+              onClick={() => void toggleEnabled()}
             >
               <span className="sync-switch-thumb" />
             </button>
@@ -474,9 +487,11 @@ export function SyncSettings({ client }: SyncSettingsProps): ReactElement {
         <div className="io-progress" role="status" aria-live="polite">
           <progress aria-label="备份或恢复进度" />
           <p>
-            {restoring
-              ? `正在恢复备份 ${restoring}，请稍候...`
-              : `正在备份 ${running === "storage" ? "存储" : "配置"}，请稍候...`}
+            {switching
+              ? "正在保存同步配置，请稍候..."
+              : restoring
+                ? `正在恢复备份 ${restoring}，请稍候...`
+                : `正在备份 ${running === "storage" ? "存储" : "配置"}，请稍候...`}
           </p>
         </div>
       ) : null}
