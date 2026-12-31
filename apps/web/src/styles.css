@@ -755,9 +755,18 @@ button.secondary.danger {
 }
 
 .sidebar-collapse-toggle {
-  align-self: flex-start;
+  margin-top: auto;
+  align-self: stretch;
   width: auto;
   white-space: nowrap;
+  text-align: center;
+}
+
+.sidebar-collapse-bottom {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  background: var(--panel);
 }
 
 .sidebar-collapsed {

@@ -1595,16 +1595,6 @@ export function App(): ReactElement {
       }}
     >
       <aside className={sidebarCollapsed ? "sidebar sidebar-collapsed" : "sidebar"}>
-        <button
-          type="button"
-          className="sidebar-collapse-toggle"
-          aria-label={sidebarCollapsed ? "展开菜单" : "收起菜单"}
-          aria-expanded={!sidebarCollapsed}
-          title={sidebarCollapsed ? "展开菜单" : "收起菜单"}
-          onClick={() => setSidebarCollapsed((current) => !current)}
-        >
-          {sidebarCollapsed ? "☰" : "◀ 收起菜单"}
-        </button>
         <div className="brand">
           <h1>freestudio</h1>
           <small>{status}</small>
@@ -1839,6 +1829,16 @@ export function App(): ReactElement {
           onKeyDown={handleSidebarResizeKey}
           onDoubleClick={() => setSidebarWidth(SIDEBAR_DEFAULT_WIDTH)}
         />
+        <button
+          type="button"
+          className="sidebar-collapse-toggle sidebar-collapse-bottom"
+          aria-label={sidebarCollapsed ? "展开菜单" : "收起菜单"}
+          aria-expanded={!sidebarCollapsed}
+          title={sidebarCollapsed ? "展开菜单" : "收起菜单"}
+          onClick={() => setSidebarCollapsed((current) => !current)}
+        >
+          {sidebarCollapsed ? "☰" : "◀ 收起菜单"}
+        </button>
       </aside>
 
       {activeView === "schedules" ? (
