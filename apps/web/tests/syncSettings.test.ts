@@ -10,6 +10,8 @@ describe("sync settings", () => {
     expect(panel).toContain("client.getSyncConfig");
     expect(panel).toContain("client.updateSyncConfig");
     expect(panel).toContain("client.testSyncConnection");
+    expect(panel).toContain("TestResultModal");
+    expect(panel).toContain("setTestResult");
     expect(panel).toContain("client.runSyncBackup");
     expect(panel).toContain("client.clearSyncErrors");
     expect(panel).toContain("清除历史错误记录");

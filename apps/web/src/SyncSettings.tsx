@@ -6,6 +6,8 @@ import type {
 } from "@freestudio/core";
 import { useEffect, useState, type FormEvent, type ReactElement } from "react";
 
+import { TestResultModal, type TestResultData } from "./TestResultModal";
+
 interface SyncSettingsProps {
   client: RuntimeClient;
 }
@@ -29,6 +31,7 @@ export function SyncSettings({ client }: SyncSettingsProps): ReactElement {
   const [backups, setBackups] = useState<SyncBackupVersionApiModel[]>([]);
   const [loadingBackups, setLoadingBackups] = useState(false);
   const [restoring, setRestoring] = useState<string | null>(null);
+  const [testResult, setTestResult] = useState<TestResultData | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -108,15 +111,26 @@ export function SyncSettings({ client }: SyncSettingsProps): ReactElement {
     setTesting(true);
     setMessage(null);
     setError(null);
+    const started = performance.now();
+    const modelName = config?.backend === "s3" ? "S3 兼容存储" : "WebDAV";
     try {
       const result = await client.testSyncConnection();
-      setMessage(result.message);
-      if (!result.ok) {
-        setError(result.message);
-      }
+      setTestResult({
+        modelName,
+        ok: result.ok,
+        latencyMs: Math.round(performance.now() - started),
+        statusCode: result.status_code,
+        message: result.message,
+      });
       await refresh();
     } catch (caught) {
-      setError(errorText(caught));
+      setTestResult({
+        modelName,
+        ok: false,
+        latencyMs: Math.round(performance.now() - started),
+        statusCode: null,
+        message: errorText(caught),
+      });
     } finally {
       setTesting(false);
     }
@@ -417,6 +431,9 @@ export function SyncSettings({ client }: SyncSettingsProps): ReactElement {
       ) : null}
       {message ? <p className="settings-message">{message}</p> : null}
       {error ? <p className="error">{error}</p> : null}
+      {testResult ? (
+        <TestResultModal result={testResult} onClose={() => setTestResult(null)} />
+      ) : null}
     </section>
   );
 }
