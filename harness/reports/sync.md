@@ -28,3 +28,5 @@
 - `runtime/tests/test_sync.py` 覆盖配置加密、TLS 校验、一致性备份上传、busy 跳过、配置模块、有限重试、API 路由和 S3 SigV4 签名，6 项测试通过。
 - integration/release：Python **128 passed**、Core **15 passed**、Web **34 passed**、Desktop **6 passed**，lint/typecheck/build 全绿。
 - 浏览器已实际检查同步面板加载和保存配置，无页面错误。
+- 通过 1Panel 安装 Silo `2026-10-15`（容器 `1Panel-silo-VyIX`，API 9000、控制台 9001），使用测试 Bucket `freestudio-test` 验证 S3 签名、上传和时钟偏移重试。
+- 使用仅测试用途的 HTTPS 反向代理 `freestudio-silo-tls:9443` 和测试 CA完成端到端验证：`POST /api/v1/sync/test` 返回成功，`POST /api/v1/sync/run` 的 `config` 模块上传 `config/<时间戳>/cleanup.json` 并在 Silo 中确认。为避免上传真实数据，已将 `storage` 间隔设为 0，并在测试后将全局同步开关关闭。
