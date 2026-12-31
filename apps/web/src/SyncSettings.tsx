@@ -379,6 +379,9 @@ export function SyncSettings({ client }: SyncSettingsProps): ReactElement {
           <p className="hint">
             配置保存在 <code>config/sync.json</code>，凭据加密存储；备份排除 logs/cache/tmp，且不会上传 sync.json。
           </p>
+          {!config.enabled ? (
+            <p className="hint">远端备份尚未启用，请先勾选“启用远端备份”并保存配置。</p>
+          ) : null}
           <div className="modal-actions">
             <button type="submit" disabled={saving}>
               {saving ? "保存中..." : "保存同步配置"}
@@ -386,10 +389,22 @@ export function SyncSettings({ client }: SyncSettingsProps): ReactElement {
             <button type="button" className="secondary" disabled={testing} onClick={() => void testConnection()}>
               {testing ? "测试中..." : "测试连接"}
             </button>
-            <button type="button" className="secondary" disabled={running !== null} onClick={() => void runBackup("storage")}>
+            <button
+              type="button"
+              className="secondary"
+              disabled={!config.enabled || running !== null}
+              title={!config.enabled ? "请先启用远端备份并保存配置" : undefined}
+              onClick={() => void runBackup("storage")}
+            >
               {running === "storage" ? "备份中..." : "立即备份存储"}
             </button>
-            <button type="button" className="secondary" disabled={running !== null} onClick={() => void runBackup("config")}>
+            <button
+              type="button"
+              className="secondary"
+              disabled={!config.enabled || running !== null}
+              title={!config.enabled ? "请先启用远端备份并保存配置" : undefined}
+              onClick={() => void runBackup("config")}
+            >
               {running === "config" ? "备份中..." : "立即备份配置"}
             </button>
             <button type="button" className="secondary" onClick={() => void clearErrors()}>
