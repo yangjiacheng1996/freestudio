@@ -37,6 +37,13 @@ class FakeBackend:
             raise RemoteBackendError("network failure")
         self.uploads.append((key, data))
 
+    def list_objects(self, prefix: str) -> list[dict]:
+        return [
+            {"key": key, "size": len(data), "last_modified": None}
+            for key, data in self.uploads
+            if key.startswith(prefix)
+        ]
+
     def test(self) -> dict:
         return {"ok": True, "status_code": 200, "message": "ok"}
 
@@ -157,7 +164,9 @@ def test_sync_run_and_test_routes(tmp_path: Path) -> None:
         _enable_s3(manager)
         fake = FakeBackend()
         manager._backend = lambda: fake
-        run = client.post("/api/v1/sync/run", headers=headers, json={"module": "config"})
+        run = client.post(
+            "/api/v1/sync/run", headers=headers, json={"module": "config", "confirmed": True}
+        )
         assert run.status_code == 200
         assert run.json()["ok"] is True
         test = client.post("/api/v1/sync/test", headers=headers)
@@ -172,6 +181,35 @@ def test_clear_errors_removes_historical_error_text(tmp_path: Path) -> None:
     assert manager.public()["modules"][0]["last_error"] == "old error"
     result = manager.clear_errors()
     assert all(item["last_error"] is None for item in result["modules"])
+
+
+def test_backup_requires_confirmation_and_rejects_concurrent_run(tmp_path: Path) -> None:
+    app, _headers = _setup(tmp_path)
+    manager = app.state.sync_manager
+    _enable_s3(manager)
+    with pytest.raises(ApiError) as caught:
+        manager.run_module("config", confirmed=False)
+    assert caught.value.code == "sync.confirmation_required"
+
+    manager._running_modules.add("config")
+    with pytest.raises(ApiError) as caught:
+        manager.run_module("config")
+    assert caught.value.code == "sync.backup_in_progress"
+    manager._running_modules.discard("config")
+
+
+def test_retention_limit_blocks_new_backup(tmp_path: Path) -> None:
+    app, _headers = _setup(tmp_path)
+    manager = app.state.sync_manager
+    _enable_s3(manager)
+    fake = FakeBackend()
+    manager._backend = lambda: fake
+    first = manager.run_module("storage")
+    assert first["ok"] is True
+    manager.update({"max_backups": 1})
+    with pytest.raises(ApiError) as caught:
+        manager.run_module("storage")
+    assert caught.value.code == "sync.retention_limit"
 
 
 def test_s3_sigv4_request_is_signed() -> None:

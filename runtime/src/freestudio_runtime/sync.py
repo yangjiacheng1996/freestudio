@@ -336,6 +336,7 @@ class SyncConfig:
     storage_interval_hours: int = 6
     config_interval_hours: int = 24
     max_retries: int = 3
+    max_backups: int = 10
     s3_access_key_id_enc: str = ""
     s3_secret_access_key_enc: str = ""
     webdav_username_enc: str = ""
@@ -399,7 +400,12 @@ class SyncConfig:
                 status_code=422,
             )
         intervals: dict[str, int] = {}
-        for key in ("storage_interval_hours", "config_interval_hours", "max_retries"):
+        for key in (
+            "storage_interval_hours",
+            "config_interval_hours",
+            "max_retries",
+            "max_backups",
+        ):
             value = raw.get(key)
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                 raise ApiError(
@@ -426,6 +432,7 @@ class SyncConfig:
             storage_interval_hours=intervals["storage_interval_hours"],
             config_interval_hours=intervals["config_interval_hours"],
             max_retries=intervals["max_retries"],
+            max_backups=intervals["max_backups"],
             s3_access_key_id_enc=str(raw.get("s3_access_key_id_enc", "")),
             s3_secret_access_key_enc=str(raw.get("s3_secret_access_key_enc", "")),
             webdav_username_enc=str(raw.get("webdav_username_enc", "")),
@@ -446,6 +453,7 @@ class SyncConfig:
             "storage_interval_hours": self.storage_interval_hours,
             "config_interval_hours": self.config_interval_hours,
             "max_retries": self.max_retries,
+            "max_backups": self.max_backups,
             "s3_access_key_id_enc": self.s3_access_key_id_enc,
             "s3_secret_access_key_enc": self.s3_secret_access_key_enc,
             "webdav_username_enc": self.webdav_username_enc,
@@ -482,6 +490,7 @@ class SyncConfig:
             "storage_interval_hours": self.storage_interval_hours,
             "config_interval_hours": self.config_interval_hours,
             "max_retries": self.max_retries,
+            "max_backups": self.max_backups,
             "modules": modules,
             "has_s3_access_key": bool(self.s3_access_key_id_enc),
             "has_s3_secret_key": bool(self.s3_secret_access_key_enc),
@@ -510,6 +519,8 @@ class SyncManager:
         self.device_id = device_id
         self.config_path = paths.config / SYNC_CONFIG_FILENAME
         self._lock = threading.RLock()
+        self._run_lock = threading.Lock()
+        self._running_modules: set[str] = set()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._config = self._load_config()
@@ -739,7 +750,48 @@ class SyncManager:
             self._write_config(config)
             self._config = config
 
-    def run_module(self, module: str) -> dict[str, Any]:
+    def _retention_exceeded(self, module: str, backend: Any) -> bool:
+        limit = self._config.max_backups
+        if limit <= 0:
+            return False
+        if module == "storage":
+            prefix = self._key("backups")
+            prefix = f"{prefix}/" if prefix else "backups/"
+            names: set[str] = set()
+            for item in backend.list_objects(prefix):
+                key = str(item["key"])
+                if not key.endswith("/backup.json"):
+                    continue
+                name = key.split("/")[-2]
+                if _BACKUP_NAME_RE.fullmatch(name):
+                    names.add(name)
+            return len(names) >= limit
+        prefix = self._key("config")
+        prefix = f"{prefix}/" if prefix else "config/"
+        return len(backend.list_objects(prefix)) >= limit
+
+    def run_module(self, module: str, *, confirmed: bool = True) -> dict[str, Any]:
+        if not confirmed:
+            raise ApiError(
+                code="sync.confirmation_required",
+                message="立即备份需要显式确认",
+                status_code=409,
+            )
+        with self._run_lock:
+            if module in self._running_modules:
+                raise ApiError(
+                    code="sync.backup_in_progress",
+                    message="该模块备份正在进行，请勿重复触发",
+                    status_code=409,
+                )
+            self._running_modules.add(module)
+        try:
+            return self._run_module_unlocked(module)
+        finally:
+            with self._run_lock:
+                self._running_modules.discard(module)
+
+    def _run_module_unlocked(self, module: str) -> dict[str, Any]:
         if module not in {"storage", "config"}:
             raise ApiError(
                 code="sync.invalid_module",
@@ -759,6 +811,13 @@ class SyncManager:
                 message="该模块的备份频率已关闭",
                 status_code=409,
             )
+        backend = self._backend()
+        if self._retention_exceeded(module, backend):
+            raise ApiError(
+                code="sync.retention_limit",
+                message=f"已达到最多保留 {self._config.max_backups} 个备份，请先手动清理旧备份",
+                status_code=409,
+            )
         if module == "storage":
             try:
                 self.ensure_idle()
@@ -773,7 +832,6 @@ class SyncManager:
                 }
         try:
             files, keys = self._prepare(module)
-            backend = self._backend()
         except ApiError:
             raise
         except Exception as exc:

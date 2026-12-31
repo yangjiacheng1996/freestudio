@@ -620,6 +620,7 @@ class SyncConfigOut(ApiModel):
     storage_interval_hours: int
     config_interval_hours: int
     max_retries: int
+    max_backups: int
     modules: list[SyncModuleStatusOut]
     has_s3_access_key: bool
     has_s3_secret_key: bool
@@ -638,6 +639,7 @@ class SyncConfigUpdate(ApiModel):
     storage_interval_hours: int | None = Field(default=None, ge=0)
     config_interval_hours: int | None = Field(default=None, ge=0)
     max_retries: int | None = Field(default=None, ge=0)
+    max_backups: int | None = Field(default=None, ge=0)
     access_key_id: str | None = Field(default=None, max_length=4096)
     secret_access_key: str | None = Field(default=None, max_length=4096)
     webdav_username: str | None = Field(default=None, max_length=4096)
@@ -646,6 +648,7 @@ class SyncConfigUpdate(ApiModel):
 
 class SyncRunIn(ApiModel):
     module: Literal["storage", "config"] = "storage"
+    confirmed: bool = False
 
 
 class SyncRunOut(ApiModel):

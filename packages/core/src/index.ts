@@ -79,6 +79,7 @@ export interface SyncConfigApiModel {
   storage_interval_hours: number;
   config_interval_hours: number;
   max_retries: number;
+  max_backups: number;
   modules: SyncModuleStatusApiModel[];
   has_s3_access_key: boolean;
   has_s3_secret_key: boolean;
@@ -97,6 +98,7 @@ export interface SyncConfigUpdateInput {
   storage_interval_hours?: number;
   config_interval_hours?: number;
   max_retries?: number;
+  max_backups?: number;
   access_key_id?: string;
   secret_access_key?: string;
   webdav_username?: string;
@@ -815,10 +817,13 @@ export class RuntimeClient {
     return this.request<SyncConfigApiModel>("/sync/clear-errors", { method: "POST" });
   }
 
-  async runSyncBackup(module: "storage" | "config" = "storage"): Promise<SyncRunApiModel> {
+  async runSyncBackup(
+    module: "storage" | "config" = "storage",
+    confirmed = true,
+  ): Promise<SyncRunApiModel> {
     return this.request<SyncRunApiModel>("/sync/run", {
       method: "POST",
-      body: JSON.stringify({ module }),
+      body: JSON.stringify({ module, confirmed }),
     });
   }
 

@@ -80,6 +80,7 @@ export function SyncSettings({ client }: SyncSettingsProps): ReactElement {
         storage_interval_hours: config.storage_interval_hours,
         config_interval_hours: config.config_interval_hours,
         max_retries: config.max_retries,
+        max_backups: config.max_backups,
       };
       if (accessKeyId) {
         input.access_key_id = accessKeyId;
@@ -137,11 +138,14 @@ export function SyncSettings({ client }: SyncSettingsProps): ReactElement {
   }
 
   async function runBackup(module: "storage" | "config"): Promise<void> {
+    if (!window.confirm("立即备份将上传到远端，可能需要较长时间，确认继续吗？")) {
+      return;
+    }
     setRunning(module);
     setMessage(null);
     setError(null);
     try {
-      const result = await client.runSyncBackup(module);
+      const result = await client.runSyncBackup(module, true);
       setMessage(
         result.ok
           ? `${module} 备份完成，上传 ${result.files} 个文件。`
@@ -339,7 +343,21 @@ export function SyncSettings({ client }: SyncSettingsProps): ReactElement {
                 }
               />
             </label>
+            <label className="hint">
+              最多保留备份数（0 不限）
+              <input
+                type="number"
+                min="0"
+                value={config.max_backups}
+                onChange={(event) =>
+                  setConfig((current) =>
+                    current ? { ...current, max_backups: Number(event.target.value) } : current,
+                  )
+                }
+              />
+            </label>
           </div>
+          <p className="hint">达到保留上限后会阻止新备份，不会自动删除旧版本。</p>
           {config.backend === "s3" ? (
             <div className="workspace-path-row">
               <label className="hint">

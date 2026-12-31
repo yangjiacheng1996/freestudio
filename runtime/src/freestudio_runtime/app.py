@@ -1218,7 +1218,9 @@ def create_app(
         dependencies=[Depends(_require_auth)],
     )
     def run_sync(request: Request, payload: SyncRunIn) -> dict[str, Any]:
-        return request.app.state.sync_manager.run_module(payload.module)
+        return request.app.state.sync_manager.run_module(
+            payload.module, confirmed=payload.confirmed
+        )
 
     @app.get(
         "/api/v1/agents/{agent_id}/sessions",

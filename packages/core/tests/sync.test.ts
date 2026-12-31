@@ -39,7 +39,7 @@ describe("sync client", () => {
       "http://127.0.0.1:20001/api/v1/sync/restore",
     ]);
     expect(JSON.parse(String(calls[1]?.init?.body))).toEqual({ enabled: true });
-    expect(JSON.parse(String(calls[4]?.init?.body))).toEqual({ module: "config" });
+    expect(JSON.parse(String(calls[4]?.init?.body))).toEqual({ module: "config", confirmed: true });
     expect(JSON.parse(String(calls[6]?.init?.body))).toEqual({ name: "backup-1", confirmed: true });
   });
 });
