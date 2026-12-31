@@ -1,6 +1,6 @@
 # SCH-01/SCH-02 定时任务数据模型、API、UI 与 runtime 调度
 
-> 日期：2026-12-31。状态：已实现，待人类验收。对应宪法条款 76、77、78、79。
+> 日期：2026-12-31。状态：Web／代码范围已验收；Electron 系统通知留至 DESK-01。对应宪法条款 76、77、78、79、90。
 
 ## 数据模型与约束
 
@@ -32,4 +32,4 @@
 - 独立临时 runtime + main Agent 的浏览器验证通过：选择 main Agent、cron 预览、创建任务、列表展示和确认删除。
 - 修复与复测：新增 `GET /api/v1/sessions/{session_id}/events`（最近 200 条）和 Core `listEvents`，Web 时间轴展示 `schedule.*` 通知卡片，任务面板定期刷新状态；`ModelError` 保留原始 HTTP 状态码并正确判断 `retryable`，HTTP 400 不再被错误重试。
 - 隔离浏览器复测确认调度通知可见、HTTP 400 的 `retry_count=0`、任务状态定期刷新；当前验证：integration/release Python **147 passed**、Core **16 passed**、Web **38 passed**、Desktop **6 passed**，lint/typecheck/build 全绿。
-- Web 站内通知已修复；Electron 系统通知仍属于 DESK-01 的桌面能力验收范围，不在本次 Web 复测中宣称完成。
+- Web 站内通知已修复并复测通过；Electron 系统通知按人类决定留至 DESK-01，不在本文范围宣称完成。

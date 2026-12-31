@@ -171,8 +171,9 @@
 - 说明：schemaVersion 7 与主 Agent/主会话 DB trigger；严格五段 cron、时区和下次触发预览；定时任务必须指定 Agent ID + 会话 ID + prompt，CRUD/API、删除确认及 main Agent/main 会话专用可视化编辑器；新建/已有任务区分离，已有任务只读且仅支持删除和关闭/启用。详见 `runtime/src/freestudio_runtime/cron.py`、`scheduler.py`、`apps/web/src/SchedulesPanel.tsx` 和 `harness/reports/scheduler.md`。
 
 ### SCH-02 调度器、错过处理与失败策略
-- 状态：已实现，待人类验收
-- 说明：schemaVersion 8、runtime 常驻调度、`missed` 标记与补跑/跳过 API、重叠跳过/排队、有限次重试、连续失败暂停；已修复 Web 调度事件展示、状态定期刷新和模型错误重试映射。运行中禁止修改四元组或删除任务；Electron 系统通知仍属 DESK-01，待人类复验。
+- 状态：已验收
+- 范围：Web／代码
+- 说明：schemaVersion 8、runtime 常驻调度、`missed` 标记与补跑/跳过 API、重叠跳过/排队、有限次重试、连续失败暂停；已修复 Web 调度事件展示、状态定期刷新和模型错误重试映射。运行中禁止修改四元组或删除任务。Electron 系统通知按人类决定留至 DESK-01，不在本文范围宣称完成。
 
 ### SYNC-01 S3/WebDAV Agent 远端备份
 - 状态：已验收
@@ -184,7 +185,7 @@
 
 ### SYNC-03 恢复、版本保留与传输安全
 - 状态：部分实现
-- 说明：核心恢复流程已验收；已增加显式确认的远端删除和备份/恢复/删除后端互斥锁。继续开发跨设备远程租约/冲突处理、可选端到端加密和断点续传；旧版本不自动清理。详见 `runtime/src/freestudio_runtime/restore.py` 和 `harness/reports/sync.md`。
+- 说明：核心恢复流程已验收；已增加显式确认的远端删除和备份/恢复/删除后端互斥锁。跨设备远程租约/冲突处理、可选端到端加密和断点续传按人类决定留至后续 SYNC-03 里程碑继续开发；旧版本不自动清理。详见 `runtime/src/freestudio_runtime/restore.py` 和 `harness/reports/sync.md`。
 
 ---
 
@@ -208,7 +209,7 @@
 ### DESK-01 Electron 桌面能力补齐
 - 条款：90
 - 状态：部分实现（浏览器窗口/目录选择/剪贴板/外链已有）
-- 说明：系统通知（任务完成/失败/定时任务）、窗口状态保存、托盘/开机自启/全局快捷键可配置增强（默认关闭）、打开工作区目录 IPC、自动更新签名校验。
+- 说明：系统通知（任务完成/失败/定时任务，其中定时任务系统通知随本项后续开发）、窗口状态保存、托盘/开机自启/全局快捷键可配置增强（默认关闭）、打开工作区目录 IPC、自动更新签名校验。
 
 ### PKG-01 macOS / Linux 自包含运行时与打包
 - 条款：6、19、90
