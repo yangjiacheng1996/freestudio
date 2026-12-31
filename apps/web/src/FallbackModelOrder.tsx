@@ -29,34 +29,54 @@ export function FallbackModelOrder({
     }
   }
 
-  function move(index: number, direction: -1 | 1): void {
+  const primaryPk = defaultModelPk || selectedModelPks[0] || "";
+  const backupModelPks = fallbackModelPks.filter((modelPk) => modelPk !== primaryPk);
+  const orderedModels = [
+    ...selectedModels.filter((model) => model.id === primaryPk),
+    ...selectedModels
+      .filter((model) => model.id !== primaryPk && fallbackModelPks.includes(model.id))
+      .sort((left, right) => backupModelPks.indexOf(left.id) - backupModelPks.indexOf(right.id)),
+    ...selectedModels.filter((model) => model.id !== primaryPk && !fallbackModelPks.includes(model.id)),
+  ];
+
+  function move(modelPk: string, direction: -1 | 1): void {
+    const index = backupModelPks.indexOf(modelPk);
     const target = index + direction;
-    if (target < 0 || target >= fallbackModelPks.length) {
+    if (index < 0 || target < 0 || target >= backupModelPks.length) {
       return;
     }
-    const next = [...fallbackModelPks];
-    const item = next[index];
-    const swap = next[target];
+    const nextBackup = [...backupModelPks];
+    const item = nextBackup[index];
+    const swap = nextBackup[target];
     if (!item || !swap) {
       return;
     }
-    next[index] = swap;
-    next[target] = item;
+    nextBackup[index] = swap;
+    nextBackup[target] = item;
+    let backupIndex = 0;
+    const next = fallbackModelPks.map((itemPk) => {
+      if (itemPk === primaryPk) {
+        return itemPk;
+      }
+      const replacement = nextBackup[backupIndex];
+      backupIndex += 1;
+      return replacement ?? itemPk;
+    });
     onChange(next);
   }
 
-  const primaryPk = defaultModelPk || selectedModelPks[0] || "";
-
   return (
     <div className="modal-field">
-      <span className="modal-field-label">Fallback 模型链（主模型失败或限流时按顺序尝试）</span>
+      <span className="modal-field-label">
+        备用模型链（主模型失败或限流时，按顺序尝试备用模型）
+      </span>
       {selectedModels.length === 0 ? (
         <p className="hint">请先选择主模型，再配置备用模型。</p>
       ) : (
         <div className="fallback-model-list">
-          {selectedModels.map((model) => {
+          {orderedModels.map((model) => {
             const checked = fallbackModelPks.includes(model.id);
-            const order = fallbackModelPks.indexOf(model.id);
+            const backupOrder = backupModelPks.indexOf(model.id);
             const isPrimary = model.id === primaryPk;
             return (
               <div className="fallback-model-row" key={model.id}>
@@ -66,32 +86,35 @@ export function FallbackModelOrder({
                     checked={checked}
                     onChange={(event) => toggle(model.id, event.target.checked)}
                   />
-                  <span>
-                    {model.display_name}
-                    {isPrimary ? "（当前主模型）" : ""}
-                  </span>
+                  <span>{model.display_name}</span>
                 </label>
-                {checked ? (
-                  <span className="fallback-model-order">#{order + 1}</span>
+                {isPrimary ? (
+                  <span className="fallback-model-role primary">主模型</span>
+                ) : checked ? (
+                  <span className="fallback-model-role backup">
+                    备用模型 {backupOrder + 1}
+                  </span>
                 ) : (
-                  <span className="hint">不启用</span>
+                  <span className="hint">未启用备用</span>
                 )}
-                <div className="permission-rule-actions">
+                <div className="fallback-model-actions">
                   <button
                     type="button"
                     className="icon-button"
-                    disabled={!checked || order <= 0}
+                    disabled={!checked || isPrimary || backupOrder <= 0}
                     aria-label={`上移备用模型 ${model.display_name}`}
-                    onClick={() => move(order, -1)}
+                    title={isPrimary ? "主模型不参与备用顺序" : undefined}
+                    onClick={() => move(model.id, -1)}
                   >
                     ↑
                   </button>
                   <button
                     type="button"
                     className="icon-button"
-                    disabled={!checked || order < 0 || order >= fallbackModelPks.length - 1}
+                    disabled={!checked || isPrimary || backupOrder < 0 || backupOrder >= backupModelPks.length - 1}
                     aria-label={`下移备用模型 ${model.display_name}`}
-                    onClick={() => move(order, 1)}
+                    title={isPrimary ? "主模型不参与备用顺序" : undefined}
+                    onClick={() => move(model.id, 1)}
                   >
                     ↓
                   </button>
@@ -102,7 +125,7 @@ export function FallbackModelOrder({
         </div>
       )}
       {fallbackModelPks.length > 0 && fallbackModelPks.includes(primaryPk) ? (
-        <p className="hint">主模型也可作为兜底，通常无需加入 fallback 链；运行时仍会跳过与主模型相同的项。</p>
+        <p className="hint">主模型即使勾选也不参与备用顺序；运行时会跳过与主模型相同的项。</p>
       ) : null}
     </div>
   );
