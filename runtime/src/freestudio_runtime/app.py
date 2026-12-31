@@ -219,7 +219,7 @@ def create_app(
     identity: InstanceIdentity = load_or_create_instance(home_dir)
     if runtime_port is not None:
         update_runtime_endpoint(home_dir, runtime_host or "127.0.0.1", runtime_port)
-    lifecycle = StorageLifecycle(paths)
+    lifecycle = StorageLifecycle(paths, instance_id=identity.instance_id)
     db = lifecycle.open_database()
     cipher = CredentialCipher(identity.token)
     migrate_plaintext_headers(db, cipher, backup=lifecycle.create_backup)

@@ -230,7 +230,7 @@ def _run_auth(args: argparse.Namespace) -> int:
         home = Path.home().expanduser()
         paths = ensure_storage(home)
         identity = load_or_create_instance(home)
-        lifecycle = StorageLifecycle(paths)
+        lifecycle = StorageLifecycle(paths, instance_id=identity.instance_id)
         db = lifecycle.open_database()
         cipher = CredentialCipher(identity.token)
         if cipher.warning:

@@ -281,6 +281,9 @@ def test_backup_and_restore_operations_are_mutually_exclusive(tmp_path: Path) ->
 
 def test_backup_name_accepts_local_offset_and_legacy_utc() -> None:
     assert sync_module._BACKUP_NAME_RE.fullmatch("schema-20261231T103544925123+0800-abc123")
+    assert sync_module._BACKUP_NAME_RE.fullmatch(
+        "schema-20261231T103544925123+0800-my-host-12345678-abc123"
+    )
     assert sync_module._BACKUP_NAME_RE.fullmatch("schema-20261231T023544912018Z-abc123")
 
 

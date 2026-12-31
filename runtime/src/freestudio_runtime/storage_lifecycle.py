@@ -5,9 +5,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
+import socket
 import sqlite3
 import tempfile
+import unicodedata
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -83,13 +86,25 @@ def _local_now() -> datetime:
     return datetime.now().astimezone()
 
 
+def _hostname_slug(value: str) -> str:
+    normalized = unicodedata.normalize("NFKC", value).casefold()
+    slug = re.sub(r"[^a-z0-9_.-]+", "-", normalized).strip("-._")
+    slug = slug[:32].rstrip("-._")
+    return slug or "unknown"
+
+
 class StorageLifecycle:
     """Open and upgrade a storage root without silently downgrading it."""
 
-    def __init__(self, paths: StoragePaths) -> None:
+    def __init__(
+        self, paths: StoragePaths, *, hostname: str | None = None, instance_id: str = ""
+    ) -> None:
         self.paths = paths
         self.manifest_path = paths.root / ROOT_MANIFEST_FILENAME
         self.backup_root = paths.root / BACKUP_DIRNAME
+        self.hostname = hostname or socket.gethostname()
+        self.hostname_slug = _hostname_slug(self.hostname)
+        self.instance_id = instance_id
 
     def _corruption(self, message: str) -> StorageLifecycleError:
         backup = self.latest_backup()
@@ -190,7 +205,10 @@ class StorageLifecycle:
     def _create_backup(self, database_version: int, manifest_version: int | None) -> Path:
         now = _local_now()
         timestamp = now.strftime("%Y%m%dT%H%M%S%f%z")
-        backup_dir = self.backup_root / f"schema-{timestamp}-{uuid.uuid4().hex}"
+        instance_part = f"-{self.instance_id[:8]}" if self.instance_id else ""
+        backup_dir = self.backup_root / (
+            f"schema-{timestamp}-{self.hostname_slug}{instance_part}-{uuid.uuid4().hex}"
+        )
         backup_db = backup_dir / "data" / "freestudio.db"
         backup_db.parent.mkdir(parents=True, exist_ok=True)
         source: sqlite3.Connection | None = None
@@ -210,6 +228,8 @@ class StorageLifecycle:
             metadata = {
                 "formatVersion": ROOT_FORMAT_VERSION,
                 "createdAt": now.isoformat(),
+                "hostname": self.hostname,
+                "deviceId": self.instance_id,
                 "databaseSchemaVersion": database_version,
                 "rootSchemaVersion": manifest_version,
                 "manifestExisted": manifest_existed,

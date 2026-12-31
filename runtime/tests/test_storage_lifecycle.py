@@ -105,6 +105,22 @@ def test_backup_name_uses_os_local_timezone(
     assert metadata["createdAt"] == "2026-12-31T10:35:44.925123+08:00"
 
 
+def test_backup_name_includes_safe_hostname_and_instance_identity(tmp_path: Path) -> None:
+    paths = ensure_storage(tmp_path / "home")
+    instance_id = "12345678-1234-5678-9abc-def012345678"
+    lifecycle = StorageLifecycle(paths, hostname="My Host/上海", instance_id=instance_id)
+    db = lifecycle.open_database()
+    db.close()
+    backup = lifecycle.create_backup()
+    assert "-my-host-12345678-" in backup.name
+    assert "/" not in backup.name
+    assert "\\" not in backup.name
+    assert len(backup.name) <= 128
+    metadata = json.loads((backup / "backup.json").read_text(encoding="utf-8"))
+    assert metadata["hostname"] == "My Host/上海"
+    assert metadata["deviceId"] == instance_id
+
+
 def test_failed_upgrade_restores_database_and_legacy_manifest_state(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
