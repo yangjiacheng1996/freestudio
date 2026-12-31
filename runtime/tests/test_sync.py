@@ -212,6 +212,17 @@ def test_retention_limit_blocks_new_backup(tmp_path: Path) -> None:
     assert caught.value.code == "sync.retention_limit"
 
 
+def test_manual_backup_allowed_when_automatic_schedule_disabled(tmp_path: Path) -> None:
+    app, _headers = _setup(tmp_path)
+    manager = app.state.sync_manager
+    _enable_s3(manager)
+    manager.update({"storage_interval_hours": 0, "config_interval_hours": 0})
+    fake = FakeBackend()
+    manager._backend = lambda: fake
+    result = manager.run_module("storage")
+    assert result["ok"] is True
+
+
 def test_s3_sigv4_request_is_signed() -> None:
     backend = S3Backend("https://s3.example.com", "test-bucket", "us-east-1", "AKID", "SECRET")
     url, headers = backend._signed_request("PUT", "backups/test/file.txt", b"abc")

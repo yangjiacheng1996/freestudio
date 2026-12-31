@@ -421,6 +421,9 @@ export function SyncSettings({ client }: SyncSettingsProps): ReactElement {
           {!config.enabled ? (
             <p className="hint">远端备份尚未启用，请先勾选“启用远端备份”并保存配置。</p>
           ) : null}
+          {config.enabled && (config.storage_interval_hours === 0 || config.config_interval_hours === 0) ? (
+            <p className="hint">自动备份频率已关闭的模块仍可手动立即备份。</p>
+          ) : null}
           <div className="modal-actions">
             <button type="submit" disabled={saving || ioBusy}>
               {saving ? "保存中..." : "保存同步配置"}

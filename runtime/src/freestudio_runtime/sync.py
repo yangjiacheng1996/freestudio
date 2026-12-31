@@ -800,17 +800,6 @@ class SyncManager:
             )
         if not self._config.enabled:
             raise ApiError(code="sync.disabled", message="远端备份尚未启用", status_code=409)
-        interval = (
-            self._config.storage_interval_hours
-            if module == "storage"
-            else self._config.config_interval_hours
-        )
-        if interval <= 0:
-            raise ApiError(
-                code="sync.module_disabled",
-                message="该模块的备份频率已关闭",
-                status_code=409,
-            )
         backend = self._backend()
         if self._retention_exceeded(module, backend):
             raise ApiError(
