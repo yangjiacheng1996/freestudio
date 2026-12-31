@@ -106,6 +106,7 @@ export function SyncSettings({ client }: SyncSettingsProps): ReactElement {
       if (!result.ok) {
         setError(result.message);
       }
+      await refresh();
     } catch (caught) {
       setError(errorText(caught));
     } finally {
@@ -132,6 +133,18 @@ export function SyncSettings({ client }: SyncSettingsProps): ReactElement {
       setError(errorText(caught));
     } finally {
       setRunning(null);
+    }
+  }
+
+  async function clearErrors(): Promise<void> {
+    setError(null);
+    setMessage(null);
+    try {
+      const next = await client.clearSyncErrors();
+      setConfig(next);
+      setMessage("已清除历史错误记录。");
+    } catch (caught) {
+      setError(errorText(caught));
     }
   }
 
@@ -319,6 +332,9 @@ export function SyncSettings({ client }: SyncSettingsProps): ReactElement {
             <button type="button" className="secondary" disabled={running !== null} onClick={() => void runBackup("config")}>
               {running === "config" ? "备份中..." : "立即备份配置"}
             </button>
+            <button type="button" className="secondary" onClick={() => void clearErrors()}>
+              清除历史错误记录
+            </button>
           </div>
         </form>
       ) : null}
@@ -327,7 +343,7 @@ export function SyncSettings({ client }: SyncSettingsProps): ReactElement {
           {config.modules.map((item) => (
             <p key={item.module}>
               {item.module}：{item.last_status ?? "未运行"}
-              {item.last_error ? `（${item.last_error}）` : ""}
+              {item.last_error ? `（上次记录：${item.last_error}）` : ""}
             </p>
           ))}
         </div>

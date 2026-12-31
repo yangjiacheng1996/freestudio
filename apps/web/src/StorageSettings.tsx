@@ -121,7 +121,7 @@ export function StorageSettings({ client, onMigrated }: StorageSettingsProps): R
 
   return (
     <section className="settings-panel storage-settings">
-      <h3>存储与安全</h3>
+      <h3>存储目录更改</h3>
       {loading ? <p className="hint">正在读取存储信息...</p> : null}
       {storage ? (
         <>

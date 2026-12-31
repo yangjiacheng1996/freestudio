@@ -9,6 +9,7 @@ describe("storage settings entry", () => {
     const picker = readFileSync(new URL("../src/StorageDirectoryPicker.tsx", import.meta.url), "utf8");
     expect(app).toContain("存储与安全");
     expect(app).toContain("<StorageSettings client={client} onMigrated={handleStorageMigrated} />");
+    expect(panel).toContain("存储目录更改");
     expect(panel).toContain("client.migrateStorage");
     expect(panel).toContain("StorageDirectoryPicker");
     expect(panel).toContain("restartRequired");

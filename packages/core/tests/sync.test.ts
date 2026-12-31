@@ -24,15 +24,17 @@ describe("sync client", () => {
     await client.getSyncConfig();
     await client.updateSyncConfig({ enabled: true });
     await client.testSyncConnection();
+    await client.clearSyncErrors();
     await client.runSyncBackup("config");
 
     expect(calls.map((call) => call.url)).toEqual([
       "http://127.0.0.1:20001/api/v1/sync",
       "http://127.0.0.1:20001/api/v1/sync",
       "http://127.0.0.1:20001/api/v1/sync/test",
+      "http://127.0.0.1:20001/api/v1/sync/clear-errors",
       "http://127.0.0.1:20001/api/v1/sync/run",
     ]);
     expect(JSON.parse(String(calls[1]?.init?.body))).toEqual({ enabled: true });
-    expect(JSON.parse(String(calls[3]?.init?.body))).toEqual({ module: "config" });
+    expect(JSON.parse(String(calls[4]?.init?.body))).toEqual({ module: "config" });
   });
 });

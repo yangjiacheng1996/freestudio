@@ -1165,6 +1165,14 @@ def create_app(
         return request.app.state.sync_manager.test_connection()
 
     @app.post(
+        "/api/v1/sync/clear-errors",
+        response_model=SyncConfigOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def clear_sync_errors(request: Request) -> dict[str, Any]:
+        return request.app.state.sync_manager.clear_errors()
+
+    @app.post(
         "/api/v1/sync/run",
         response_model=SyncRunOut,
         dependencies=[Depends(_require_auth)],

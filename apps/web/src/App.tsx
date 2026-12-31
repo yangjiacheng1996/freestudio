@@ -942,6 +942,7 @@ export function App(): ReactElement {
   const [initPhase, setInitPhase] = useState("正在启动本地运行时并读取实例信息...");
   const [bootstrapAttempt, setBootstrapAttempt] = useState(0);
   const [activeView, setActiveView] = useState<"agents" | "models" | "storage" | "schedules">("agents");
+  const [storageSection, setStorageSection] = useState<"directory" | "cleanup" | "credentials" | "sync">("directory");
   const [showCreateAgent, setShowCreateAgent] = useState(false);
   const [showImportAgent, setShowImportAgent] = useState(false);
   const [exportAgentId, setExportAgentId] = useState<string | null>(null);
@@ -1622,6 +1623,26 @@ export function App(): ReactElement {
           </button>
         </nav>
 
+        {activeView === "storage" ? (
+          <div className="storage-submenu" aria-label="存储与安全子菜单">
+            {([
+              ["directory", "存储目录更改"],
+              ["cleanup", "清理与日志安全"],
+              ["credentials", "凭据安全"],
+              ["sync", "同步与远端备份"],
+            ] as const).map(([section, label]) => (
+              <button
+                key={section}
+                type="button"
+                className={storageSection === section ? "nav-button active" : "nav-button"}
+                onClick={() => setStorageSection(section)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        ) : null}
+
         {activeView === "models" ? (
           <section className="sidebar-section">
             <h2>供应商</h2>
@@ -1805,10 +1826,12 @@ export function App(): ReactElement {
         </main>
       ) : activeView === "storage" ? (
         <main className="settings-main">
-          <StorageSettings client={client} onMigrated={handleStorageMigrated} />
-          <CleanupSettings client={client} />
-          <CredentialSettings client={client} />
-          <SyncSettings client={client} />
+          {storageSection === "directory" ? (
+            <StorageSettings client={client} onMigrated={handleStorageMigrated} />
+          ) : null}
+          {storageSection === "cleanup" ? <CleanupSettings client={client} /> : null}
+          {storageSection === "credentials" ? <CredentialSettings client={client} /> : null}
+          {storageSection === "sync" ? <SyncSettings client={client} /> : null}
         </main>
       ) : (
         <main className="chat-panel">

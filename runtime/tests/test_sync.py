@@ -165,6 +165,15 @@ def test_sync_run_and_test_routes(tmp_path: Path) -> None:
         assert test.json()["ok"] is True
 
 
+def test_clear_errors_removes_historical_error_text(tmp_path: Path) -> None:
+    app, _headers = _setup(tmp_path)
+    manager = app.state.sync_manager
+    manager._record_status("storage", "failed", "old error", 0)
+    assert manager.public()["modules"][0]["last_error"] == "old error"
+    result = manager.clear_errors()
+    assert all(item["last_error"] is None for item in result["modules"])
+
+
 def test_s3_sigv4_request_is_signed() -> None:
     backend = S3Backend("https://s3.example.com", "test-bucket", "us-east-1", "AKID", "SECRET")
     url, headers = backend._signed_request("PUT", "backups/test/file.txt", b"abc")

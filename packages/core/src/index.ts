@@ -791,6 +791,10 @@ export class RuntimeClient {
     return this.request<SyncTestApiModel>("/sync/test", { method: "POST" });
   }
 
+  async clearSyncErrors(): Promise<SyncConfigApiModel> {
+    return this.request<SyncConfigApiModel>("/sync/clear-errors", { method: "POST" });
+  }
+
   async runSyncBackup(module: "storage" | "config" = "storage"): Promise<SyncRunApiModel> {
     return this.request<SyncRunApiModel>("/sync/run", {
       method: "POST",

@@ -11,6 +11,9 @@ describe("sync settings", () => {
     expect(panel).toContain("client.updateSyncConfig");
     expect(panel).toContain("client.testSyncConnection");
     expect(panel).toContain("client.runSyncBackup");
+    expect(panel).toContain("client.clearSyncErrors");
+    expect(panel).toContain("清除历史错误记录");
+    expect(panel).toContain("上次记录");
     expect(panel).toContain("config/sync.json");
     expect(panel).toContain("logs/cache/tmp");
     expect(panel).toContain("立即备份存储");

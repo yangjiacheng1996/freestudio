@@ -442,6 +442,20 @@ class SyncManager:
         with self._lock:
             return self._config.public()
 
+    def clear_errors(self) -> dict[str, Any]:
+        with self._lock:
+            raw = self._config.to_mapping()
+            statuses = raw.get("module_status", {})
+            for status in statuses.values():
+                if isinstance(status, dict) and status.get("last_error"):
+                    status["last_status"] = None
+                    status["last_error"] = None
+            raw["module_status"] = statuses
+            config = SyncConfig.from_mapping(raw)
+            self._write_config(config)
+            self._config = config
+            return config.public()
+
     def update(self, values: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
             raw = self._config.to_mapping()
