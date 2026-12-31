@@ -206,3 +206,26 @@ def test_session_event_cursor_tracks_latest_event(tmp_path: Path) -> None:
         assert cursor.json()["cursor"] > 0
         missing = client.get("/api/v1/sessions/ses_missing/event-cursor", headers=headers)
         assert missing.status_code == 404
+
+
+def test_session_event_list_returns_runtime_events(tmp_path: Path) -> None:
+    app, headers = _setup(tmp_path)
+    with TestClient(app) as client:
+        agent_id = _create_agent(client, headers)
+        session = client.post(
+            f"/api/v1/agents/{agent_id}/sessions",
+            headers=headers,
+            json={"title": "Schedule events"},
+        ).json()
+        session_id = session["id"]
+        app.state.schedule_runner._notify(session_id, "schedule.completed", {"status": "completed"})
+        response = client.get(f"/api/v1/sessions/{session_id}/events", headers=headers)
+        assert response.status_code == 200, response.text
+        events = response.json()
+        assert len(events) == 1
+        assert events[0]["type"] == "schedule.completed"
+        assert events[0]["sessionId"] == session_id
+        assert events[0]["payload"] == {"status": "completed"}
+        assert events[0]["protocolVersion"] == 1
+        missing = client.get("/api/v1/sessions/ses_missing/events", headers=headers)
+        assert missing.status_code == 404

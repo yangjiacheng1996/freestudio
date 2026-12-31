@@ -710,6 +710,17 @@ class EventCursorOut(ApiModel):
     cursor: int
 
 
+class RuntimeEventOut(ApiModel):
+    id: str
+    seq: int
+    sessionId: str
+    runId: str | None = None
+    type: str
+    ts: str
+    payload: dict[str, Any]
+    protocolVersion: int
+
+
 class SessionModelOptionOut(ApiModel):
     id: str
     model_id: str

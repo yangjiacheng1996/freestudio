@@ -12,6 +12,7 @@ import {
   type PromptImageInput,
   type ProviderApiModel,
   type RuntimeConnection,
+  type RuntimeEvent,
   type SessionApiModel,
   type SessionModelInfoApiModel,
   type SessionRevertApiModel,
@@ -64,6 +65,7 @@ interface AppState {
   workspace: WorkspaceApiModel | null;
   messages: MessageApiModel[];
   toolCalls: ToolCallApiModel[];
+  events: RuntimeEvent[];
   interactions: InteractionApiModel[];
   contextUsage: ContextUsageApiModel | null;
   sessionModel: SessionModelInfoApiModel | null;
@@ -144,6 +146,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   workspace: null,
   messages: [],
   toolCalls: [],
+  events: [],
   interactions: [],
   contextUsage: null,
   sessionModel: null,
@@ -544,6 +547,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       children: [],
       messages: [],
       toolCalls: [],
+      events: [],
       interactions: [],
       contextUsage: null,
       sessionModel: null,
@@ -591,6 +595,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         })) {
           if (controller.signal.aborted) {
             break;
+          }
+          if (event.type.startsWith("schedule.")) {
+            scheduleRefresh();
+            continue;
           }
           if (event.type === "run.started") {
             const payload = event.payload;
@@ -712,6 +720,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       const [
         messages,
         toolCalls,
+        events,
         interactions,
         sessions,
         contextUsage,
@@ -722,6 +731,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       ] = await Promise.all([
         client.listMessages(activeSessionId),
         client.listToolCalls(activeSessionId),
+        client.listEvents(activeSessionId),
         client.listInteractions(activeSessionId, "pending"),
         activeAgentId ? client.listSessions(activeAgentId) : Promise.resolve(get().sessions),
         client.getSessionContext(activeSessionId).catch(() => null),
@@ -736,6 +746,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       set({
         messages,
         toolCalls,
+        events,
         interactions,
         sessions,
         currentSession,

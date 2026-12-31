@@ -27,5 +27,9 @@ describe("schedules panel", () => {
     expect(panel).toContain("补跑一次");
     expect(panel).toContain("schedule.missed");
     expect(panel).toContain('["minute", "hour", "day", "month", "weekday"]');
+    expect(panel).toContain("runtime 已接入实际调度");
+    expect(panel).not.toContain("SCH-02 将接入 runtime 实际调度");
+    expect(panel).toContain("setInterval");
+    expect(panel).toContain("loadSchedules(true)");
   });
 });

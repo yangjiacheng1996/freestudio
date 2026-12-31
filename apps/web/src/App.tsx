@@ -63,6 +63,7 @@ import {
   TIMELINE_PRESETS,
   type TimelinePreset,
 } from "./timelinePresets";
+import { isScheduleEvent, scheduleEventLabel } from "./scheduleEvents";
 import { ToolResultView } from "./ToolResultView";
 import { parseToolResult } from "./toolResultContract";
 import { useAppStore } from "./store";
@@ -893,6 +894,7 @@ export function App(): ReactElement {
   const refreshWorkspace = useAppStore((state) => state.refreshWorkspace);
   const messages = useAppStore((state) => state.messages);
   const toolCalls = useAppStore((state) => state.toolCalls);
+  const events = useAppStore((state) => state.events);
   const interactions = useAppStore((state) => state.interactions);
   const contextUsage = useAppStore((state) => state.contextUsage);
   const sessionModel = useAppStore((state) => state.sessionModel);
@@ -1553,8 +1555,17 @@ export function App(): ReactElement {
       order: index * 2 + 1,
       call,
     })),
+    ...events.filter(isScheduleEvent).map((event, index) => ({
+      kind: "event" as const,
+      at: event.ts,
+      order: index * 2 + 1,
+      event,
+    })),
   ]
     .filter((item) => {
+      if (item.kind === "event") {
+        return activeTimelinePreset.categories.notices.visible;
+      }
       if (item.kind === "message") {
         return timelineMessageVisible(item.message.role, timelinePresetId);
       }
@@ -1987,7 +1998,16 @@ export function App(): ReactElement {
           >
             {timelineItems.length === 0 ? <p className="hint">发送一条消息开始对话。</p> : null}
             {timelineItems.map((item) =>
-              item.kind === "message" ? (
+              item.kind === "event" ? (
+                <div
+                  key={`event-${item.event.id}`}
+                  className="timeline-notice schedule-notice"
+                  role="status"
+                >
+                  <span className="timeline-notice-badge">定时任务</span>
+                  <span>{scheduleEventLabel(item.event)}</span>
+                </div>
+              ) : item.kind === "message" ? (
                 item.message.role === "notice" ? (
                   <div key={`message-${item.message.id}`} className="timeline-notice" role="status">
                     <span className="timeline-notice-badge">上下文</span>

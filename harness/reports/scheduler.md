@@ -30,4 +30,6 @@
 - `runtime/tests/test_scheduler_runtime.py` 覆盖成功执行、missed 补跑/跳过、可重试失败、连续失败 pause、忙碌会话跳过和 queue 策略。
 - `apps/web/tests/schedulesPanel.test.ts` 和 Core 契约测试覆盖页面入口、重叠策略和 missed 请求。
 - 独立临时 runtime + main Agent 的浏览器验证通过：选择 main Agent、cron 预览、创建任务、列表展示和确认删除。
-- 当前验证：integration/release Python **122 passed**、Core **14 passed**、Web **33 passed**、Desktop **6 passed**；scheduler Python **89 passed**、Core **10 passed**、Web **27 passed**、Desktop **1 passed**，lint/typecheck/build 全绿。
+- 修复与复测：新增 `GET /api/v1/sessions/{session_id}/events`（最近 200 条）和 Core `listEvents`，Web 时间轴展示 `schedule.*` 通知卡片，任务面板定期刷新状态；`ModelError` 保留原始 HTTP 状态码并正确判断 `retryable`，HTTP 400 不再被错误重试。
+- 隔离浏览器复测确认调度通知可见、HTTP 400 的 `retry_count=0`、任务状态定期刷新；当前验证：integration/release Python **147 passed**、Core **16 passed**、Web **38 passed**、Desktop **6 passed**，lint/typecheck/build 全绿。
+- Web 站内通知已修复；Electron 系统通知仍属于 DESK-01 的桌面能力验收范围，不在本次 Web 复测中宣称完成。

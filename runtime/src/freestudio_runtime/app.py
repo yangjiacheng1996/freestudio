@@ -89,6 +89,7 @@ from .schemas import (
     ProviderTestOut,
     ProviderUpdate,
     ReasoningEffortsOut,
+    RuntimeEventOut,
     ScheduleCreate,
     ScheduleDeleteIn,
     ScheduleMissedAction,
@@ -1328,6 +1329,34 @@ def create_app(
                 (session_id,),
             ).fetchone()
         return EventCursorOut(cursor=int(row["cursor"]) if row is not None else 0)
+
+    @app.get(
+        "/api/v1/sessions/{session_id}/events",
+        response_model=list[RuntimeEventOut],
+        dependencies=[Depends(_require_auth)],
+    )
+    def list_session_events(
+        session_id: str, agent_service: AgentServiceDep
+    ) -> list[dict[str, Any]]:
+        agent_service.get_session_row(session_id)
+        with db.connection() as conn:
+            rows = conn.execute(
+                "SELECT rowid, * FROM events WHERE session_id=? ORDER BY rowid DESC LIMIT 200",
+                (session_id,),
+            ).fetchall()
+        return [
+            {
+                "id": row["id"],
+                "seq": int(row["seq"] or 0),
+                "sessionId": row["session_id"],
+                "runId": row["run_id"],
+                "type": row["type"],
+                "ts": row["created_at"],
+                "payload": json.loads(row["payload_json"]),
+                "protocolVersion": PROTOCOL_VERSION,
+            }
+            for row in reversed(rows)
+        ]
 
     @app.patch(
         "/api/v1/sessions/{session_id}",

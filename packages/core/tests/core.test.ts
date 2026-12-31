@@ -88,6 +88,28 @@ describe("core RuntimeClient", () => {
     await expect(client.getSessionEventCursor("ses_1")).resolves.toEqual({ cursor: 42 });
   });
 
+  it("fetches session events for the timeline", async () => {
+    const event = {
+      id: "evt_1",
+      seq: 1,
+      sessionId: "ses_1",
+      runId: null,
+      type: "schedule.completed",
+      ts: "2026-12-31T20:00:00+08:00",
+      payload: { status: "completed" },
+      protocolVersion: 1,
+    };
+    const fetchMock = vi.fn(async (url: string) => {
+      expect(url).toBe("http://127.0.0.1:20001/api/v1/sessions/ses_1/events");
+      return jsonResponse([event], 200, { "x-freestudio-instance": "instance-1" });
+    });
+    const client = new RuntimeClient(
+      { baseUrl: "http://127.0.0.1:20001", instanceId: "instance-1", token: "token-1" },
+      fetchMock as unknown as typeof fetch,
+    );
+    await expect(client.listEvents("ses_1")).resolves.toEqual([event]);
+  });
+
   it("fetches the current session browser pairing", async () => {
     const fetchMock = vi.fn(async (url: string) => {
       expect(url).toBe(

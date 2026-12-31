@@ -31,6 +31,7 @@ from freechain.agents.middleware import (
 from freechain.chat_models import BaseChatModel, ModelProfile, OpenAIChatModel
 from freechain.chat_models.errors import (
     ModelConnectionError,
+    ModelError,
     ModelRateLimitError,
     ModelServerError,
     ModelTimeoutError,
@@ -118,6 +119,19 @@ def render_system_prompt(template: str, variables: dict[str, str]) -> str:
 
 def _should_fallback_model(exc: Exception) -> bool:
     return isinstance(exc, _FALLBACK_ELIGIBLE_ERRORS)
+
+
+def _model_api_error(exc: ModelError) -> ApiError:
+    status_code = exc.status_code if isinstance(exc.status_code, int) else 502
+    retryable = status_code in {408, 429, 502, 503, 504} or isinstance(
+        exc, (ModelRateLimitError, ModelTimeoutError, ModelConnectionError, ModelServerError)
+    )
+    return ApiError(
+        code="agent.run_failed",
+        message=f"Agent 执行失败: {type(exc).__name__}: {exc}",
+        status_code=status_code,
+        retryable=retryable,
+    )
 
 
 class FallbackModelMiddleware(AgentMiddleware):
@@ -2624,6 +2638,16 @@ class AgentRunner:
             self._cancel_run(session_id, run_id, graph, agent_config)
             outcome = PromptOut(run_id=run_id, status="cancelled")
             settled_state = "cancelled"
+        except ModelError as exc:
+            self._persist_tracker(tracker)
+            error_to_raise = _model_api_error(exc)
+            self._fail_run(
+                session_id,
+                run_id,
+                exc=error_to_raise,
+                code=error_to_raise.code,
+            )
+            settled_state = "failed"
         except ApiError as exc:
             self._persist_tracker(tracker)
             self._fail_run(session_id, run_id, exc=exc, code=exc.code)

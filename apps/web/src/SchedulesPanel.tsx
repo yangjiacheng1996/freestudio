@@ -75,7 +75,7 @@ export function SchedulesPanel({
     }
   }, [agentId, agents]);
 
-  const loadSchedules = useCallback(async () => {
+  const loadSchedules = useCallback(async (background = false) => {
     if (!agentId) {
       setSchedules([]);
       setSessions([]);
@@ -83,7 +83,9 @@ export function SchedulesPanel({
       setLoading(false);
       return;
     }
-    setLoading(true);
+    if (!background) {
+      setLoading(true);
+    }
     setError(null);
     try {
       const [scheduleList, sessionList] = await Promise.all([
@@ -101,13 +103,25 @@ export function SchedulesPanel({
     } catch (caught) {
       setError(errorText(caught));
     } finally {
-      setLoading(false);
+      if (!background) {
+        setLoading(false);
+      }
     }
   }, [agentId, client]);
 
   useEffect(() => {
     void loadSchedules();
   }, [loadSchedules]);
+
+  useEffect(() => {
+    if (!agentId) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      void loadSchedules(true);
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [agentId, loadSchedules]);
 
   const cron = [parts.minute, parts.hour, parts.day, parts.month, parts.weekday].join(" ");
 
@@ -326,7 +340,7 @@ export function SchedulesPanel({
               </div>
             </form>
             {preview ? <p className="settings-message">下次触发：{preview}</p> : null}
-            <p className="hint">当前版本保存任务和预览；SCH-02 将接入 runtime 实际调度。</p>
+            <p className="hint">runtime 已接入实际调度，任务状态会定期刷新。</p>
           </section>
 
           <section className="schedule-existing">

@@ -6,8 +6,10 @@ import threading
 from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 from freechain.chat_models import FakeChatModel
+from freechain.chat_models.errors import ModelUnknownError
 from freechain.messages import AIMessage
 
 from freestudio_runtime.app import create_app
@@ -121,6 +123,44 @@ def test_completed_run_records_checkpoint_ref(tmp_path: Path) -> None:
         conn.close()
         assert row is not None
         assert row[0]
+
+
+@pytest.mark.parametrize(("status_code", "retryable"), [(400, False), (502, True)])
+def test_model_error_preserves_status_and_retryable(
+    tmp_path: Path, status_code: int, retryable: bool
+) -> None:
+    app, headers, _home = _setup_runtime(tmp_path)
+    with TestClient(app) as client:
+        model_pk = _create_provider_and_model(client, headers)
+        agent = client.post(
+            "/api/v1/agents",
+            headers=headers,
+            json={"name": "Model Error Coder", "template_id": "code", "model_pk": model_pk},
+        ).json()
+        session = client.post(
+            f"/api/v1/agents/{agent['id']}/sessions",
+            headers=headers,
+            json={"title": "Model error"},
+        ).json()
+
+        class AlwaysFailModel(FakeChatModel):
+            def _generate(self, _messages, **_kwargs):
+                raise ModelUnknownError("test model failure", status_code=status_code)
+
+            def _stream(self, _messages, **_kwargs):
+                raise ModelUnknownError("test model failure", status_code=status_code)
+
+        fake_model = AlwaysFailModel()
+        app.state.runner.model_factory = lambda _config, _provider, _model: fake_model
+        response = client.post(
+            f"/api/v1/sessions/{session['id']}/prompt",
+            headers=headers,
+            json={"content": "hello"},
+        )
+        assert response.status_code == status_code, response.text
+        error = response.json()["error"]
+        assert error["code"] == "agent.run_failed"
+        assert error["retryable"] is retryable
 
 
 def test_agent_detail_update_and_validation(tmp_path: Path) -> None:

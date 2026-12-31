@@ -1246,6 +1246,10 @@ export class RuntimeClient {
     return this.request<EventCursorApiModel>(`/sessions/${sessionId}/event-cursor`);
   }
 
+  async listEvents(sessionId: string): Promise<RuntimeEvent[]> {
+    return this.request<RuntimeEvent[]>(`/sessions/${sessionId}/events`);
+  }
+
   async getSessionModel(sessionId: string): Promise<SessionModelInfoApiModel> {
     return this.request<SessionModelInfoApiModel>(`/sessions/${sessionId}/model`);
   }
