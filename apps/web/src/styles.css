@@ -736,16 +736,9 @@ button.secondary.danger {
   display: flex;
   flex-direction: column;
   gap: 0.4rem;
-  padding: 0.55rem;
-  border: 1px solid var(--border);
-  border-radius: 0.55rem;
-  background: color-mix(in srgb, var(--panel) 70%, var(--bg));
-}
-
-.storage-submenu-title {
-  color: var(--muted);
-  font-size: 0.78rem;
-  font-weight: 600;
+  margin-top: 0.75rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--border);
 }
 
 .storage-submenu .nav-button {
@@ -766,7 +759,9 @@ button.secondary.danger {
   position: sticky;
   bottom: 0;
   z-index: 1;
+  color: var(--text);
   background: var(--panel);
+  border-color: var(--border);
 }
 
 .sidebar-collapsed {

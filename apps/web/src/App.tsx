@@ -1644,7 +1644,6 @@ export function App(): ReactElement {
 
         {activeView === "storage" ? (
           <div className="storage-submenu" aria-label="存储与安全子菜单">
-            <div className="storage-submenu-title">存储与安全 · 子菜单</div>
             {([
               ["directory", "存储目录更改"],
               ["cleanup", "清理与日志安全"],
