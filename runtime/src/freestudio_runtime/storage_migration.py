@@ -47,7 +47,11 @@ class StorageMigrationService:
 
     @contextmanager
     def _storage_lock(self) -> Iterator[None]:
-        lock_path = self.current_root / "data" / "storage.lock"
+        if os.name == "nt":
+            # Windows refuses to rename a directory while a file inside it is open.
+            lock_path = self.home / ".freestudio-storage.lock"
+        else:
+            lock_path = self.current_root / "data" / "storage.lock"
         lock_path.parent.mkdir(parents=True, exist_ok=True)
         handle = open(lock_path, "a+b")
         try:

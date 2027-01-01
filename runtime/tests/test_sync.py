@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import stat
 from pathlib import Path
 
@@ -77,7 +78,8 @@ def test_sync_config_is_encrypted_and_tls_is_required(tmp_path: Path) -> None:
         assert response.json()["enabled"] is False
         config_path = app.state.storage_paths.config / "sync.json"
         assert config_path.exists()
-        assert stat.S_IMODE(config_path.stat().st_mode) == 0o600
+        if os.name != "nt":
+            assert stat.S_IMODE(config_path.stat().st_mode) == 0o600
 
         updated = client.put(
             "/api/v1/sync",

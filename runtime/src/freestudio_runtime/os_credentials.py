@@ -176,8 +176,8 @@ class OSCredentialStore:
             ctypes.POINTER(ctypes.POINTER(CREDENTIALW)),
         ]
         advapi.CredReadW.restype = ctypes.c_int
-        advapi.CredCreateW.argtypes = [ctypes.POINTER(CREDENTIALW), ctypes.c_uint32]
-        advapi.CredCreateW.restype = ctypes.c_int
+        advapi.CredWriteW.argtypes = [ctypes.POINTER(CREDENTIALW), ctypes.c_uint32]
+        advapi.CredWriteW.restype = ctypes.c_int
         advapi.CredFree.argtypes = [ctypes.c_void_p]
         advapi.CredFree.restype = None
         return advapi, CREDENTIALW, FILETIME, ctypes
@@ -213,7 +213,7 @@ class OSCredentialStore:
         credential.CredentialBlob = _ct.cast(blob, _ct.c_void_p)
         credential.Persist = 2
         credential.UserName = ACCOUNT_NAME
-        if not advapi.CredCreateW(ctypes.byref(credential), 0):
+        if not advapi.CredWriteW(ctypes.byref(credential), 0):
             error = ctypes.get_last_error()
             raise OSCredentialError(f"Windows Credential Manager 写入失败 ({error})")
 
