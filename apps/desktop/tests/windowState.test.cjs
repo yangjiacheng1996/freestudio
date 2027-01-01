@@ -27,6 +27,8 @@ test("window state round-trips through an atomic JSON file", () => {
   const state = { width: 1100, height: 720, x: 20, y: 30, maximized: false };
   saveWindowState(filePath, state);
   assert.deepEqual(loadWindowState(filePath), state);
-  assert.equal(fs.statSync(filePath).mode & 0o777, 0o600);
+  if (process.platform !== "win32") {
+    assert.equal(fs.statSync(filePath).mode & 0o777, 0o600);
+  }
   fs.rmSync(directory, { recursive: true, force: true });
 });

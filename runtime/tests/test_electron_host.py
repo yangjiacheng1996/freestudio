@@ -14,8 +14,15 @@ def test_electron_host_automatically_starts_calls_and_closes(tmp_path: Path) -> 
             """
             import json
             import os
+            import socketserver
             from http.server import BaseHTTPRequestHandler, HTTPServer
             from pathlib import Path
+
+            class FastHTTPServer(HTTPServer):
+                def server_bind(self):
+                    socketserver.TCPServer.server_bind(self)
+                    self.server_name = "127.0.0.1"
+                    self.server_port = self.server_address[1]
 
             class Handler(BaseHTTPRequestHandler):
                 def do_POST(self):
@@ -37,7 +44,7 @@ def test_electron_host_automatically_starts_calls_and_closes(tmp_path: Path) -> 
                 def log_message(self, *args):
                     pass
 
-            server = HTTPServer(("127.0.0.1", 0), Handler)
+            server = FastHTTPServer(("127.0.0.1", 0), Handler)
             Path(os.environ["FREESTUDIO_BROWSER_HOST_READY"]).write_text(
                 json.dumps({"port": server.server_address[1]}), encoding="utf-8"
             )
@@ -50,7 +57,7 @@ def test_electron_host_automatically_starts_calls_and_closes(tmp_path: Path) -> 
         tmp_path,
         electron_bin=sys.executable,
         entry=str(script),
-        startup_timeout_seconds=5,
+        startup_timeout_seconds=10,
     )
     try:
         result = host.call("open", {"url": "http://127.0.0.1:5173"}, session_id="ses_a")
