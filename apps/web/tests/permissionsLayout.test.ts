@@ -16,4 +16,13 @@ describe("agent tool permission layout", () => {
     const source = readFileSync(new URL("../src/ToolPermissionsPage.tsx", import.meta.url), "utf8");
     expect(source).toContain('useState<PermissionPreset>("standard")');
   });
+
+  it("requires explicit risk confirmation before saving free mode", () => {
+    const source = readFileSync(new URL("../src/ToolPermissionsPage.tsx", import.meta.url), "utf8");
+    expect(source).toContain('value: "free"');
+    expect(source).toContain('preset === "free" && !freeConfirmed');
+    expect(source).toContain("我已了解风险，确认对该 Agent 关闭全部工具审批");
+    expect(source).toContain("permission-free-warning");
+    expect(source).toContain("工具实现自身的文件与工作区限制");
+  });
 });

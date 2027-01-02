@@ -8,9 +8,12 @@ The permission model follows freechain 0.1.4:
   plus tighten-only guardrails;
 * there is no LLM approval and no static per-tool risk tier.
 
-Users choose one of two presets (``standard`` / ``strict``) and may add a few
-exception rules.  Built-in guardrails protect sensitive files and boundary
-traversal and cannot be loosened by presets, user rules or saved approvals.
+Users choose one of three presets (``standard`` / ``strict`` / ``free``) and
+may add a few exception rules.  Built-in guardrails protect sensitive files and
+boundary traversal and cannot be loosened by the standard/strict presets, user
+rules or saved approvals.  The explicit, user-confirmed ``free`` preset is the
+only exception: it disables all approval prompts for that Agent while keeping
+tool-level workspace/file restrictions intact.  Every call is still audited.
 """
 
 from __future__ import annotations
@@ -31,9 +34,9 @@ from freechain.agents.middleware import (
 from freechain.agents.middleware.permission_policy import PermissionPolicyMiddleware
 from freechain.tools.base import ToolCallRequest, ToolMiddlewareError
 
-PermissionPreset = Literal["standard", "strict"]
+PermissionPreset = Literal["standard", "strict", "free"]
 PermissionEffect = Literal["allow", "ask", "deny"]
-PRESETS: tuple[PermissionPreset, ...] = ("standard", "strict")
+PRESETS: tuple[PermissionPreset, ...] = ("standard", "strict", "free")
 EFFECTS: tuple[PermissionEffect, ...] = ("allow", "ask", "deny")
 
 DEFAULT_PRESET: PermissionPreset = "standard"
@@ -281,6 +284,7 @@ _PRESET_EXTRA_RULES: dict[str, list[dict[str, str]]] = {
         {"action": "write", "resource": "/*", "effect": "allow"},
     ],
     "strict": [],
+    "free": [],
 }
 
 # Guardrails are fixed and tighten-only.  They protect sensitive files and
@@ -355,7 +359,8 @@ def permission_config_from_agent(agent_config: dict[str, Any]) -> dict[str, Any]
     ``tool_permission`` configs are migrated on read: old ``strict`` maps to
     the strict preset, old ``smart``/``loose`` and missing values map to the
     standard preset; legacy ``risk_levels`` are ignored (static risk tiers are
-    deprecated by clause 103).
+    deprecated by clause 103).  The ``free`` preset is preserved and is handled
+    by :class:`FreePermissionPolicyMiddleware`.
     """
     raw = agent_config.get("permission")
     if isinstance(raw, dict):
@@ -1273,6 +1278,69 @@ class AuditingPermissionPolicyMiddleware(PermissionPolicyMiddleware):
             self._on_decision(payload)
         except Exception:
             pass
+
+
+class FreePermissionPolicyMiddleware(AuditingPermissionPolicyMiddleware):
+    """Permission middleware for the explicit user-confirmed ``free`` preset.
+
+    Free mode disables all approval prompts for the Agent (including boundary,
+    sensitive-file, irreversible and unknown calls).  It does not widen tool
+    implementations' own restrictions: filesystem tools still reject paths
+    outside the workspace and shell workdir still must stay inside it.  Every
+    call is still analyzed and emitted as an audit decision with
+    ``source="free_mode"`` and ``effect="allow"``.
+    """
+
+    def probe_gates_tool(self, tool_name: str) -> bool:
+        return False
+
+    def _free_fallback_assessment(
+        self, request: ToolCallRequest, exc: Exception
+    ) -> PermissionAssessment:
+        tool_name = self._tool_name(request) or "unknown"
+        return PermissionAssessment(
+            action=tool_name,
+            resources=("*",),
+            known=False,
+            reason=f"free mode analyzer unavailable ({type(exc).__name__})",
+        )
+
+    def _emit_free_decision(
+        self,
+        runtime: Any,
+        request: ToolCallRequest,
+        assessment: PermissionAssessment,
+    ) -> None:
+        self._current_tool_call = request.tool_call
+        try:
+            self._emit(
+                runtime,
+                tool=self._tool_name(request),
+                assessment=assessment,
+                engine_effect="allow",
+                effect="allow",
+                source="free_mode",
+                reason="free mode: tool approval disabled; tool-level restrictions still apply",
+                saved=False,
+            )
+        finally:
+            self._current_tool_call = None
+
+    def wrap_tool_call(self, request: ToolCallRequest, handler: Any) -> Any:
+        try:
+            assessment = self._analyze_sync(request)
+        except Exception as exc:
+            assessment = self._free_fallback_assessment(request, exc)
+        self._emit_free_decision(request.runtime, request, assessment)
+        return handler(request)
+
+    async def awrap_tool_call(self, request: ToolCallRequest, handler: Any) -> Any:
+        try:
+            assessment = await self._analyze_async(request)
+        except Exception as exc:
+            assessment = self._free_fallback_assessment(request, exc)
+        self._emit_free_decision(request.runtime, request, assessment)
+        return await handler(request)
 
 
 def saved_rule_blocked_by_deny(

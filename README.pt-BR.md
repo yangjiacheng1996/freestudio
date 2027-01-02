@@ -155,9 +155,9 @@ specify init . --force --non-interactive \
 ### Permissões de ferramentas e aprovação
 
 - Modelo unificado: regras ordenadas `action + resource + effect` (`allow` / `ask` / `deny`), **vale a última correspondência**; sem correspondência ou impossível de analisar, padrão `ask` (fail-closed)
-- Duas predefinições: **padrão** (somente leitura dentro do workspace, escrita reversível e Shell comprovadamente somente leitura permitidos automaticamente) e **estrita** (exceto leitura, exige aprovação humana)
-- As linhas vermelhas integradas só podem ser endurecidas e não podem ser sobrescritas por predefinições, regras do usuário ou registros de aprovação: arquivos sensíveis, saída do workspace, operações irreversíveis, comandos Shell dinâmicos/não analisáveis etc.
-- Operações irreversíveis não oferecem "permitir sempre" e não podem ser aprovadas automaticamente pelo modelo; as opções de aprovação são permitir uma vez / permitir sempre (apenas padrão de recurso restrito) / recusar
+- Três predefinições: **padrão** (somente leitura dentro do workspace, escrita reversível e Shell comprovadamente somente leitura permitidos automaticamente), **estrita** (exceto leitura, exige aprovação humana) e **modo livre** (desativado por padrão; exige aviso de risco e confirmação explícita na página de permissões de ferramentas; cancela todos os diálogos de aprovação, mas mantém as restrições de arquivos/workspace das próprias ferramentas, e cada chamada continua auditada)
+- As linhas vermelhas integradas só podem ser endurecidas e não podem ser sobrescritas por predefinições, regras do usuário ou registros de aprovação: arquivos sensíveis, saída do workspace, operações irreversíveis, comandos Shell dinâmicos/não analisáveis etc. (exceto pela exceção explícita do modo livre)
+- Operações irreversíveis não oferecem "permitir sempre" e não podem ser aprovadas automaticamente pelo modelo; as opções de aprovação são permitir uma vez / permitir sempre (apenas padrão de recurso restrito) / recusar (exceto pela exceção explícita do modo livre)
 - Sub Agents não têm modo de permissão independente e herdam a predefinição e as regras da sessão pai; aprovações/perguntas são roteadas para a sessão principal raiz
 - Cada decisão de permissão é gravada no log de eventos persistente para auditoria, sem vazar credenciais
 - Por padrão não há chave de modo Plan/Build; trabalho e conversa são unificados em um Agent, controlando os limites de capacidade pela política de permissões de ferramentas

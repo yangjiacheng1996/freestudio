@@ -540,13 +540,13 @@ class PermissionRuleOut(ApiModel):
 
 class ToolPermissionsOut(ApiModel):
     agent_id: str
-    preset: Literal["standard", "strict"]
+    preset: Literal["standard", "strict", "free"]
     rules: list[PermissionRuleOut]
     guardrails: list[PermissionRuleOut]
 
 
 class ToolPermissionsUpdate(ApiModel):
-    preset: Literal["standard", "strict"]
+    preset: Literal["standard", "strict", "free"]
     rules: list[PermissionRuleOut] = Field(default_factory=list, max_length=200)
 
 

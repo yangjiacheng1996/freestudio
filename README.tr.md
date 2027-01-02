@@ -155,9 +155,9 @@ specify init . --force --non-interactive \
 ### Araç izinleri ve onay
 
 - Birleşik model: `action + resource + effect` (`allow` / `ask` / `deny`) sıralı kurallar, **son eşleşme geçerlidir**; eşleşmeyen veya ayrıştırılamayan durumlar varsayılan `ask` (hata durumunda kapatma)
-- İki ön ayar: **Standart** (çalışma alanı içinde salt okunur, geri alınabilir yazma, kanıtlanabilir salt okunur Shell otomatik izinli) ve **Sıkı** (salt okunur dışında insan onayı gerekir)
-- Yerleşik kırmızı çizgiler yalnızca sıkılaştırılabilir; ön ayarlar, kullanıcı kuralları veya onay kayıtlarıyla geçersiz kılınamaz: hassas dosyalar, çalışma alanı dışına çıkma, geri alınamaz işlemler, dinamik/ayrıştırılamayan Shell komutları vb.
-- Geri alınamaz işlemler için "her zaman izin ver" seçeneği yoktur ve büyük model tarafından otomatik onaylanamaz; onay seçenekleri tek seferlik izin / her zaman izin ver (yalnızca dar resource pattern) / reddet
+- Üç ön ayar: **Standart** (çalışma alanı içinde salt okunur, geri alınabilir yazma, kanıtlanabilir salt okunur Shell otomatik izinli), **Sıkı** (salt okunur dışında insan onayı gerekir) ve **serbest mod** (varsayılan olarak kapalı; araç izinleri sayfasında risk uyarısı ve açık onay gerektirir; tüm onay pencerelerini kaldırır ancak araçların kendi dosya/çalışma alanı sınırlamalarını korur ve her çağrı yine denetlenir)
+- Yerleşik kırmızı çizgiler yalnızca sıkılaştırılabilir; ön ayarlar, kullanıcı kuralları veya onay kayıtlarıyla geçersiz kılınamaz: hassas dosyalar, çalışma alanı dışına çıkma, geri alınamaz işlemler, dinamik/ayrıştırılamayan Shell komutları vb. (açık serbest mod istisnası hariç)
+- Geri alınamaz işlemler için "her zaman izin ver" seçeneği yoktur ve büyük model tarafından otomatik onaylanamaz; onay seçenekleri tek seferlik izin / her zaman izin ver (yalnızca dar resource pattern) / reddet (açık serbest mod istisnası hariç)
 - Sub Agent bağımsız izin moduna sahip değildir; üst oturumun ön ayarını ve kurallarını devralır; onay/soru talepleri birleşik olarak kök ana oturuma yönlendirilir
 - Her izin kararı kalıcı olay günlüğüne yazılır; denetim için kullanılır ve kimlik bilgilerini sızdırmaz
 - Varsayılan olarak Plan/Build mod anahtarı yoktur; çalışma ve sohbet tek bir Agent'ta birleşir, yetenek sınırları araç izin politikasıyla kontrol edilir

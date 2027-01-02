@@ -155,9 +155,9 @@ specify init . --force --non-interactive \
 ### Toolpermissies en goedkeuring
 
 - Uniform model: geordende regels `action + resource + effect` (`allow` / `ask` / `deny`), **laatste match wint**; geen match of niet te parseren is standaard `ask` (fail-closed)
-- Twee presets: **standaard** (lezen, omkeerbaar schrijven en aantoonbaar alleen-lezen Shell-opdrachten binnen de werkruimte automatisch toegestaan) en **strikt** (alles behalve lezen vereist menselijke goedkeuring)
-- Ingebouwde harde grenzen kunnen alleen worden verscherpt en mogen niet worden overschreven door presets, gebruikersregels of goedkeuringsrecords: gevoelige bestanden, grensoverschrijding van de werkruimte, onomkeerbare acties, dynamische/niet-te-parseren Shell-opdrachten enz.
-- Onomkeerbare acties bieden geen "altijd toestaan" en kunnen niet automatisch door een groot model worden goedgekeurd; goedkeuringsopties zijn eenmalig toestaan / altijd toestaan (alleen smal resource-patroon) / weigeren
+- Drie presets: **standaard** (lezen, omkeerbaar schrijven en aantoonbaar alleen-lezen Shell-opdrachten binnen de werkruimte automatisch toegestaan), **strikt** (alles behalve lezen vereist menselijke goedkeuring) en **vrije modus** (standaard uit; vereist risicowaarschuwing en expliciete bevestiging op de toolmachtigingenpagina; schrapt alle goedkeuringsdialogen maar behoudt de bestands-/werkruimtebeperkingen van de tools zelf, en elke aanroep wordt nog steeds geaudit)
+- Ingebouwde harde grenzen kunnen alleen worden verscherpt en mogen niet worden overschreven door presets, gebruikersregels of goedkeuringsrecords: gevoelige bestanden, grensoverschrijding van de werkruimte, onomkeerbare acties, dynamische/niet-te-parseren Shell-opdrachten enz. (behalve de expliciete uitzondering van de vrije modus)
+- Onomkeerbare acties bieden geen "altijd toestaan" en kunnen niet automatisch door een groot model worden goedgekeurd; goedkeuringsopties zijn eenmalig toestaan / altijd toestaan (alleen smal resource-patroon) / weigeren (behalve de expliciete uitzondering van de vrije modus)
 - Sub Agent heeft geen eigen permissiemodus en erft het preset en de regels van de oudersessie; goedkeuringen/vragen worden uniform naar de root-hoofdsessie gerouteerd
 - Elke permissiebeslissing wordt vastgelegd in een persistent gebeurtenislog voor auditing, zonder inloggegevens te lekken
 - Standaard geen Plan/Build-modusschakelaar; werk en gesprek zijn verenigd in één Agent, en capability-grenzen worden beheerst via het toolpermissiebeleid

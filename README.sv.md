@@ -155,9 +155,9 @@ specify init . --force --non-interactive \
 ### Verktygsbehörigheter och godkännande
 
 - Enhetlig modell: ordnade regler `action + resource + effect` (`allow` / `ask` / `deny`), **sista matchningen vinner**; ingen matchning eller ej tolkningsbart ger standard `ask` (fail-closed)
-- Två förval: **standard** (läsning inom arbetsytan, reversibel skrivning och bevisligen skrivskyddade Shell-kommandon tillåts automatiskt) och **strikt** (allt utom läsning kräver mänskligt godkännande)
-- Inbyggda hårda gränser kan endast skärpas och får inte åsidosättas av förval, användarregler eller godkännanderegister: känsliga filer, överskridande av arbetsytan, oåterkalleliga åtgärder, dynamiska/ej tolkningsbara Shell-kommandon m.m.
-- Oåterkalleliga åtgärder erbjuder inte "tillåt alltid" och kan inte godkännas automatiskt av en stor modell; godkännandealternativ är tillåt en gång / tillåt alltid (endast smalt resource-mönster) / neka
+- Tre förval: **standard** (läsning inom arbetsytan, reversibel skrivning och bevisligen skrivskyddade Shell-kommandon tillåts automatiskt), **strikt** (allt utom läsning kräver mänskligt godkännande) och **fritt läge** (avstängt som standard; kräver riskvarning och uttrycklig bekräftelse på sidan för verktygsbehörigheter; tar bort alla godkännandedialoger men behåller verktygens egna fil-/arbetsytegränser, och varje anrop loggas fortfarande för granskning)
+- Inbyggda hårda gränser kan endast skärpas och får inte åsidosättas av förval, användarregler eller godkännanderegister: känsliga filer, överskridande av arbetsytan, oåterkalleliga åtgärder, dynamiska/ej tolkningsbara Shell-kommandon m.m. (utom det uttryckliga undantaget för fritt läge)
+- Oåterkalleliga åtgärder erbjuder inte "tillåt alltid" och kan inte godkännas automatiskt av en stor modell; godkännandealternativ är tillåt en gång / tillåt alltid (endast smalt resource-mönster) / neka (utom det uttryckliga undantaget för fritt läge)
 - Sub Agent har inget eget behörighetsläge, ärver föräldrasessionens förval och regler; godkännanden/frågor dirigeras enhetligt till rot-huvudsessionen
 - Varje behörighetsbeslut skrivs till en beständig händelselogg för granskning, utan att läcka autentiseringsuppgifter
 - Som standard finns ingen Plan/Build-lägesbrytare; arbete och samtal är förenade i en Agent, och funktionsgränser styrs via verktygsbehörighetspolicyn

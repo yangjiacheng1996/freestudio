@@ -14,6 +14,7 @@ from freestudio_runtime.app import create_app
 from freestudio_runtime.instance import load_or_create_instance
 from freestudio_runtime.permissions import (
     AuditingPermissionPolicyMiddleware,
+    FreePermissionPolicyMiddleware,
     analyze_shell_command,
     build_analyzers,
     permission_rules_for_freechain,
@@ -97,6 +98,142 @@ def _evaluate(workspace: Path, config: dict, assessment: PermissionAssessment):
     rules, guardrails = permission_rules_for_freechain(config)
     engine = PermissionEngine(rules, guardrails=guardrails, default_effect="ask")
     return engine.evaluate(assessment)
+
+
+def test_free_preset_bypasses_approvals_but_still_audits_and_ignores_unknown(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    free = {"permission": {"preset": "free", "rules": []}}
+    rules, guardrails = permission_rules_for_freechain(free)
+    decisions: list[dict] = []
+    middleware = FreePermissionPolicyMiddleware(
+        rules=rules,
+        guardrails=guardrails,
+        default_effect="ask",
+        analyzers=build_analyzers(workspace),
+        allow_always=False,
+        on_decision=decisions.append,
+    )
+
+    cases = [
+        ("read_file", {"path": "/.env"}),
+        ("write_file", {"path": "/.env", "content": "X=1"}),
+        ("delete_file", {"path": "/keep.txt"}),
+        ("run_command", {"command": "rm -rf build"}),
+        ("run_command", {"command": "cat ../outside.txt"}),
+        ("run_command", {"command": "echo $(whoami)"}),
+        ("mcp_demo_tool", {"anything": True}),
+    ]
+    assert middleware.probe_gates_tool("delete_file") is False
+    for index, (name, args) in enumerate(cases):
+        calls: list[dict] = []
+        request = ToolCallRequest(
+            tool_call={"id": f"call_free_{index}", "name": name, "args": args},
+            state={},
+        )
+
+        def handler(req: ToolCallRequest, collected: list[dict] = calls) -> str:
+            collected.append(req.tool_call)
+            return "executed"
+
+        assert middleware.wrap_tool_call(request, handler) == "executed"
+        assert len(calls) == 1
+    assert len(decisions) == len(cases)
+    for case, decision in zip(cases, decisions, strict=True):
+        assert decision["tool_name"] == case[0]
+        assert decision["effect"] == "allow"
+        assert decision["source"] == "free_mode"
+        assert decision["engine_effect"] == "allow"
+        assert decision["saved"] is False
+    # Hard red lines are still analyzed for audit even though free mode allows.
+    assert decisions[0]["boundary"] is False
+    assert decisions[1]["action"] == "write"
+    assert decisions[2]["irreversible"] is True
+    assert decisions[3]["irreversible"] is True
+    assert decisions[4]["boundary"] is True
+    assert decisions[5]["known"] is False
+    assert decisions[6]["known"] is False
+
+
+def test_free_preset_runs_without_interaction_and_keeps_workspace_limits(
+    tmp_path: Path,
+) -> None:
+    app, headers, home = _setup_runtime(tmp_path)
+    with TestClient(app) as client:
+        model_pk = _create_provider_and_model(client, headers)
+        agent, session = _agent_and_session(client, headers, model_pk, "Free Runner")
+        _set_permission(client, headers, agent["id"], "free")
+        permissions = client.get(
+            f"/api/v1/agents/{agent['id']}/tool-permissions", headers=headers
+        ).json()
+        assert permissions["preset"] == "free"
+
+        workspace = home / ".freestudio" / "agents" / agent["id"] / "default_workspace"
+        (workspace / "keep.txt").write_text("keep", encoding="utf-8")
+        (workspace / ".env").write_text("SECRET=1", encoding="utf-8")
+        fake_model = FakeChatModel(
+            [
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "id": "call_free_delete",
+                            "name": "delete_file",
+                            "args": {"path": "/keep.txt"},
+                        },
+                        {
+                            "id": "call_free_env",
+                            "name": "read_file",
+                            "args": {"path": "/.env"},
+                        },
+                        {
+                            "id": "call_free_escape",
+                            "name": "write_file",
+                            "args": {"path": "/../escape.txt", "content": "nope"},
+                        },
+                    ],
+                ),
+                AIMessage(content="free done"),
+            ]
+        )
+        app.state.runner.model_factory = lambda _config, _provider, _model: fake_model
+        response = client.post(
+            f"/api/v1/sessions/{session['id']}/prompt",
+            headers=headers,
+            json={"content": "run without approvals"},
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["status"] == "completed"
+        assert "interaction" not in response.json() or response.json()["interaction"] is None
+        assert not (workspace / "keep.txt").exists()
+        assert not (workspace.parent / "escape.txt").exists()
+        calls = client.get(f"/api/v1/sessions/{session['id']}/tool-calls", headers=headers).json()
+        by_id = {call["id"]: call for call in calls}
+        assert by_id["call_free_delete"]["status"] == "completed"
+        assert by_id["call_free_env"]["status"] == "completed"
+        assert by_id["call_free_escape"]["status"] == "failed"
+        for call in calls:
+            assert call["permission_effect"] == "allow"
+            assert call["permission_source"] == "free_mode"
+
+        pending = client.get(
+            f"/api/v1/sessions/{session['id']}/interactions?status=pending", headers=headers
+        ).json()
+        assert pending == []
+        with app.state.db.connection() as conn:
+            events = conn.execute(
+                "SELECT type, payload_json FROM events WHERE session_id=? ORDER BY seq",
+                (session["id"],),
+            ).fetchall()
+        decisions = [
+            json.loads(row["payload_json"])
+            for row in events
+            if row["type"] == "tool_permission.decision"
+        ]
+        assert decisions and all(item["source"] == "free_mode" for item in decisions)
+        assert all(item["effect"] == "allow" for item in decisions)
 
 
 def test_shell_analyzer_readonly_boundary_and_guardrails(tmp_path: Path) -> None:

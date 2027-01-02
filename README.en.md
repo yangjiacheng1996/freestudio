@@ -155,9 +155,9 @@ specify init . --force --non-interactive \
 ### Tool permissions and approvals
 
 - Unified model: ordered `action + resource + effect` (`allow` / `ask` / `deny`) rules, **last match wins**; unmatched or unparseable calls default to `ask` (fail-closed)
-- Two presets: **Standard** (in-workspace read-only, reversible writes, and provably read-only Shell commands are allowed automatically) and **Strict** (everything except read-only requires human approval)
-- Built-in hard red lines can only be tightened and cannot be overridden by presets, user rules, or approval records: sensitive files, out-of-workspace access, irreversible operations, dynamic/unparseable Shell commands, etc.
-- Irreversible operations do not offer "always allow" and cannot be automatically approved by the LLM; approval options are allow once / always allow (narrow resource pattern only) / deny
+- Three presets: **Standard** (in-workspace read-only, reversible writes, and provably read-only Shell commands are allowed automatically), **Strict** (everything except read-only requires human approval), and **Free mode** (off by default; requires a risk warning and explicit confirmation on the tool permissions page; cancels all approval prompts while keeping the tools' own file/workspace restrictions, and every call is still audited)
+- Built-in hard red lines can only be tightened and cannot be overridden by presets, user rules, or approval records: sensitive files, out-of-workspace access, irreversible operations, dynamic/unparseable Shell commands, etc. (except for the explicit Free mode exception)
+- Irreversible operations do not offer "always allow" and cannot be automatically approved by the LLM; approval options are allow once / always allow (narrow resource pattern only) / deny (except for the explicit Free mode exception)
 - Sub Agents do not have an independent permission mode; they inherit the parent session's presets and rules, and approvals/questions are routed uniformly to the root main session
 - Every permission decision is written to a persistent event log for auditing without leaking credentials
 - No Plan/Build mode toggle by default; work and conversation are unified in one Agent, with capability boundaries controlled through tool permission policies

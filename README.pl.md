@@ -155,9 +155,9 @@ specify init . --force --non-interactive \
 ### Uprawnienia narzędzi i zatwierdzanie
 
 - Ujednolicony model: uporządkowane reguły `action + resource + effect` (`allow` / `ask` / `deny`), **wygrywa ostatnie dopasowanie**; brak dopasowania lub brak możliwości analizy domyślnie daje `ask` (fail-closed)
-- Dwa presety: **standardowy** (wewnątrz obszaru roboczego odczyt, odwracalny zapis i udowodnialnie tylko do odczytu polecenia Shell są automatycznie dozwolone) oraz **ścisły** (poza odczytem wymagane zatwierdzenie przez człowieka)
-- Wbudowane twarde granice można tylko zaostrzać; nie mogą ich nadpisać presety, reguły użytkownika ani zapisy zatwierdzeń: pliki wrażliwe, wyjście poza obszar roboczy, operacje nieodwracalne, dynamiczne/nieanalizowalne polecenia Shell itp.
-- Operacje nieodwracalne nie oferują „zawsze zezwalaj” i nie mogą być automatycznie zatwierdzane przez duży model; opcje zatwierdzenia to zezwól raz / zawsze zezwalaj (tylko wąski wzorzec resource) / odmów
+- Trzy presety: **standardowy** (wewnątrz obszaru roboczego odczyt, odwracalny zapis i udowodnialnie tylko do odczytu polecenia Shell są automatycznie dozwolone), **ścisły** (poza odczytem wymagane zatwierdzenie przez człowieka) i **tryb swobodny** (domyślnie wyłączony; wymaga ostrzeżenia o ryzyku i jawnego potwierdzenia na stronie uprawnień narzędzi; anuluje wszystkie okna zatwierdzeń, zachowując ograniczenia plików/obszaru roboczego samych narzędzi, a każde wywołanie nadal jest audytowane)
+- Wbudowane twarde granice można tylko zaostrzać; nie mogą ich nadpisać presety, reguły użytkownika ani zapisy zatwierdzeń: pliki wrażliwe, wyjście poza obszar roboczy, operacje nieodwracalne, dynamiczne/nieanalizowalne polecenia Shell itp. (z wyjątkiem jawnego wyjątku trybu swobodnego)
+- Operacje nieodwracalne nie oferują „zawsze zezwalaj” i nie mogą być automatycznie zatwierdzane przez duży model; opcje zatwierdzenia to zezwól raz / zawsze zezwalaj (tylko wąski wzorzec resource) / odmów (z wyjątkiem jawnego wyjątku trybu swobodnego)
 - Sub Agent nie ma niezależnego trybu uprawnień, dziedziczy preset i reguły sesji nadrzędnej; zatwierdzenia/pytania są kierowane jednolicie do głównej sesji źródłowej
 - Każda decyzja o uprawnieniach jest zapisywana w trwałym dzienniku zdarzeń do celów audytu i bez ujawniania poświadczeń
 - Domyślnie brak przełącznika trybu Plan/Build; praca i rozmowa są ujednolicone w jednym Agencie, a granice możliwości kontroluje polityka uprawnień narzędzi

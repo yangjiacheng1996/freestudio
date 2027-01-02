@@ -76,7 +76,9 @@ from .instructions import (
 )
 from .permissions import (
     AuditingPermissionPolicyMiddleware,
+    FreePermissionPolicyMiddleware,
     build_analyzers,
+    permission_config_from_agent,
     permission_rules_for_freechain,
     persist_saved_rules_callback,
 )
@@ -773,6 +775,7 @@ class AgentRunner:
         self._record_capability_degraded(session_id, run_id, capability_warnings)
 
         rules, guardrails = permission_rules_for_freechain(agent_config)
+        permission_preset = permission_config_from_agent(agent_config)["preset"]
         agent_id = str(agent_config.get("id") or "")
         if agent_id:
             self.agents.validate_agent_tools_ready(agent_id)
@@ -847,14 +850,25 @@ class AgentRunner:
                         format_timeout=format_timeout,
                     ),
                     shell_middleware,
-                    AuditingPermissionPolicyMiddleware(
-                        rules=rules,
-                        guardrails=guardrails,
-                        default_effect="ask",
-                        analyzers=build_analyzers(workspace),
-                        allow_always=True,
-                        on_save_rules=persist_saved_rules_callback(self.agents, agent_id),
-                        on_decision=on_permission_decision,
+                    (
+                        FreePermissionPolicyMiddleware(
+                            rules=rules,
+                            guardrails=guardrails,
+                            default_effect="ask",
+                            analyzers=build_analyzers(workspace),
+                            allow_always=False,
+                            on_decision=on_permission_decision,
+                        )
+                        if permission_preset == "free"
+                        else AuditingPermissionPolicyMiddleware(
+                            rules=rules,
+                            guardrails=guardrails,
+                            default_effect="ask",
+                            analyzers=build_analyzers(workspace),
+                            allow_always=True,
+                            on_save_rules=persist_saved_rules_callback(self.agents, agent_id),
+                            on_decision=on_permission_decision,
+                        )
                     ),
                     FreestudioAskUserQuestionMiddleware(),
                 ]

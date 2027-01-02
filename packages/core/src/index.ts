@@ -384,7 +384,7 @@ export interface DirectoryListingApiModel {
   is_empty: boolean;
 }
 
-export type PermissionPreset = "standard" | "strict";
+export type PermissionPreset = "standard" | "strict" | "free";
 export type PermissionEffect = "allow" | "ask" | "deny";
 
 export interface PermissionRuleApiModel {

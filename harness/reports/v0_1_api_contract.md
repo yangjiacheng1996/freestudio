@@ -93,7 +93,7 @@
 | GET | `/agents/{id}/config` | Agent 可编辑配置：已选模型、默认模型、系统提示词、模板默认提示词、模板来源/版本 |
 | POST | `/agents/{id}/clone` | fork/复制为自定义 Agent |
 | GET/PUT | `/agents/{id}/tools` | 工具清单、开关（自定义/Skills）与权限策略配置 |
-| GET/PUT | `/agents/{id}/tool-permissions` | 独立工具权限页面数据：预设（`standard` 标准 / `strict` 严格）、有序例外规则 `rules: [{action, resource, effect}]`（`allow/ask/deny`，后匹配者胜出）与只读硬红线 `guardrails`；按 Agent 持久化到 `agent.json` 的 `permission` 字段；旧 `tool_permission`（mode/risk_levels）仅作为只读迁移输入 |
+| GET/PUT | `/agents/{id}/tool-permissions` | 独立工具权限页面数据：预设（`standard` 标准 / `strict` 严格 / `free` 自由模式）、有序例外规则 `rules: [{action, resource, effect}]`（`allow/ask/deny`，后匹配者胜出）与只读硬红线 `guardrails`；按 Agent 持久化到 `agent.json` 的 `permission` 字段；`free` 为显式确认后关闭审批的硬红线例外（仅取消审批，保留工具自身文件/工作区限制，审计 `source=free_mode`）；旧 `tool_permission`（mode/risk_levels）仅作为只读迁移输入 |
 | GET/PUT | `/agents/{id}/skills` | 该 Agent 私有技能启用/禁用（不设全局技能） |
 | POST | `/agents/{id}/export` | 导出定义包/完整迁移包（选项：含历史、含默认工作区等） |
 | POST | `/agents/import` | 导入 Agent 压缩包 |

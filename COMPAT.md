@@ -24,7 +24,7 @@
 - Shell 前台/后台执行与等待、超时与取消；
 - Todo 规划、Subagent 委派、Skills 渐进式披露、向用户提问；
 - `AGENTS.md` 工作区及上层目录链加载；
-- 工具权限 `action + resource + effect` 规则、标准/严格预设与硬红线、人工审批；
+- 工具权限 `action + resource + effect` 规则、标准/严格/自由模式预设、硬红线（自由模式为显式例外）与人工审批；
 - 上下文裁剪与滚动摘要、运行中 steer/queue、取消与 checkpoint 恢复；
 - `web_fetch` / `web_search` 与基于内置 Chromium / 浏览器扩展的浏览器自动化；
 - MCP（stdio / HTTP-SSE）、Agent 私有自定义 `@tool` Python 文件、模型供应商 GUI 配置与 fallback；
@@ -37,7 +37,7 @@
 
 与 OpenCode 2.6.7 相比，当前剩余差距集中在：
 
-1. **设计边界/更严格策略**：统一 Agent 不设 Plan/Build 模式；工具权限默认 fail-closed、不可逆操作强制人工审批且无“始终允许”；Skills 仅 Agent 私有、不设全局/跨 Agent 共享；MCP 默认禁用；
+1. **设计边界/更严格策略**：统一 Agent 不设 Plan/Build 模式；工具权限默认 fail-closed、不可逆操作强制人工审批且无“始终允许”（仅用户在工具权限页显式确认的自由模式可关闭审批，且仍保留工具自身文件/工作区限制）；Skills 仅 Agent 私有、不设全局/跨 Agent 共享；MCP 默认禁用；
 2. **P2/明确不做**：Code Mode（`execute` JS 沙箱）、插件市场/插件生态、`generate_image` 等多模态生成、企业托管策略/MDM、完整远程配对/Console；
 3. **OpenCode 外围体验细节**：Anthropic/Gemini 原生 Provider、精确 tokenizer、OpenCode 命令面板的全部内置动作、Worktree 深层 UI 编排等，保持为后续可演进差异。
 
@@ -76,7 +76,7 @@
 | 机制 | OpenCode 2.6.7 | freestudio `code` 模板 | 状态 | 差异与依据 |
 |---|---|---|---|---|
 | 内置 Agent 与模板体系 | 内置 `build`/`plan`/`general`/`explore` + 隐藏 compaction/title/summary；Markdown/JSONC 自定义 Agent；`primary`/`subagent`/`all` 模式；`plan` 为只读规划 | 内置只读模板 `code`/`general`/`office`/`research`，带版本 `1.3.0`、可 fork 为自定义模板、一键恢复模板默认；Agent 存于 SQLite/私有目录；`code` 带内置 skill `code-workspace-guide` 与 `format_json` 工具，System Prompt 覆盖编码工作流、工具策略、审批/安全、Spec Kit SDD 与输出规范；不设 Plan/Build 模式开关（条款 30 统一 Agent，权限由工具权限页控制） | `DIFF` | 模板只读、版本化、fork/reset 符合条款 71；以 Sub Agent 定义替代独立 subagent Agent 文件；无 Plan 模式，改为统一权限预设与规则 |
-| 工具权限/审批 | 有序 `action + resource + effect`，最后匹配生效；通配符、路径归一化、`~/` 展开；支持 `shell/edit/read/glob/grep/webfetch/websearch/subagent/skill/external_directory` 等；上层 `policies`（provider.use/tool.use/skill.use）系统/托管策略 | 同一 `action + resource + effect` 有序规则（后匹配胜出）；内置硬红线 guardrails 只可收紧；仅两个预设 `standard`（工作区内只读/可逆写入/可证明只读 shell 自动允许）与 `strict`（除只读/敏感文件外人工审批）；默认 `ask` fail-closed；不可逆操作强制人工审批且无“始终允许”；保存窄 resource allow 规则；Sub Agent 继承父预设/规则且审批/提问统一路由根主会话；独立工具权限配置页；每次决策写入 `tool_permission.decision` 审计事件 | `SAME`（核心规则引擎） / `STRICTER` / `DIFF` | 规则模型对齐条款 103；无企业托管/system policies 层、无大模型审批、无静态 `risk_levels`、无按工具名整会话放行；`external_directory` 改为工作区边界分析；浏览器/Shell 越界与敏感文件默认 ask。依据：`permissions.py` |
+| 工具权限/审批 | 有序 `action + resource + effect`，最后匹配生效；通配符、路径归一化、`~/` 展开；支持 `shell/edit/read/glob/grep/webfetch/websearch/subagent/skill/external_directory` 等；上层 `policies`（provider.use/tool.use/skill.use）系统/托管策略 | 同一 `action + resource + effect` 有序规则（后匹配胜出）；内置硬红线 guardrails 只可收紧；三个预设 `standard`（工作区内只读/可逆写入/可证明只读 shell 自动允许）、`strict`（除只读/敏感文件外人工审批）与 `free`（默认关闭，需在工具权限页风险提示+二次确认；取消全部审批弹窗但保留工具自身文件/工作区限制，全部调用以 `source=free_mode` 审计）；默认 `ask` fail-closed；不可逆操作在标准/严格模式强制人工审批且无“始终允许”；保存窄 resource allow 规则；Sub Agent 继承父预设/规则（含自由模式）且审批/提问统一路由根主会话；独立工具权限配置页；每次决策写入 `tool_permission.decision` 审计事件 | `SAME`（核心规则引擎） / `STRICTER` / `DIFF` | 规则模型对齐条款 103；无企业托管/system policies 层、无大模型审批、无静态 `risk_levels`、无按工具名整会话放行；`external_directory` 改为工作区边界分析；浏览器/Shell 越界与敏感文件在标准/严格模式默认 ask；自由模式为用户显式确认的受限例外。依据：`permissions.py` |
 | `AGENTS.md` / 项目指令 | 加载全局 `~/.config/opencode/AGENTS.md` + 项目根/向上目录；无则回退 `CLAUDE.md`；`instructions` 配置可加文件/glob/`~/`/URL；工作区以下嵌套 `AGENTS.md` 按需发现；运行中修改下一次请求生效 | 全局 `config/AGENTS.md`（及 `~/.config/freestudio/AGENTS.md`）、工作区及上层目录链 `AGENTS.md`，缺失时回退同目录 `CLAUDE.md`；Agent `instructions` 配置支持文件/glob/`~/`/HTTP(S) URL；根据最近工具访问路径按需发现嵌套 `AGENTS.md`/`CLAUDE.md`；通过 `ProjectInstructionsMiddleware.dynamic_prompt` 每次模型调用重新读取实现热重载 | `SAME`（核心） | P1 指令加载项已对齐；全局路径使用 freestudio 配置目录（与 OpenCode 路径不同），嵌套发现基于工具访问路径而非全工作区预扫描 |
 | 上下文预算与压缩 | 自动 compaction；可配置保留 token 与 buffer；分层上下文管理 | 可配置 `context_policy`：警告比例 0.70、压缩比例 0.85、保留最近 10 条消息、保留最近 3 条工具结果、输出预留比例/下限；先 `ClearToolUsesEdit` 清理旧工具输出，仍超阈值则 `SummarizationMiddleware` 生成滚动摘要并保留近期消息；优先使用 Provider `usage_metadata`，否则近似估算；支持 `/compact` 手动压缩（需确认）；UI 展示上下文成分环形占比 | `SAME`（核心） / `DIFF` | 分层清理 + 摘要 + 预算可配置满足条款 34；无 OpenCode 的精确 tokenizer/compaction 配置 schema；Token 估算为近似值（且按条款 56 不提供费用统计）。依据：`context.py` |
 | Subagent 生命周期 | 子会话隔离上下文、后台运行、空闲/每轮回报；可配置嵌套深度；子代理配置独立 | 子会话写入独立 `sessions` 行（`parent_session_id` / `subagent_type` / `parent_tool_call_id` / `model_pk`）；后台线程执行，父会话空闲时投递 `<background-result>` 并自动续跑；并发限制与深度限制可配；父子取消级联并抑制回报；子会话提问/审批路由主会话；父会话工具时间轴展示 Sub Agent 卡片 | `SAME`（核心） / `DIFF`（扩展） | 语义与 OpenCode 后台 child session 对齐，额外提供并发上限、审批路由、子会话可见性/父子关系 API。依据：`subagents.py`、`runner.py` |
