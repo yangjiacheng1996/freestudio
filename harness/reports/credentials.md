@@ -1,6 +1,6 @@
 # CRED-01 凭据安全存储、CLI 与审计
 
-> 日期：2026-12-30。状态：已实现，待人类验收。对应宪法条款 17、38、49、50。
+> 日期：2026-12-30。状态：已验收。对应宪法条款 17、38、49、50。
 
 ## 存储优先级与兼容性
 
@@ -37,3 +37,4 @@ freestudio auth status [--json]
 - Core 和 Web 契约测试覆盖凭据状态 API与页面入口。
 - 当前验证：Python **112 passed**、Core **13 passed**、Web **32 passed**，lint/typecheck/build 全绿。
 - 实际存储验证：本地加密模式、2 条加密记录、潜在明文请求头和文件均为 0；页面正常显示警告与状态。
+- 人类验收：OS 安全存储优先、Fernet 回退及 `freestudio auth` 已验收通过；临时存储浏览器实测中，本地回退、加密记录审计及 CLI add/list/remove/status 正常，OS 分支由专项测试覆盖。

@@ -1,6 +1,6 @@
 # STOR-02 存储根清单、升级备份与损坏恢复
 
-> 日期：2026-12-30。状态：已实现，待人类验收。对应宪法条款 42、47。
+> 日期：2026-12-30。状态：已验收。对应宪法条款 42、47。
 
 ## 实现内容
 
@@ -32,3 +32,4 @@
 - `runtime/tests/test_storage_lifecycle.py` 覆盖新存储清单初始化、legacy 升级备份、迁移失败回滚、高版本拒绝、损坏检测和最新备份恢复提示。
 - `runtime/tests/test_storage.py`、`test_storage_migration.py` 继续覆盖现有存储和迁移行为。
 - 当前验证：Python **102 passed**，ruff check/format 全绿。
+- 人类验收：根清单、升级备份/回滚和损坏恢复已验收通过；临时存储浏览器实测中，损坏检测、备份校验和恢复及 Web reconnect 均正常。
