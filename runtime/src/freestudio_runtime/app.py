@@ -33,6 +33,7 @@ from .credentials import CredentialCipher
 from .electron_host import ElectronBrowserHost
 from .errors import ApiError
 from .instance import InstanceIdentity, load_or_create_instance
+from .instructions import global_instructions_path
 from .providers import ProviderService, migrate_plaintext_headers
 from .restore import RestoreManager
 from .runner import AgentRunner
@@ -70,6 +71,8 @@ from .schemas import (
     DirectoryListingOut,
     EventCursorOut,
     HealthOut,
+    InstructionOut,
+    InstructionUpdateIn,
     InteractionOut,
     InteractionReplyIn,
     McpConfigOut,
@@ -105,13 +108,21 @@ from .schemas import (
     SessionRevertOut,
     SessionRevertStageIn,
     SessionUpdate,
+    SessionWorktreeMigrateIn,
+    SessionWorktreeOut,
+    SideQuestionIn,
+    SideQuestionOut,
     SkillsOut,
     SkillsUpdateIn,
     SkillUpsertIn,
+    SnapshotActionOut,
+    SnapshotStatusOut,
     StorageMigrateIn,
     StorageMigrateOut,
     StorageOut,
+    SubagentImportIn,
     SubagentSessionOut,
+    SubagentsOut,
     SyncBackupDeleteIn,
     SyncBackupDeleteOut,
     SyncBackupVersionOut,
@@ -128,8 +139,16 @@ from .schemas import (
     ToolCallOut,
     ToolPermissionsOut,
     ToolPermissionsUpdate,
+    UserShellIn,
+    UserShellOut,
+    WebSettingsOut,
+    WebSettingsUpdate,
     WorkspaceExternalIn,
+    WorkspaceFileOut,
     WorkspaceOut,
+    WorktreeCreateIn,
+    WorktreeDeleteIn,
+    WorktreeOut,
 )
 from .security import (
     INSTANCE_HEADER,
@@ -141,6 +160,8 @@ from .security import (
 from .storage_lifecycle import StorageLifecycle
 from .storage_migration import StorageMigrationService
 from .sync import SyncManager
+from .web_tools import WebSettingsService
+from .worktrees import WorktreeService
 
 PROTOCOL_VERSION = 1
 
@@ -235,6 +256,8 @@ def create_app(
     bridge_url = browser_bridge_url or f"http://{bridge_host}:{runtime_port or 20001}"
     browser_extensions = BrowserExtensionService(bridge_url)
     electron_host = ElectronBrowserHost(paths.tmp, config_home=home_dir)
+    web_settings = WebSettingsService(paths, cipher)
+    worktrees = WorktreeService(paths, db, agents)
     cleanup = CleanupManager(paths, protected_paths=electron_host.protected_paths)
     runner = AgentRunner(
         db,
@@ -243,6 +266,8 @@ def create_app(
         providers,
         browser_extensions=browser_extensions,
         electron_host=electron_host,
+        web_settings=web_settings,
+        worktrees=worktrees,
     )
 
     schedule_runner = ScheduleRunner(db, agents, runner, schedule_service)
@@ -334,6 +359,8 @@ def create_app(
     app.state.runner = runner
     app.state.browser_extensions = browser_extensions
     app.state.electron_host = electron_host
+    app.state.web_settings = web_settings
+    app.state.worktrees = worktrees
     app.state.cleanup = cleanup
     app.state.storage_migration = storage_migration
     app.state.clipboard = clipboard_service
@@ -1615,5 +1642,201 @@ def create_app(
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "Connection": "keep-alive"},
         )
+
+    # -- P1 web search / instructions / input helpers / snapshots / worktrees --
+
+    @app.get(
+        "/api/v1/web",
+        response_model=WebSettingsOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def get_web_settings(request: Request) -> dict[str, Any]:
+        return request.app.state.web_settings.public()
+
+    @app.put(
+        "/api/v1/web",
+        response_model=WebSettingsOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def update_web_settings(request: Request, payload: WebSettingsUpdate) -> dict[str, Any]:
+        try:
+            return request.app.state.web_settings.update(payload.model_dump(exclude_unset=True))
+        except ValueError as exc:
+            raise ApiError(code="validation", message=str(exc), status_code=422) from exc
+
+    @app.get(
+        "/api/v1/instructions/global",
+        response_model=InstructionOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def get_global_instructions(request: Request) -> InstructionOut:
+        path = global_instructions_path(request.app.state.storage_paths)
+        try:
+            content = path.read_text(encoding="utf-8") if path.is_file() else ""
+        except OSError:
+            content = ""
+        return InstructionOut(path=str(path), content=content)
+
+    @app.put(
+        "/api/v1/instructions/global",
+        response_model=InstructionOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def update_global_instructions(
+        request: Request, payload: InstructionUpdateIn
+    ) -> InstructionOut:
+        path = global_instructions_path(request.app.state.storage_paths)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(payload.content, encoding="utf-8")
+        return InstructionOut(path=str(path), content=payload.content)
+
+    @app.get(
+        "/api/v1/sessions/{session_id}/files",
+        response_model=list[WorkspaceFileOut],
+        dependencies=[Depends(_require_auth)],
+    )
+    def list_session_files(
+        session_id: str,
+        runner_service: AgentRunnerDep,
+        query: Annotated[str, Query(max_length=256)] = "",
+        limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    ) -> list[dict[str, str]]:
+        return runner_service.list_workspace_files(session_id, query=query, limit=limit)
+
+    @app.post(
+        "/api/v1/sessions/{session_id}/shell",
+        response_model=UserShellOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def run_session_shell(
+        session_id: str,
+        payload: UserShellIn,
+        runner_service: AgentRunnerDep,
+    ) -> dict[str, Any]:
+        return runner_service.run_user_shell(session_id, payload.command, payload.timeout)
+
+    @app.post(
+        "/api/v1/sessions/{session_id}/btw",
+        response_model=SideQuestionOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def session_side_question(
+        session_id: str,
+        payload: SideQuestionIn,
+        runner_service: AgentRunnerDep,
+    ) -> dict[str, Any]:
+        return runner_service.ask_side_question(
+            session_id, payload.content, confirm_remote=payload.confirm_remote
+        )
+
+    @app.get(
+        "/api/v1/sessions/{session_id}/snapshots",
+        response_model=SnapshotStatusOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def get_session_snapshots(session_id: str, runner_service: AgentRunnerDep) -> dict[str, Any]:
+        return runner_service.snapshot_status(session_id)
+
+    @app.post(
+        "/api/v1/sessions/{session_id}/undo",
+        response_model=SnapshotActionOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def undo_session(session_id: str, runner_service: AgentRunnerDep) -> dict[str, Any]:
+        return runner_service.undo_session(session_id)
+
+    @app.post(
+        "/api/v1/sessions/{session_id}/redo",
+        response_model=SnapshotActionOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def redo_session(session_id: str, runner_service: AgentRunnerDep) -> dict[str, Any]:
+        return runner_service.redo_session(session_id)
+
+    @app.get(
+        "/api/v1/agents/{agent_id}/worktrees",
+        response_model=list[WorktreeOut],
+        dependencies=[Depends(_require_auth)],
+    )
+    def list_worktrees(request: Request, agent_id: str) -> list[dict[str, Any]]:
+        return request.app.state.worktrees.list(agent_id)
+
+    @app.post(
+        "/api/v1/sessions/{session_id}/worktrees",
+        response_model=WorktreeOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def create_worktree(
+        session_id: str,
+        payload: WorktreeCreateIn,
+        request: Request,
+        agent_service: AgentServiceDep,
+    ) -> dict[str, Any]:
+        session = agent_service.get_session_row(session_id)
+        try:
+            return request.app.state.worktrees.create(
+                str(session["agent_id"]), session_id, payload.name
+            )
+        except ApiError:
+            raise
+
+    @app.post(
+        "/api/v1/sessions/{session_id}/worktree",
+        response_model=SessionWorktreeOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def migrate_session_worktree(
+        session_id: str,
+        payload: SessionWorktreeMigrateIn,
+        request: Request,
+        runner_service: AgentRunnerDep,
+    ) -> dict[str, Any]:
+        result = request.app.state.worktrees.migrate_session(session_id, payload.worktree_id)
+        runner_service._append_event(session_id, "session.worktree_migrated", result, None)
+        return result
+
+    @app.delete(
+        "/api/v1/worktrees/{worktree_id}",
+        response_model=dict,
+        dependencies=[Depends(_require_auth)],
+    )
+    def delete_worktree(
+        worktree_id: str,
+        payload: WorktreeDeleteIn,
+        request: Request,
+    ) -> dict[str, Any]:
+        return request.app.state.worktrees.remove(worktree_id, confirmed=payload.confirmed)
+
+    @app.get(
+        "/api/v1/agents/{agent_id}/subagents",
+        response_model=SubagentsOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def list_agent_subagents(agent_id: str, agent_service: AgentServiceDep) -> SubagentsOut:
+        return agent_service.get_agent_subagents(agent_id)
+
+    @app.post(
+        "/api/v1/agents/{agent_id}/subagents",
+        response_model=SubagentsOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def import_agent_subagent(
+        agent_id: str,
+        payload: SubagentImportIn,
+        agent_service: AgentServiceDep,
+    ) -> SubagentsOut:
+        return agent_service.import_agent_subagent(agent_id, payload.filename, payload.content)
+
+    @app.delete(
+        "/api/v1/agents/{agent_id}/subagents/{subagent_name}",
+        response_model=SubagentsOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def delete_agent_subagent(
+        agent_id: str,
+        subagent_name: str,
+        agent_service: AgentServiceDep,
+    ) -> SubagentsOut:
+        return agent_service.delete_agent_subagent(agent_id, subagent_name)
 
     return app

@@ -8,7 +8,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 
 class SchemaVersionError(RuntimeError):
@@ -396,6 +396,34 @@ CREATE INDEX IF NOT EXISTS idx_schedules_due
 """
 
 
+MIGRATION_V9 = """
+CREATE TABLE IF NOT EXISTS file_snapshots (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  run_id TEXT,
+  step_index INTEGER NOT NULL,
+  label TEXT NOT NULL DEFAULT '',
+  manifest_path TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('active', 'redo')),
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_file_snapshots_session
+  ON file_snapshots(session_id, state, step_index);
+CREATE TABLE IF NOT EXISTS worktrees (
+  id TEXT PRIMARY KEY,
+  agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+  session_id TEXT,
+  name TEXT NOT NULL,
+  path TEXT NOT NULL UNIQUE,
+  branch TEXT NOT NULL,
+  base_path TEXT NOT NULL,
+  workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_worktrees_agent ON worktrees(agent_id, created_at);
+"""
+
+
 class Database:
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -463,6 +491,7 @@ class Database:
             (6, MIGRATION_V6),
             (7, MIGRATION_V7),
             (8, MIGRATION_V8),
+            (9, MIGRATION_V9),
         )
         statements: list[str] = []
         for version, script in migrations:

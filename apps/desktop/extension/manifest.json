@@ -1,11 +1,24 @@
 {
   "manifest_version": 3,
   "name": "freestudio browser",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Connect freestudio to local frontend browser tabs.",
-  "permissions": ["tabs", "scripting", "storage", "notifications", "debugger", "alarms"],
-  "host_permissions": ["http://127.0.0.1/*", "http://localhost/*", "https://html.duckduckgo.com/*"],
-  "optional_host_permissions": ["<all_urls>"],
+  "permissions": [
+    "tabs",
+    "scripting",
+    "storage",
+    "notifications",
+    "debugger",
+    "alarms"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "http://localhost/*",
+    "https://html.duckduckgo.com/*"
+  ],
+  "optional_host_permissions": [
+    "<all_urls>"
+  ],
   "background": {
     "service_worker": "background.js"
   },

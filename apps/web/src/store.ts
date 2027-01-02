@@ -16,9 +16,11 @@ import {
   type SessionApiModel,
   type SessionModelInfoApiModel,
   type SessionRevertApiModel,
+  type SideQuestionResultApiModel,
   type SubagentSessionApiModel,
   type TemplateApiModel,
   type ToolCallApiModel,
+  type UserShellResultApiModel,
   type WorkspaceApiModel,
 } from "@freestudio/core";
 
@@ -124,6 +126,10 @@ interface AppState {
   stageRevert(messageId: string): Promise<SessionRevertApiModel | null>;
   clearRevert(): Promise<boolean>;
   commitRevert(): Promise<boolean>;
+  undoSnapshot(): Promise<boolean>;
+  redoSnapshot(): Promise<boolean>;
+  runUserShell(command: string): Promise<UserShellResultApiModel | null>;
+  askSideQuestion(content: string, confirmRemote?: boolean): Promise<SideQuestionResultApiModel | null>;
   clearAlert(): void;
   replyInteraction(interactionId: string, reply: Parameters<RuntimeClient["replyInteraction"]>[1]): Promise<void>;
 }
@@ -542,6 +548,74 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
+  async undoSnapshot() {
+    const { client, activeSessionId } = get();
+    if (!client || !activeSessionId) {
+      return false;
+    }
+    set({ error: null });
+    try {
+      const result = await client.undoSession(activeSessionId);
+      set({ alertMessage: result.message });
+      await get().refreshSession();
+      return true;
+    } catch (error) {
+      const message = error instanceof RuntimeApiError ? error.message : formatError(error);
+      set({ error: formatError(error), alertMessage: message });
+      return false;
+    }
+  },
+
+  async redoSnapshot() {
+    const { client, activeSessionId } = get();
+    if (!client || !activeSessionId) {
+      return false;
+    }
+    set({ error: null });
+    try {
+      const result = await client.redoSession(activeSessionId);
+      set({ alertMessage: result.message });
+      await get().refreshSession();
+      return true;
+    } catch (error) {
+      const message = error instanceof RuntimeApiError ? error.message : formatError(error);
+      set({ error: formatError(error), alertMessage: message });
+      return false;
+    }
+  },
+
+  async runUserShell(command) {
+    const { client, activeSessionId } = get();
+    if (!client || !activeSessionId) {
+      return null;
+    }
+    set({ error: null });
+    try {
+      const result = await client.runUserShell(activeSessionId, command);
+      await get().refreshSession();
+      return result;
+    } catch (error) {
+      const message = error instanceof RuntimeApiError ? error.message : formatError(error);
+      set({ error: formatError(error), alertMessage: message });
+      return null;
+    }
+  },
+
+  async askSideQuestion(content, confirmRemote = false) {
+    const { client, activeSessionId } = get();
+    if (!client || !activeSessionId) {
+      return null;
+    }
+    set({ error: null });
+    try {
+      return await client.askSideQuestion(activeSessionId, content, confirmRemote);
+    } catch (error) {
+      const message = error instanceof RuntimeApiError ? error.message : formatError(error);
+      set({ error: formatError(error), alertMessage: message });
+      return null;
+    }
+  },
+
   async selectSession(sessionId) {
     get().streamAbort?.abort();
     const controller = new AbortController();
@@ -693,6 +767,11 @@ export const useAppStore = create<AppState>((set, get) => ({
             event.type === "revert.staged" ||
             event.type === "revert.cleared" ||
             event.type === "revert.committed" ||
+            event.type === "snapshot.created" ||
+            event.type === "snapshot.undone" ||
+            event.type === "snapshot.redone" ||
+            event.type === "user.shell" ||
+            event.type === "session.worktree_migrated" ||
             event.type === "subagent.started" ||
             event.type === "subagent.updated" ||
             event.type === "subagent.completed" ||

@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from freechain.agents.middleware.base import AgentMiddleware
@@ -92,13 +93,104 @@ BUILTIN_SUBAGENTS: dict[str, SubagentDefinition] = {
 }
 
 
+def _parse_frontmatter(text: str) -> tuple[dict[str, str], str]:
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return {}, text
+    end = None
+    for index in range(1, len(lines)):
+        if lines[index].strip() == "---":
+            end = index
+            break
+    if end is None:
+        raise ValueError("frontmatter missing closing ---")
+    metadata: dict[str, str] = {}
+    for line in lines[1:end]:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if ":" not in stripped:
+            raise ValueError(f"invalid frontmatter line: {line!r}")
+        key, value = stripped.split(":", 1)
+        key = key.strip()
+        value = value.strip().strip("'\"")
+        metadata[key] = value
+    return metadata, "\n".join(lines[end + 1 :]).strip()
+
+
+def parse_subagent_file(path: Path) -> tuple[str, dict[str, Any]]:
+    """Parse an imported Markdown or JSON standalone subagent definition."""
+    if not path.is_file():
+        raise ValueError("subagent config file not found")
+    suffix = path.suffix.lower()
+    if suffix == ".json":
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("subagent JSON must be an object")
+        name = str(data.get("id") or data.get("name") or path.stem).strip()
+        raw = dict(data)
+        raw["name"] = name
+        return name, raw
+    if suffix in (".md", ".markdown"):
+        metadata, body = _parse_frontmatter(path.read_text(encoding="utf-8"))
+        name = str(metadata.get("name") or metadata.get("id") or path.stem).strip()
+        raw: dict[str, Any] = {
+            "name": name,
+            "description": metadata.get("description", ""),
+            "system_prompt": body,
+        }
+        if metadata.get("model") or metadata.get("model_pk"):
+            raw["model_pk"] = metadata.get("model_pk") or metadata.get("model")
+        tools_raw = metadata.get("tools")
+        if tools_raw:
+            text = tools_raw.strip()
+            if text.startswith("["):
+                try:
+                    raw["tools"] = json.loads(text)
+                except json.JSONDecodeError:
+                    raw["tools"] = [
+                        item.strip() for item in text.strip("[]").split(",") if item.strip()
+                    ]
+            else:
+                raw["tools"] = [item.strip() for item in text.split(",") if item.strip()]
+        if "can_delegate" in metadata:
+            raw["can_delegate"] = metadata["can_delegate"].lower() in ("true", "1", "yes")
+        return name, raw
+    raise ValueError("subagent config file must be .md or .json")
+
+
+def load_subagent_files(directory: Path) -> dict[str, dict[str, Any]]:
+    if not directory.is_dir():
+        return {}
+    result: dict[str, dict[str, Any]] = {}
+    for path in sorted(directory.iterdir(), key=lambda item: item.name):
+        if path.name.startswith("."):
+            continue
+        if not path.is_file() or path.suffix.lower() not in (".md", ".markdown", ".json"):
+            continue
+        try:
+            name, raw = parse_subagent_file(path)
+        except (OSError, ValueError, json.JSONDecodeError):
+            continue
+        if name:
+            raw["source_file"] = path.name
+            result[name] = raw
+    return result
+
+
 def resolve_subagent_definitions(
     agent_config: Mapping[str, Any],
+    subagent_dir: Path | None = None,
 ) -> dict[str, SubagentDefinition]:
-    """Return built-in plus agent-configured subagent definitions."""
+    """Return built-in plus file/inline configured subagent definitions."""
     definitions: dict[str, SubagentDefinition] = dict(BUILTIN_SUBAGENTS)
-    raw_custom = agent_config.get("subagents")
-    if not isinstance(raw_custom, Mapping):
+    raw_custom: dict[str, Any] = {}
+    if subagent_dir is not None:
+        raw_custom.update(load_subagent_files(subagent_dir))
+    inline = agent_config.get("subagents")
+    if isinstance(inline, Mapping):
+        raw_custom.update({str(key): value for key, value in inline.items()})
+    if not raw_custom:
         return definitions
     for raw_name, raw in raw_custom.items():
         if not isinstance(raw_name, str) or not raw_name.strip() or not isinstance(raw, Mapping):

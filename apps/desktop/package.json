@@ -1,6 +1,6 @@
 {
   "name": "@freestudio/desktop",
-  "version": "0.1.0",
+  "version": "0.2.0-preview.1",
   "private": true,
   "description": "freestudio desktop application",
   "homepage": "https://github.com/yangjiacheng1996/freestudio",

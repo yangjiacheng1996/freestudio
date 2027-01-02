@@ -19,8 +19,6 @@ from typing import Any
 from freechain.agents import DefaultGoalReviewer, create_agent
 from freechain.agents.middleware import (
     AgentMiddleware,
-    FilesystemFileSearchMiddleware,
-    FilesystemMiddleware,
     InteractionValidationError,
     SummarizationMiddleware,
     TodoListMiddleware,
@@ -60,6 +58,16 @@ from .db import Database
 from .electron_host import ElectronBrowserHost
 from .errors import ApiError
 from .extensions import build_custom_tools, build_mcp_tools, build_skills_middleware
+from .file_tools import (
+    FreestudioFileSearchMiddleware,
+    FreestudioFilesystemMiddleware,
+    filesystem_middleware_config,
+)
+from .instructions import (
+    ProjectInstructionsMiddleware,
+    global_instructions_path,
+    parse_instructions_config,
+)
 from .permissions import (
     AuditingPermissionPolicyMiddleware,
     build_analyzers,
@@ -80,6 +88,7 @@ from .schemas import (
     ToolCallOut,
 )
 from .shell import WorkspaceShellToolMiddleware
+from .step_snapshots import StepSnapshotManager, StepSnapshotMiddleware
 from .subagents import (
     GENERAL_SYSTEM_PROMPT,
     SubagentDefinition,
@@ -91,7 +100,9 @@ from .subagents import (
     subagent_depth_limit,
     subagent_max_concurrent,
 )
+from .web_tools import WebSettingsService, make_web_tools
 from .workspace_snapshots import capture_git_snapshot, restore_git_snapshot
+from .worktrees import WorktreeService, make_worktree_tools
 
 ModelFactory = Callable[[dict[str, Any], Any, Any], BaseChatModel]
 
@@ -228,6 +239,9 @@ class AgentRunner:
         *,
         browser_extensions: BrowserExtensionService | None = None,
         electron_host: ElectronBrowserHost | None = None,
+        web_settings: WebSettingsService | None = None,
+        worktrees: WorktreeService | None = None,
+        snapshots: StepSnapshotManager | None = None,
     ) -> None:
         self.db = db
         self.paths = paths
@@ -235,6 +249,9 @@ class AgentRunner:
         self.providers = providers
         self.browser_extensions = browser_extensions
         self.electron_host = electron_host
+        self.web_settings = web_settings
+        self.worktrees = worktrees
+        self.snapshots = snapshots or StepSnapshotManager(db, paths)
         self._checkpoint_conn: sqlite3.Connection | None = None
         self._connect_checkpointer()
         self.model_factory: ModelFactory = self._default_model_factory
@@ -536,11 +553,14 @@ class AgentRunner:
 
     def _effective_agent_config(self, session_row: Any) -> dict[str, Any]:
         """Return agent config with per-session subagent and model overrides."""
-        config = dict(self.agents.read_agent_config(str(session_row["agent_id"])))
+        agent_id = str(session_row["agent_id"])
+        config = dict(self.agents.read_agent_config(agent_id))
         subagent_type = self._session_value(session_row, "subagent_type")
         session_model_pk = self._session_value(session_row, "model_pk")
         if isinstance(subagent_type, str) and subagent_type:
-            definitions = resolve_subagent_definitions(config)
+            definitions = resolve_subagent_definitions(
+                config, self.agents.agent_dir(agent_id) / "subagents"
+            )
             definition = definitions.get(subagent_type)
             if definition is None:
                 definition = SubagentDefinition(
@@ -736,6 +756,7 @@ class AgentRunner:
             capabilities = {}
         tool_calling_enabled = capabilities.get("tool_calling", True) is not False
         streaming_enabled = capabilities.get("streaming", True) is not False
+        vision_enabled = bool(capabilities.get("vision", False))
         capability_warnings: list[str] = []
         if not tool_calling_enabled:
             capability_warnings.append(
@@ -762,13 +783,64 @@ class AgentRunner:
 
         base_middleware: list[Any] = []
         can_delegate = bool(agent_config.get("_can_delegate", True))
+        format_command, format_timeout = filesystem_middleware_config(agent_config)
         if tool_calling_enabled:
+            shell_middleware = WorkspaceShellToolMiddleware(
+                workspace,
+                output_dir=self.paths.tmp / "tool-output",
+                background_state_dir=(
+                    self.paths.tmp / "background-commands" / session_id if session_id else None
+                ),
+                session_id=session_id,
+            )
+            if session_id is not None:
+                stale_commands = shell_middleware.reconcile_stale_background_commands()
+                if stale_commands:
+                    summary = "；".join(
+                        str(item.get("command") or item.get("command_id") or "?")
+                        for item in stale_commands[:5]
+                    )
+                    notice_text = (
+                        f"检测到 {len(stale_commands)} 个上次运行遗留的后台命令"
+                        f"已在 runtime 重启时中断：{summary}。"
+                        "后台命令不会自动恢复，请确认后重新执行。"
+                    )
+                    self._append_message(
+                        session_id,
+                        "notice",
+                        {
+                            "type": "notice",
+                            "notice_kind": "background_interrupted",
+                            "text": notice_text,
+                            "commands": stale_commands,
+                        },
+                        run_id,
+                    )
+                    self._append_event(
+                        session_id,
+                        "background.interrupted",
+                        {"commands": stale_commands},
+                        run_id,
+                    )
             base_middleware.extend(
                 [
                     TodoListMiddleware(),
-                    FilesystemFileSearchMiddleware(root_path=str(workspace)),
-                    FilesystemMiddleware(str(workspace)),
-                    WorkspaceShellToolMiddleware(workspace),
+                    ProjectInstructionsMiddleware(
+                        workspace,
+                        global_paths=[
+                            global_instructions_path(self.paths),
+                            Path.home() / ".config" / "freestudio" / "AGENTS.md",
+                        ],
+                        instructions=parse_instructions_config(agent_config.get("instructions")),
+                    ),
+                    FreestudioFileSearchMiddleware(root_path=str(workspace)),
+                    FreestudioFilesystemMiddleware(
+                        str(workspace),
+                        vision_enabled=vision_enabled,
+                        format_command=format_command,
+                        format_timeout=format_timeout,
+                    ),
+                    shell_middleware,
                     AuditingPermissionPolicyMiddleware(
                         rules=rules,
                         guardrails=guardrails,
@@ -781,6 +853,21 @@ class AgentRunner:
                     FreestudioAskUserQuestionMiddleware(),
                 ]
             )
+            if session_id is not None:
+
+                def _on_snapshot(snapshot: dict[str, Any]) -> None:
+                    if run_id is not None:
+                        self._append_event(session_id, "snapshot.created", snapshot, run_id)
+
+                base_middleware.append(
+                    StepSnapshotMiddleware(
+                        self.snapshots,
+                        session_id,
+                        workspace,
+                        run_id=run_id,
+                        on_snapshot=_on_snapshot,
+                    )
+                )
             if agent_id:
                 skills_middleware, _records = build_skills_middleware(
                     self.agents.skills_dir(agent_id), agent_config
@@ -788,7 +875,13 @@ class AgentRunner:
                 if skills_middleware is not None:
                     base_middleware.append(skills_middleware)
             if session_id is not None and can_delegate:
-                definitions = resolve_subagent_definitions(agent_config)
+                definitions = (
+                    resolve_subagent_definitions(
+                        agent_config, self.agents.agent_dir(agent_id) / "subagents"
+                    )
+                    if agent_id
+                    else resolve_subagent_definitions(agent_config)
+                )
                 parent_model_pk = str(model_row["id"])
 
                 def spawn_callback(**kwargs: Any) -> dict[str, Any]:
@@ -830,13 +923,6 @@ class AgentRunner:
             system_prompt = f"{system_prompt}\n\nCapability degradation notice:\n- " + "\n- ".join(
                 capability_warnings
             )
-        agents_md = self._load_agents_md(workspace)
-        if agents_md:
-            system_prompt = (
-                f"{system_prompt}\n\n"
-                "The following project instructions (AGENTS.md) apply in this workspace:\n\n"
-                f"{agents_md}"
-            )
         if (
             tool_calling_enabled
             and session_id is not None
@@ -850,12 +936,20 @@ class AgentRunner:
                 'with a <background-result kind="subagent"> message; do not poll them.'
             )
         tools = (
-            make_browser_tools(
-                workspace,
-                session_id=session_id,
-                extension_service=self.browser_extensions,
-                electron_host=self.electron_host,
-            )
+            [
+                *make_browser_tools(
+                    workspace,
+                    session_id=session_id,
+                    extension_service=self.browser_extensions,
+                    electron_host=self.electron_host,
+                ),
+                *make_web_tools(self.web_settings),
+                *make_worktree_tools(
+                    self.worktrees,
+                    agent_id=agent_id or None,
+                    session_id=session_id,
+                ),
+            ]
             if tool_calling_enabled
             else []
         )
@@ -946,7 +1040,9 @@ class AgentRunner:
         if session_id is not None:
             middleware.append(
                 SessionInboxMiddleware(
-                    lambda sid=session_id, rid=run_id: self._pop_steer_messages(sid, rid)
+                    lambda sid=session_id, rid=run_id, ws=workspace: self._pop_steer_messages(
+                        sid, rid, ws
+                    )
                 )
             )
         fallback_specs = self._resolve_fallback_models(agent_config, str(model_row["id"]))
@@ -1315,7 +1411,17 @@ class AgentRunner:
             "browser_snapshot",
             "browser_click",
             "browser_type",
+            "browser_scroll",
             "browser_screenshot",
+            "browser_tabs",
+            "browser_find",
+            "browser_wait_for",
+            "browser_evaluate",
+            "browser_console",
+            "browser_network",
+            "browser_upload",
+            "browser_download",
+            "browser_trace",
             "web_fetch",
             "web_search",
         ):
@@ -1925,7 +2031,9 @@ class AgentRunner:
         parent_row = self.agents.get_session_row(parent_session_id)
         agent_id = str(parent_row["agent_id"])
         base_config = self.agents.read_agent_config(agent_id)
-        definitions = resolve_subagent_definitions(parent_agent_config)
+        definitions = resolve_subagent_definitions(
+            parent_agent_config, self.agents.agent_dir(agent_id) / "subagents"
+        )
         agent_type = (agent or "").strip()
         if agent_type not in definitions:
             available = ", ".join(sorted(definitions))
@@ -2228,7 +2336,7 @@ class AgentRunner:
         with self._session_lock(child_id):
             session_row = self.agents.get_session_row(child_id)
             agent_config = self._effective_agent_config(session_row)
-            _workspace_id, workspace = self.agents.active_workspace(str(session_row["agent_id"]))
+            _workspace_id, workspace = self.agents.session_workspace(session_row)
             workspace.mkdir(parents=True, exist_ok=True)
             input_payload = {"messages": [HumanMessage(content=prompt, id=message_id)]}
             return self._execute_run(child_id, run_id, agent_config, workspace, input_payload)
@@ -2483,9 +2591,7 @@ class AgentRunner:
                     if not reports:
                         break
                     agent_config = self._effective_agent_config(session_row)
-                    _workspace_id, workspace = self.agents.active_workspace(
-                        str(session_row["agent_id"])
-                    )
+                    _workspace_id, workspace = self.agents.session_workspace(session_row)
                     workspace.mkdir(parents=True, exist_ok=True)
                     now = _now()
                     wake_run_id = f"run_{uuid.uuid4().hex[:16]}"
@@ -2941,9 +3047,8 @@ class AgentRunner:
                 message="当前会话正在运行或等待输入，暂时无法压缩上下文",
                 status_code=409,
             )
-        agent_id = str(session["agent_id"])
         agent_config = self._effective_agent_config(session)
-        _workspace_id, workspace = self.agents.active_workspace(agent_id)
+        _workspace_id, workspace = self.agents.session_workspace(session)
         workspace.mkdir(parents=True, exist_ok=True)
         provider_row, model_row = self._resolve_model_rows(agent_config)
         model = self.model_factory(agent_config, provider_row, model_row)
@@ -3357,9 +3462,8 @@ class AgentRunner:
             row = self._staged_revert_row(conn, session_id)
         if row is None:
             return SessionRevertOut(session_id=session_id, staged=False)
-        agent_id = str(session["agent_id"])
         agent_config = self._effective_agent_config(session)
-        _workspace_id, workspace = self.agents.active_workspace(agent_id)
+        _workspace_id, workspace = self.agents.session_workspace(session)
         workspace.mkdir(parents=True, exist_ok=True)
         self._commit_staged_revert(session_id, row, agent_config, workspace)
         self._schedule_parent_wake(session_id)
@@ -3499,7 +3603,9 @@ class AgentRunner:
             )
         return blocks if blocks else content
 
-    def _pop_steer_messages(self, session_id: str, run_id: str | None) -> list[HumanMessage]:
+    def _pop_steer_messages(
+        self, session_id: str, run_id: str | None, workspace: Path | None = None
+    ) -> list[HumanMessage]:
         popped: list[tuple[str, dict[str, Any]]] = []
         with self.db.connection() as conn:
             rows = conn.execute(
@@ -3532,6 +3638,8 @@ class AgentRunner:
         messages: list[HumanMessage] = []
         for message_id, payload in popped:
             text = str(payload.get("text") or "")
+            if workspace is not None:
+                text = self._expand_file_references(text, workspace)
             content = self._human_content_from_stored(text, payload.get("images"))
             messages.append(HumanMessage(content=content, id=message_id))
             self._append_event(
@@ -3627,14 +3735,15 @@ class AgentRunner:
                 run_id, message_id, text, images = claimed
                 session = self.agents.get_session_row(session_id)
                 agent_config = self._effective_agent_config(session)
-                _workspace_id, workspace = self.agents.active_workspace(str(session["agent_id"]))
+                _workspace_id, workspace = self.agents.session_workspace(session)
                 workspace.mkdir(parents=True, exist_ok=True)
                 if not self._session_value(session, "parent_session_id"):
                     self._create_workspace_snapshot(session_id, message_id, workspace)
+                expanded_text = self._expand_file_references(text, workspace)
                 input_payload = {
                     "messages": [
                         HumanMessage(
-                            content=self._human_content_from_stored(text, images),
+                            content=self._human_content_from_stored(expanded_text, images),
                             id=message_id,
                         )
                     ]
@@ -3720,6 +3829,284 @@ class AgentRunner:
                 status_code=409,
             )
 
+    _FILE_REF_RE = re.compile(
+        r"(?<![\w@])@([A-Za-z0-9_./\\-]+)(?:#L?(\d+)(?:-L?(\d+))?|:(\d+)(?:-(\d+))?)?"
+    )
+
+    @staticmethod
+    def _is_sensitive_reference(raw_path: str) -> bool:
+        lowered = raw_path.replace("\\", "/").lower()
+        parts = lowered.split("/")
+        name = parts[-1] if parts else lowered
+        return (
+            name == ".env"
+            or name.startswith(".env.")
+            or name.endswith((".pem", ".key", ".p12", ".pfx"))
+            or name.startswith("id_rsa")
+            or name.startswith("id_ed25519")
+            or ".ssh" in parts
+            or name in {".npmrc", ".pypirc", ".netrc", "credentials", "secrets"}
+        )
+
+    def _expand_file_references(self, content: str, workspace: Path) -> str:
+        if "@" not in content:
+            return content
+        root = workspace.resolve()
+        blocks: list[str] = []
+        for match in self._FILE_REF_RE.finditer(content):
+            raw_path = match.group(1).strip()
+            if not raw_path or self._is_sensitive_reference(raw_path):
+                continue
+            try:
+                # Leading "/" is the virtual workspace root used by tool paths.
+                resolved = (root / raw_path.lstrip("/")).resolve()
+                relative = resolved.relative_to(root).as_posix()
+            except (OSError, ValueError):
+                continue
+            if not resolved.is_file():
+                continue
+            try:
+                raw = resolved.read_bytes()
+                if len(raw) > 512 * 1024:
+                    raw = raw[: 512 * 1024]
+                text = raw.decode("utf-8", errors="replace")
+            except OSError:
+                continue
+            start_raw = match.group(2) or match.group(4)
+            end_raw = match.group(3) or match.group(5)
+            lines = text.splitlines()
+            total = len(lines)
+            start = max(1, int(start_raw)) if start_raw else 1
+            end = min(total, int(end_raw)) if end_raw else min(total, start + 199)
+            if end < start:
+                start, end = end, start
+            slice_lines = lines[start - 1 : min(end, start + 199)]
+            if len(slice_lines) > 200:
+                slice_lines = slice_lines[:200]
+            rendered = "\n".join(slice_lines)
+            if len(rendered) > 20_000:
+                rendered = rendered[:20_000] + "\n[truncated]"
+            range_note = f"L{start}-L{start + len(slice_lines) - 1}" if slice_lines else "empty"
+            blocks.append(
+                f'<file-reference path="/{relative}" lines="{range_note}">\n'
+                f"```\n{rendered}\n```\n</file-reference>"
+            )
+            if len(blocks) >= 8:
+                break
+        if not blocks:
+            return content
+        return (
+            content
+            + "\n\nReferenced workspace files (expanded from @ references; read-only context):\n\n"
+            + "\n\n".join(blocks)
+        )
+
+    def list_workspace_files(
+        self, session_id: str, query: str = "", limit: int = 20
+    ) -> list[dict[str, str]]:
+        session = self.agents.get_session_row(session_id)
+        _workspace_id, workspace = self.agents.session_workspace(session)
+        root = workspace.resolve()
+        needle = query.strip().casefold()
+        matches: list[tuple[int, str]] = []
+        skip_dirs = {
+            ".git",
+            "node_modules",
+            ".venv",
+            "venv",
+            "dist",
+            "build",
+            ".turbo",
+            "__pycache__",
+            ".next",
+            ".cache",
+            "target",
+        }
+        count = 0
+        for walk_root, dirs, files in os.walk(root, followlinks=False):
+            dirs[:] = [item for item in dirs if item not in skip_dirs]
+            for name in files:
+                count += 1
+                if count > 20_000:
+                    break
+                path = Path(walk_root) / name
+                try:
+                    relative = path.relative_to(root).as_posix()
+                except ValueError:
+                    continue
+                lowered = relative.casefold()
+                if needle and needle not in lowered:
+                    continue
+                score = (
+                    0
+                    if lowered.startswith(needle)
+                    else (1 if name.casefold().startswith(needle) else 2)
+                )
+                matches.append((score, relative))
+            if count > 20_000:
+                break
+        matches.sort(key=lambda item: (item[0], len(item[1]), item[1]))
+        return [
+            {"path": "/" + relative, "name": Path(relative).name}
+            for _score, relative in matches[: max(1, min(limit, 100))]
+        ]
+
+    def run_user_shell(
+        self, session_id: str, command: str, timeout: float = 120.0
+    ) -> dict[str, Any]:
+        session = self.agents.get_session_row(session_id)
+        if not command.strip():
+            raise ApiError(code="validation", message="命令不能为空", status_code=422)
+        _workspace_id, workspace = self.agents.session_workspace(session)
+        workspace.mkdir(parents=True, exist_ok=True)
+        import subprocess
+
+        try:
+            proc = subprocess.run(
+                command,
+                shell=True,
+                cwd=str(workspace),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=max(1.0, min(float(timeout), 600.0)),
+                check=False,
+            )
+            output = (proc.stdout or "") + (proc.stderr or "")
+            if proc.returncode != 0:
+                output = f"{output}\n[exit code {proc.returncode}]".strip()
+            exit_code = proc.returncode
+        except subprocess.TimeoutExpired as exc:
+            partial = exc.stdout or ""
+            stdout = (
+                partial.decode("utf-8", errors="replace") if isinstance(partial, bytes) else partial
+            )
+            output = f"{stdout}\n[process timed out after {timeout}s]".strip()
+            exit_code = -1
+        if len(output) > 30_000:
+            output = output[:28_800] + "\n[output truncated]\n" + output[-1200:]
+        output = output or "(no output)"
+        display = f"! {command}\n{output}"
+        self._append_message(
+            session_id,
+            "notice",
+            {
+                "type": "notice",
+                "notice_kind": "user_shell",
+                "text": display,
+                "command": command,
+                "exit_code": exit_code,
+            },
+            None,
+        )
+        self._append_event(
+            session_id,
+            "user.shell",
+            {"command": command, "exit_code": exit_code, "output": output[:2000]},
+            None,
+        )
+        return {
+            "session_id": session_id,
+            "command": command,
+            "output": output,
+            "exit_code": exit_code,
+        }
+
+    def ask_side_question(
+        self, session_id: str, content: str, *, confirm_remote: bool = False
+    ) -> dict[str, Any]:
+        if not content.strip():
+            raise ApiError(code="validation", message="侧问内容不能为空", status_code=422)
+        session = self.agents.get_session_row(session_id)
+        if str(session["status"]) in ("running", "waiting_input"):
+            raise ApiError(
+                code="conflict.agent_running",
+                message="当前会话运行中，暂时不能发起 /btw 侧问",
+                status_code=409,
+            )
+        agent_id = str(session["agent_id"])
+        agent_config = self._effective_agent_config(session)
+        provider_row, model_row = self._resolve_model_rows(agent_config)
+        self._check_remote_privacy(agent_id, agent_config, provider_row, confirm_remote)
+        if not bool(provider_row["is_local"]):
+            self.agents.record_remote_consent(agent_id, str(provider_row["id"]))
+        model = self.model_factory(agent_config, provider_row, model_row)
+        with self.db.connection() as conn:
+            rows = conn.execute(
+                "SELECT * FROM messages WHERE session_id=? AND reverted_at IS NULL "
+                "AND role IN ('user', 'assistant') ORDER BY seq DESC LIMIT 20",
+                (session_id,),
+            ).fetchall()
+        history = list(reversed(self._db_rows_to_graph_messages(list(rows))))
+        question = (
+            "The user asks a side question for quick clarification. Answer concisely and do "
+            "not modify files or run tools. This answer is ephemeral and will not be added "
+            "to the conversation history.\n\n"
+            f"{content}"
+        )
+        try:
+            response = model.invoke([*history, HumanMessage(content=question)])
+        except ModelError as exc:
+            raise _model_api_error(exc) from exc
+        answer = getattr(response, "text", None)
+        if not isinstance(answer, str):
+            raw_content = getattr(response, "content", "")
+            answer = raw_content if isinstance(raw_content, str) else str(raw_content)
+        return {"session_id": session_id, "answer": answer, "ephemeral": True}
+
+    def snapshot_status(self, session_id: str) -> dict[str, Any]:
+        self.agents.get_session_row(session_id)
+        return self.snapshots.status(session_id)
+
+    def undo_session(self, session_id: str) -> dict[str, Any]:
+        session = self.agents.get_session_row(session_id)
+        if str(session["status"]) in ("running", "waiting_input"):
+            raise ApiError(
+                code="conflict.agent_running",
+                message="会话正在运行或等待输入，暂时不能撤销",
+                status_code=409,
+            )
+        _workspace_id, workspace = self.agents.session_workspace(session)
+        workspace.mkdir(parents=True, exist_ok=True)
+        try:
+            result = self.snapshots.undo(session_id, workspace)
+        except ValueError as exc:
+            raise ApiError(code="validation", message=str(exc), status_code=400) from exc
+        result["session_id"] = session_id
+        result["action"] = "undo"
+        result["message"] = (
+            f"已撤销文件步骤 {result.get('from_step')}，恢复到步骤 {result.get('to_step')}"
+        )
+        restored_info = result.pop("restored", {})
+        result["restored_files"] = int(restored_info.get("restored_files", 0))
+        result["skipped_files"] = int(restored_info.get("skipped_files", 0))
+        self._append_event(session_id, "snapshot.undone", result, None)
+        return result
+
+    def redo_session(self, session_id: str) -> dict[str, Any]:
+        session = self.agents.get_session_row(session_id)
+        if str(session["status"]) in ("running", "waiting_input"):
+            raise ApiError(
+                code="conflict.agent_running",
+                message="会话正在运行或等待输入，暂时不能重做",
+                status_code=409,
+            )
+        _workspace_id, workspace = self.agents.session_workspace(session)
+        workspace.mkdir(parents=True, exist_ok=True)
+        try:
+            result = self.snapshots.redo(session_id, workspace)
+        except ValueError as exc:
+            raise ApiError(code="validation", message=str(exc), status_code=400) from exc
+        result["session_id"] = session_id
+        result["action"] = "redo"
+        result["message"] = f"已重做到文件步骤 {result.get('step')}"
+        restored_info = result.pop("restored", {})
+        result["restored_files"] = int(restored_info.get("restored_files", 0))
+        result["skipped_files"] = int(restored_info.get("skipped_files", 0))
+        self._append_event(session_id, "snapshot.redone", result, None)
+        return result
+
     def run_prompt(
         self,
         session_id: str,
@@ -3765,9 +4152,10 @@ class AgentRunner:
                         ),
                         status_code=400,
                     )
-            _workspace_id, workspace = self.agents.active_workspace(agent_id)
+            _workspace_id, workspace = self.agents.session_workspace(session)
             workspace.mkdir(parents=True, exist_ok=True)
             self._commit_staged_revert_if_any(session_id, agent_config, workspace)
+            model_content = self._expand_file_references(content, workspace)
 
             with self._cancel_lock:
                 active_run = session_id in self._cancel_events
@@ -3779,6 +4167,8 @@ class AgentRunner:
                     "queued": True,
                     "delivery": effective_delivery,
                 }
+                if model_content != content:
+                    message_content["model_text"] = model_content
                 if images:
                     message_content["images"] = [
                         {
@@ -3838,6 +4228,8 @@ class AgentRunner:
             logger.info("run.started session=%s run=%s agent=%s", session_id, run_id, agent_id)
 
             message_content = {"type": "text", "text": content}
+            if model_content != content:
+                message_content["model_text"] = model_content
             if images:
                 message_content["images"] = [
                     {
@@ -3871,7 +4263,7 @@ class AgentRunner:
             input_payload = {
                 "messages": [
                     HumanMessage(
-                        content=self._human_content(content, images),
+                        content=self._human_content(model_content, images),
                         id=user_message_id,
                     )
                 ]
@@ -3913,7 +4305,7 @@ class AgentRunner:
             agent_id = str(session["agent_id"])
             agent_config = self._effective_agent_config(session)
             self.agents.validate_agent_tools_ready(agent_id)
-            _workspace_id, workspace = self.agents.active_workspace(agent_id)
+            _workspace_id, workspace = self.agents.session_workspace(session)
             workspace.mkdir(parents=True, exist_ok=True)
 
             now = _now()

@@ -24,6 +24,9 @@ describe("composer slash commands", () => {
       "compact",
       "help",
       "model",
+      "undo",
+      "redo",
+      "btw",
     ]);
     expect(filterSlashCommands("compact")[0]?.disabled).toBeUndefined();
     expect(filterSlashCommands("model")[0]?.disabled).toBeUndefined();

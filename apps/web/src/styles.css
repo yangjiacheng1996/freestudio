@@ -3951,3 +3951,66 @@ button.secondary.danger {
     grid-template-columns: 1fr;
   }
 }
+
+.command-palette {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  min-width: min(560px, 80vw);
+}
+
+.command-palette > input {
+  width: 100%;
+  padding: 0.65rem 0.75rem;
+  font-size: 0.95rem;
+}
+
+.command-palette-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  max-height: min(52vh, 420px);
+  overflow-y: auto;
+}
+
+.command-palette-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.2rem;
+  width: 100%;
+  padding: 0.55rem 0.7rem;
+  text-align: left;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.command-palette-item span {
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
+.command-palette-item.selected,
+.command-palette-item:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft, rgba(59, 130, 246, 0.12));
+}
+
+.at-file-menu {
+  border-top: 1px solid var(--border);
+}
+
+.composer-menu-empty {
+  margin: 0;
+  padding: 0.5rem 0.6rem;
+}
+
+.side-answer {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  min-width: min(560px, 80vw);
+}

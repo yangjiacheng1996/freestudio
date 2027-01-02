@@ -10,6 +10,19 @@ const config = {
   connections: {},
 };
 
+const debuggerState = new Map();
+const traceStarts = new Map();
+
+function stateForTab(tabId) {
+  const key = String(tabId);
+  let state = debuggerState.get(key);
+  if (!state) {
+    state = { attached: false, logs: [], requests: new Map(), nextRequestId: 1 };
+    debuggerState.set(key, state);
+  }
+  return state;
+}
+
 async function loadConfig() {
   const stored = await chrome.storage.local.get([
     "bridgeUrl",
@@ -29,7 +42,6 @@ async function loadConfig() {
     ? stored.connections
     : {};
 
-  // Migrate the first-version single-session storage without sharing it afterward.
   if (
     Object.keys(config.connections).length === 0 &&
     stored.token &&
@@ -107,6 +119,12 @@ async function ownTab(connection, tabId) {
   }
 }
 
+async function releaseTab(connection, tabId) {
+  const id = String(tabId);
+  connection.ownedTabIds = connection.ownedTabIds.filter((item) => item !== id);
+  await chrome.storage.local.set({ connections: config.connections });
+}
+
 function snapshotPage() {
   const text = (document.body && document.body.innerText ? document.body.innerText : "").slice(0, 20000);
   const elements = [];
@@ -164,6 +182,73 @@ function scrollPage(deltaY) {
   return true;
 }
 
+function findPage(text, caseSensitive) {
+  const hay = document.body ? (document.body.innerText || "") : "";
+  const source = caseSensitive ? hay : hay.toLowerCase();
+  const target = caseSensitive ? text : text.toLowerCase();
+  const snippets = [];
+  let index = 0;
+  let count = 0;
+  while (target && (index = source.indexOf(target, index)) !== -1) {
+    count += 1;
+    if (snippets.length < 20) {
+      snippets.push(
+        hay
+          .slice(Math.max(0, index - 60), Math.min(hay.length, index + text.length + 60))
+          .replace(/\s+/g, " ")
+          .trim(),
+      );
+    }
+    index += Math.max(1, target.length);
+  }
+  return { text, count, snippets };
+}
+
+async function waitPage(selector, text, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() <= deadline) {
+    const selectorOk = selector ? Boolean(document.querySelector(selector)) : true;
+    const textOk = text ? (document.body && (document.body.innerText || "").includes(text)) : true;
+    if (selectorOk && textOk) return { found: true, selector, text };
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  return { found: false, selector, text, timeout: true };
+}
+
+function networkPage(limit, clear) {
+  const entries = performance.getEntriesByType("resource").map((entry) => ({
+    name: entry.name,
+    initiatorType: entry.initiatorType,
+    duration: Math.round(entry.duration * 100) / 100,
+    transferSize: entry.transferSize || 0,
+    startTime: Math.round(entry.startTime * 100) / 100,
+  }));
+  if (clear) performance.clearResourceTimings();
+  return entries.slice(-limit);
+}
+
+function tracePage() {
+  const nav = performance.getEntriesByType("navigation")[0];
+  const resources = performance.getEntriesByType("resource");
+  return {
+    url: location.href,
+    title: document.title,
+    navigation: nav ? {
+      duration: Math.round(nav.duration * 100) / 100,
+      domContentLoaded: Math.round(nav.domContentLoadedEventEnd * 100) / 100,
+      loadEventEnd: Math.round(nav.loadEventEnd * 100) / 100,
+      transferSize: nav.transferSize || 0,
+    } : null,
+    resourceCount: resources.length,
+    resources: resources.slice(-100).map((entry) => ({
+      name: entry.name,
+      initiatorType: entry.initiatorType,
+      duration: Math.round(entry.duration * 100) / 100,
+      transferSize: entry.transferSize || 0,
+    })),
+  };
+}
+
 async function executeOnTab(tabId, func, args = []) {
   const results = await chrome.scripting.executeScript({
     target: { tabId },
@@ -173,19 +258,88 @@ async function executeOnTab(tabId, func, args = []) {
   return results[0]?.result;
 }
 
-async function captureScreenshot(tabId) {
-  const target = { tabId };
-  await chrome.debugger.attach(target, "1.0");
-  try {
-    const response = await chrome.debugger.sendCommand(target, "Page.captureScreenshot", {
-      format: "png",
-    });
-    const data = response?.result?.data ?? response?.data;
-    if (!data) throw new Error("screenshot response is empty");
-    return { png_base64: data };
-  } finally {
-    await chrome.debugger.detach(target);
+async function ensureDebugger(tabId) {
+  const key = String(tabId);
+  const state = stateForTab(key);
+  if (!state.attached) {
+    await chrome.debugger.attach({ tabId }, "1.3");
+    state.attached = true;
+    await chrome.debugger.sendCommand({ tabId }, "Runtime.enable");
+    await chrome.debugger.sendCommand({ tabId }, "Log.enable");
+    await chrome.debugger.sendCommand({ tabId }, "Network.enable");
+    await chrome.debugger.sendCommand({ tabId }, "DOM.enable");
   }
+  return state;
+}
+
+async function captureScreenshot(tabId) {
+  await ensureDebugger(tabId);
+  const response = await chrome.debugger.sendCommand({ tabId }, "Page.captureScreenshot", {
+    format: "png",
+  });
+  const data = response?.result?.data ?? response?.data;
+  if (!data) throw new Error("screenshot response is empty");
+  return { png_base64: data };
+}
+
+async function evaluateExpression(tabId, expression) {
+  await ensureDebugger(tabId);
+  const response = await chrome.debugger.sendCommand({ tabId }, "Runtime.evaluate", {
+    expression,
+    awaitPromise: true,
+    returnByValue: true,
+  });
+  const payload = response?.result ?? response;
+  if (payload?.exceptionDetails) {
+    const description =
+      payload.exceptionDetails.exception?.description ||
+      payload.exceptionDetails.text ||
+      "evaluation failed";
+    throw new Error(description);
+  }
+  if (payload && Object.prototype.hasOwnProperty.call(payload, "value")) {
+    return payload.value;
+  }
+  return payload?.result?.value ?? null;
+}
+
+async function uploadFiles(tabId, selector, paths) {
+  await ensureDebugger(tabId);
+  const doc = await chrome.debugger.sendCommand({ tabId }, "DOM.getDocument", { depth: -1 });
+  const rootId = doc?.root?.nodeId;
+  if (typeof rootId !== "number") throw new Error("DOM root unavailable");
+  const found = await chrome.debugger.sendCommand({ tabId }, "DOM.querySelector", {
+    nodeId: rootId,
+    selector,
+  });
+  const nodeId = found?.nodeId;
+  if (!nodeId) throw new Error("element not found");
+  await chrome.debugger.sendCommand({ tabId }, "DOM.setFileInputFiles", { nodeId, files: paths });
+  return { uploaded: true, selector, count: paths.length };
+}
+
+function arrayBufferToBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+async function downloadInBackground(url) {
+  if (!/^https?:/i.test(url)) throw new Error("only http(s) URLs are allowed");
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`HTTP ${response.status} downloading ${url}`);
+  const buffer = await response.arrayBuffer();
+  if (buffer.byteLength > 20 * 1024 * 1024) throw new Error("download exceeds 20MB limit");
+  return {
+    ok: true,
+    base64: arrayBufferToBase64(buffer),
+    bytes: buffer.byteLength,
+    content_type: response.headers.get("content-type") || "",
+  };
 }
 
 async function listTabs(connection) {
@@ -243,7 +397,36 @@ async function executeAction(request, connection, report = true) {
       await ownTab(connection, tab.id);
       result = { tabId: String(tab.id), url: tab.url, title: tab.title };
     } else if (action === "tabs") {
-      result = await listTabs(connection);
+      const op = String(params.op || "list");
+      if (op === "list") {
+        result = await listTabs(connection);
+      } else if (op === "new") {
+        const url = typeof params.url === "string" && params.url ? params.url : "about:blank";
+        if (url !== "about:blank" && !originAllowed(url)) throw new Error("URL origin is not allowed");
+        const tab = await chrome.tabs.create({ url, active: true });
+        await ownTab(connection, tab.id);
+        result = { tabId: String(tab.id), url: tab.url || url, title: tab.title || "" };
+      } else if (op === "select") {
+        const tabId = Number(params.tabId);
+        const tab = await getAllowedTab(tabId, connection);
+        await chrome.tabs.update(tabId, { active: true });
+        result = { tabId: String(tab.id), url: tab.url, title: tab.title };
+      } else if (op === "close") {
+        const tabId = Number(params.tabId);
+        const tab = await getAllowedTab(tabId, connection);
+        await chrome.tabs.remove(tabId);
+        await releaseTab(connection, String(tab.id));
+        try {
+          await chrome.debugger.detach({ tabId });
+        } catch {
+          // ignore if it was not attached
+        }
+        debuggerState.delete(String(tab.id));
+        traceStarts.delete(String(tab.id));
+        result = { tabId: String(tab.id), closed: true };
+      } else {
+        throw new Error(`unsupported tabs op: ${op}`);
+      }
     } else if (action === "snapshot") {
       const tabId = Number(params.tabId);
       const tab = await getAllowedTab(tabId, connection);
@@ -254,19 +437,99 @@ async function executeAction(request, connection, report = true) {
     } else if (action === "click") {
       const tabId = Number(params.tabId);
       await getAllowedTab(tabId, connection);
-      result = await executeOnTab(tabId, clickPage, [params.selector]);
+      result = { clicked: await executeOnTab(tabId, clickPage, [params.selector]), tabId: String(tabId) };
     } else if (action === "type") {
       const tabId = Number(params.tabId);
       await getAllowedTab(tabId, connection);
-      result = await executeOnTab(tabId, typePage, [params.selector, params.text || "", params.submit === true]);
+      result = {
+        typed: await executeOnTab(tabId, typePage, [params.selector, params.text || "", params.submit === true]),
+        tabId: String(tabId),
+      };
     } else if (action === "scroll") {
       const tabId = Number(params.tabId);
       await getAllowedTab(tabId, connection);
-      result = await executeOnTab(tabId, scrollPage, [Number(params.delta_y) || 600]);
+      result = {
+        scrolled: await executeOnTab(tabId, scrollPage, [Number(params.delta_y) || 600]),
+        tabId: String(tabId),
+      };
     } else if (action === "screenshot") {
       const tabId = Number(params.tabId);
       await getAllowedTab(tabId, connection);
-      result = await captureScreenshot(tabId);
+      result = { ...(await captureScreenshot(tabId)), tabId: String(tabId) };
+    } else if (action === "find") {
+      const tabId = Number(params.tabId);
+      await getAllowedTab(tabId, connection);
+      result = {
+        ...(await executeOnTab(tabId, findPage, [params.text || "", params.case_sensitive === true])),
+        tabId: String(tabId),
+      };
+    } else if (action === "wait") {
+      const tabId = Number(params.tabId);
+      await getAllowedTab(tabId, connection);
+      const timeoutMs = Math.min(60000, Math.max(0, Number(params.timeout_ms) || 5000));
+      result = {
+        ...(await executeOnTab(tabId, waitPage, [params.selector || null, params.text || null, timeoutMs])),
+        tabId: String(tabId),
+      };
+    } else if (action === "evaluate") {
+      const tabId = Number(params.tabId);
+      await getAllowedTab(tabId, connection);
+      result = { result: await evaluateExpression(tabId, params.expression || ""), tabId: String(tabId) };
+    } else if (action === "console") {
+      const tabId = Number(params.tabId);
+      await getAllowedTab(tabId, connection);
+      const state = await ensureDebugger(tabId);
+      const limit = Math.min(500, Math.max(1, Number(params.limit) || 50));
+      const messages = state.logs.slice(-limit);
+      if (params.clear === true) state.logs.length = 0;
+      result = { tabId: String(tabId), messages };
+    } else if (action === "network") {
+      const tabId = Number(params.tabId);
+      await getAllowedTab(tabId, connection);
+      const state = await ensureDebugger(tabId);
+      const limit = Math.min(500, Math.max(1, Number(params.limit) || 50));
+      const entries = Array.from(state.requests.values()).slice(-limit);
+      if (params.clear === true) state.requests.clear();
+      if (entries.length === 0) {
+        result = {
+          tabId: String(tabId),
+          entries: await executeOnTab(tabId, networkPage, [limit, params.clear === true]),
+        };
+      } else {
+        result = { tabId: String(tabId), entries };
+      }
+    } else if (action === "upload") {
+      const tabId = Number(params.tabId);
+      await getAllowedTab(tabId, connection);
+      const paths = Array.isArray(params.paths)
+        ? params.paths.filter((item) => typeof item === "string" && item)
+        : [];
+      if (paths.length === 0) throw new Error("paths must contain at least one file");
+      result = { ...(await uploadFiles(tabId, params.selector, paths)), tabId: String(tabId) };
+    } else if (action === "download") {
+      const tabId = Number(params.tabId);
+      await getAllowedTab(tabId, connection);
+      result = { ...(await downloadInBackground(params.url)), tabId: String(tabId) };
+    } else if (action === "trace") {
+      const tabId = Number(params.tabId);
+      await getAllowedTab(tabId, connection);
+      const key = String(tabId);
+      const op = String(params.op || "stop");
+      if (op === "start") {
+        traceStarts.set(key, Date.now());
+        result = { started: true, startedAt: new Date().toISOString(), tabId: key };
+      } else {
+        const startedAtMs = traceStarts.get(key) || null;
+        traceStarts.delete(key);
+        const metrics = await executeOnTab(tabId, tracePage);
+        result = {
+          tabId: key,
+          startedAt: startedAtMs ? new Date(startedAtMs).toISOString() : null,
+          stoppedAt: new Date().toISOString(),
+          durationMs: startedAtMs ? Date.now() - startedAtMs : null,
+          metrics,
+        };
+      }
     } else if (action === "fetch" || action === "search") {
       const url = action === "search"
         ? `https://html.duckduckgo.com/html/?q=${encodeURIComponent(params.query || "")}`
@@ -288,6 +551,69 @@ async function executeAction(request, connection, report = true) {
     throw error;
   }
 }
+
+chrome.debugger.onEvent.addListener((source, method, params) => {
+  if (!source.tabId) return;
+  const state = stateForTab(source.tabId);
+  if (method === "Runtime.consoleAPICalled") {
+    const message = (params.args || [])
+      .map((arg) => {
+        if (arg && typeof arg === "object") {
+          if ("value" in arg) return String(arg.value);
+          if ("description" in arg) return String(arg.description);
+        }
+        return "";
+      })
+      .join(" ");
+    state.logs.push({
+      level: String(params.type || "log"),
+      message,
+      ts: new Date().toISOString(),
+    });
+    if (state.logs.length > 500) state.logs.splice(0, state.logs.length - 500);
+  } else if (method === "Log.entryAdded") {
+    const entry = params.entry || {};
+    state.logs.push({
+      level: String(entry.level || "info"),
+      message: String(entry.text || ""),
+      ts: entry.timestamp ? new Date(entry.timestamp * 1000).toISOString() : new Date().toISOString(),
+    });
+    if (state.logs.length > 500) state.logs.splice(0, state.logs.length - 500);
+  } else if (method === "Network.requestWillBeSent") {
+    const request = params.request || {};
+    const id = String(params.requestId || state.nextRequestId++);
+    state.requests.set(id, {
+      requestId: id,
+      url: String(request.url || ""),
+      method: String(request.method || "GET"),
+      type: String(params.type || ""),
+      status: null,
+      ts: new Date().toISOString(),
+    });
+    if (state.requests.size > 500) {
+      const oldest = state.requests.keys().next().value;
+      if (oldest !== undefined) state.requests.delete(oldest);
+    }
+  } else if (method === "Network.responseReceived") {
+    const id = String(params.requestId || "");
+    const request = state.requests.get(id);
+    if (request) {
+      request.status = params.response?.status ?? null;
+      request.mimeType = params.response?.mimeType || "";
+    }
+  }
+});
+
+chrome.debugger.onDetach.addListener((source) => {
+  if (!source.tabId) return;
+  const state = debuggerState.get(String(source.tabId));
+  if (state) state.attached = false;
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  debuggerState.delete(String(tabId));
+  traceStarts.delete(String(tabId));
+});
 
 async function pollConnection(connection) {
   const response = await fetch(`${connection.bridgeUrl}/browser-bridge/poll`, {

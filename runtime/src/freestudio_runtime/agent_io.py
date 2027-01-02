@@ -227,6 +227,7 @@ def _read_zip(raw: bytes, schema_version: int) -> tuple[dict[str, bytes], dict[s
             or name == "agent/mcp.json"
             or name.startswith("agent/skills/")
             or name.startswith("agent/tools/")
+            or name.startswith("agent/subagents/")
         ):
             raise ApiError(
                 code="validation", message=f"导入包包含未知 Agent 文件：{name}", status_code=422
@@ -484,7 +485,7 @@ class AgentIOService:
         files: dict[str, bytes] = {}
         files["agent/agent.json"] = json.dumps(config, ensure_ascii=False, indent=2).encode("utf-8")
         _check_sensitive("agent/agent.json", files["agent/agent.json"], "export")
-        for subdir in ("skills", "tools"):
+        for subdir in ("skills", "tools", "subagents"):
             directory = agent_dir / subdir
             for path in _iter_files(directory):
                 arc_name = f"agent/{subdir}/{path.relative_to(directory).as_posix()}"

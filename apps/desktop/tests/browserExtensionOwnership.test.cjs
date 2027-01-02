@@ -32,7 +32,12 @@ function loadBackground() {
     },
     runtime: { onMessage: { addListener: (callback) => { listener = callback; } } },
     alarms: { create: () => {}, onAlarm: { addListener: () => {} } },
+    debugger: {
+      onEvent: { addListener: () => {} },
+      onDetach: { addListener: () => {} },
+    },
     tabs: {
+      onRemoved: { addListener: () => {} },
       query: async () => [
         { id: 1, url: "http://localhost:5173/a", title: "A", active: true },
         { id: 2, url: "http://localhost:5173/b", title: "B", active: false },
