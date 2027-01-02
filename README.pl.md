@@ -1,6 +1,10 @@
 # freestudio
 
+![freestudio · 飞球 logo](docs/assets/logo.svg)
+
 > **freestudio · lekki agent programistyczny w React** —— lokalne duże modele, narzędzia programistyczne, zatwierdzanie uprawnień i wizualny pulpit roboczy w jednej lekkiej, audytowalnej aplikacji działającej offline.
+
+![freestudio badges](docs/assets/badges.svg)
 
 [简体中文](README.md) · [繁體中文](README.zh-TW.md) · [English](README.en.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · [Русский](README.ru.md) · **Polski** · [Nederlands](README.nl.md) · [Svenska](README.sv.md) · [Türkçe](README.tr.md) · [العربية](README.ar.md) · [فارسی](README.fa.md)
 
@@ -318,3 +322,5 @@ Powiązane projekty open source:
 [MIT](LICENSE) © 2026 杨家成
 
 [Repozytorium GitHub](https://github.com/yangjiacheng1996/freestudio)
+
+![freestudio star history](docs/assets/star-history.svg)

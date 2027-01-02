@@ -1,6 +1,10 @@
 # freestudio
 
-> **freestudio · 轻量级 React 编程智能体** —— 把本地大模型、编码工具、权限审批与可视化桌面工作台，装进一个轻量、可审计、可离线运行的应用。
+![freestudio · 飞球 标志](docs/assets/logo.svg)
+
+> **freestudio（飞球）· 轻量级 React 编程智能体** —— 把本地大模型、编码工具、权限审批与可视化桌面工作台，装进一个轻量、可审计、可离线运行的应用。
+
+![freestudio badges](docs/assets/badges.svg)
 
 **简体中文** · [繁體中文](README.zh-TW.md) · [English](README.en.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · [Русский](README.ru.md) · [Polski](README.pl.md) · [Nederlands](README.nl.md) · [Svenska](README.sv.md) · [Türkçe](README.tr.md) · [العربية](README.ar.md) · [فارسی](README.fa.md)
 
@@ -318,3 +322,5 @@ pnpm test:e2e
 [MIT](LICENSE) © 2026 杨家成
 
 [GitHub 仓库](https://github.com/yangjiacheng1996/freestudio)
+
+![freestudio star history](docs/assets/star-history.svg)

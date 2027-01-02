@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="520" height="140" viewBox="0 0 520 140" role="img" aria-label="freestudio 飞球 logo">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#071526"/>
+      <stop offset="1" stop-color="#123B6E"/>
+    </linearGradient>
+    <radialGradient id="ball" cx="0.34" cy="0.28" r="0.9">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="0.35" stop-color="#E0F2FE"/>
+      <stop offset="0.72" stop-color="#38BDF8"/>
+      <stop offset="1" stop-color="#0369A1"/>
+    </radialGradient>
+    <linearGradient id="wing" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#38BDF8"/>
+      <stop offset="1" stop-color="#E0F2FE"/>
+    </linearGradient>
+    <linearGradient id="wingSoft" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#0EA5E9"/>
+      <stop offset="1" stop-color="#BAE6FD"/>
+    </linearGradient>
+    <style>
+      .wm { font-family: "-apple-system,Segoe UI,Helvetica,Arial,sans-serif"; }
+    </style>
+  </defs>
+  <rect x="0" y="0" width="520" height="140" rx="20" fill="url(#bg)"/>
+  <rect x="0.75" y="0.75" width="518.5" height="138.5" rx="19.25" fill="none" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="1.5"/>
+  <g transform="translate(2,0)">
+  <path d="M 86,58 C 104,45 123,30 140,20 C 134,36 125,50 111,60 C 103,65 94,64 86,58 Z" fill="url(#wing)" opacity="0.96"/>
+  <path d="M 86,58 C 104,45 123,30 140,20 C 134,36 125,50 111,60 C 103,65 94,64 86,58 Z" transform="translate(144,0) scale(-1,1)" fill="url(#wing)" opacity="0.96"/>
+  <path d="M 85,54 C 94,45 105,38 118,33 C 111,44 100,53 90,58 Z" fill="url(#wingSoft)" opacity="0.68"/>
+  <path d="M 85,54 C 94,45 105,38 118,33 C 111,44 100,53 90,58 Z" transform="translate(144,0) scale(-1,1)" fill="url(#wingSoft)" opacity="0.68"/>
+  <path d="M 86,68 C 105,61 126,56 146,50 C 136,64 120,74 101,79 C 94,80 88,75 86,68 Z" fill="url(#wing)" opacity="0.82"/>
+  <path d="M 86,68 C 105,61 126,56 146,50 C 136,64 120,74 101,79 C 94,80 88,75 86,68 Z" transform="translate(144,0) scale(-1,1)" fill="url(#wing)" opacity="0.82"/>
+  <path d="M 85,82 C 103,83 122,88 141,98 C 124,100 107,96 93,89 C 89,87 86,85 85,82 Z" fill="url(#wingSoft)" opacity="0.72"/>
+  <path d="M 85,82 C 103,83 122,88 141,98 C 124,100 107,96 93,89 C 89,87 86,85 85,82 Z" transform="translate(144,0) scale(-1,1)" fill="url(#wingSoft)" opacity="0.72"/>
+  <path d="M 84,77 C 96,78 108,82 117,89 C 104,90 92,88 84,83 Z" fill="url(#wing)" opacity="0.55"/>
+  <path d="M 84,77 C 96,78 108,82 117,89 C 104,90 92,88 84,83 Z" transform="translate(144,0) scale(-1,1)" fill="url(#wing)" opacity="0.55"/>
+  <!-- orbit ring behind the ball -->
+  <ellipse cx="72" cy="70" rx="33" ry="8" fill="none" stroke="#BAE6FD" stroke-width="1.7" opacity="0.55" transform="rotate(-24 72 70)"/>
+  <circle cx="101" cy="54" r="2.1" fill="#FFFFFF" opacity="0.9"/>
+  <!-- the shining ball -->
+  <circle cx="72" cy="70" r="22" fill="url(#ball)" stroke="#FFFFFF" stroke-opacity="0.35" stroke-width="1.2"/>
+  <ellipse cx="64.5" cy="61.5" rx="8.5" ry="5.4" fill="#FFFFFF" opacity="0.5" transform="rotate(-28 64.5 61.5)"/>
+  <text x="72" y="75.5" class="wm" font-size="15" font-weight="800" text-anchor="middle" fill="#FFFFFF" opacity="0.96">&lt;/&gt;</text>
+  <!-- sparkles -->
+  <g fill="#FFFFFF" opacity="0.85">
+    <circle cx="23" cy="27" r="1.4"/>
+    <circle cx="126" cy="108" r="1.2"/>
+    <circle cx="34" cy="113" r="1.1"/>
+    <circle cx="114" cy="24" r="1.3"/>
+  </g>
+  </g>
+  <!-- wordmark -->
+  <text x="164" y="72" class="wm" font-size="42" font-weight="800" letter-spacing="0.3" fill="#FFFFFF">freestudio</text>
+  <rect x="412" y="34" width="66" height="32" rx="16" fill="#38BDF8"/>
+  <text x="445" y="57" class="wm" font-size="18" font-weight="700" text-anchor="middle" fill="#071526">飞球</text>
+  <text x="166" y="103" class="wm" font-size="15.5" fill="#BAE6FD">飞球 · 轻量级 React 编程智能体</text>
+</svg>
