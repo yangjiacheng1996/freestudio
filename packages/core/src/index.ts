@@ -716,6 +716,19 @@ export interface WorkspaceFileApiModel {
   name: string;
 }
 
+export interface WorkspaceCommandApiModel {
+  name: string;
+  description: string;
+  path: string;
+}
+
+export interface WorkspaceCommandExpansionApiModel {
+  name: string;
+  description: string;
+  path: string;
+  prompt: string;
+}
+
 export interface UserShellResultApiModel {
   session_id: string;
   command: string;
@@ -1314,6 +1327,24 @@ export class RuntimeClient {
     const params = new URLSearchParams({ query, limit: String(limit) });
     return this.request<WorkspaceFileApiModel[]>(
       `/sessions/${sessionId}/files?${params.toString()}`,
+    );
+  }
+
+  async listWorkspaceCommands(sessionId: string): Promise<WorkspaceCommandApiModel[]> {
+    return this.request<WorkspaceCommandApiModel[]>(`/sessions/${sessionId}/commands`);
+  }
+
+  async expandWorkspaceCommand(
+    sessionId: string,
+    name: string,
+    args = "",
+  ): Promise<WorkspaceCommandExpansionApiModel> {
+    return this.request<WorkspaceCommandExpansionApiModel>(
+      `/sessions/${sessionId}/commands/expand`,
+      {
+        method: "POST",
+        body: JSON.stringify({ name, arguments: args }),
+      },
     );
   }
 

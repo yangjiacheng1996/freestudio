@@ -33,6 +33,46 @@ describe("composer slash commands", () => {
     expect(filterSlashCommands("zzz")).toEqual([]);
   });
 
+  it("merges workspace commands such as Spec Kit commands into the slash menu", () => {
+    const workspaceCommands = [
+      {
+        name: "speckit.specify",
+        description: "Create or update the feature specification.",
+        path: ".freestudio/commands/speckit.specify.md",
+      },
+      {
+        name: "new",
+        description: "Should not override the built-in command",
+        path: ".freestudio/commands/new.md",
+      },
+    ];
+    const all = filterSlashCommands("", workspaceCommands);
+    expect(all.map((command) => command.name)).toEqual([
+      "new",
+      "stop",
+      "compact",
+      "help",
+      "model",
+      "undo",
+      "redo",
+      "btw",
+      "speckit.specify",
+    ]);
+    const speckit = filterSlashCommands("speckit", workspaceCommands);
+    expect(speckit).toEqual([
+      {
+        name: "speckit.specify",
+        description: "Create or update the feature specification.",
+        hint: "工作区",
+        source: "workspace",
+      },
+    ]);
+    expect(parseSlashCommand("/speckit.specify add offline smoke tests")).toEqual({
+      name: "speckit.specify",
+      args: "add offline smoke tests",
+    });
+  });
+
   it("builds a draft that completes into the composer without executing", () => {
     expect(slashCommandDraft("compact")).toBe("/compact ");
     expect(slashCommandQuery(slashCommandDraft("compact"))).toBeNull();

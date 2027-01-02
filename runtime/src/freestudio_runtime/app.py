@@ -143,6 +143,9 @@ from .schemas import (
     UserShellOut,
     WebSettingsOut,
     WebSettingsUpdate,
+    WorkspaceCommandExpandIn,
+    WorkspaceCommandExpansionOut,
+    WorkspaceCommandOut,
     WorkspaceExternalIn,
     WorkspaceFileOut,
     WorkspaceOut,
@@ -1702,6 +1705,29 @@ def create_app(
         limit: Annotated[int, Query(ge=1, le=100)] = 20,
     ) -> list[dict[str, str]]:
         return runner_service.list_workspace_files(session_id, query=query, limit=limit)
+
+    @app.get(
+        "/api/v1/sessions/{session_id}/commands",
+        response_model=list[WorkspaceCommandOut],
+        dependencies=[Depends(_require_auth)],
+    )
+    def list_session_commands(
+        session_id: str,
+        runner_service: AgentRunnerDep,
+    ) -> list[dict[str, str]]:
+        return runner_service.list_workspace_commands(session_id)
+
+    @app.post(
+        "/api/v1/sessions/{session_id}/commands/expand",
+        response_model=WorkspaceCommandExpansionOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def expand_session_command(
+        session_id: str,
+        payload: WorkspaceCommandExpandIn,
+        runner_service: AgentRunnerDep,
+    ) -> dict[str, str]:
+        return runner_service.expand_workspace_command(session_id, payload.name, payload.arguments)
 
     @app.post(
         "/api/v1/sessions/{session_id}/shell",

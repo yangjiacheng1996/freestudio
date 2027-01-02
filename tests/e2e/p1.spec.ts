@@ -38,6 +38,54 @@ test("web settings and global AGENTS.md can be configured in the browser", async
   expect(instructions.content).toBe("E2E 全局指令：保持简洁。");
 });
 
+test("workspace slash commands such as Spec Kit commands load and expand", async ({ page }) => {
+  await resetFakeModel();
+  const setup = await createAgentViaApi("E2E Workspace Commands");
+  const detail = await api<AgentDetail>(`/agents/${setup.agentId}/config`);
+  const commandsDir = path.join(detail.default_workspace_path, ".freestudio", "commands");
+  fs.mkdirSync(commandsDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(commandsDir, "speckit.specify.md"),
+    "---\n" +
+      "description: Create or update the feature specification.\n" +
+      "handoffs:\n" +
+      "  - label: Plan\n" +
+      "    agent: speckit.plan\n" +
+      "---\n\n" +
+      "## User Input\n\n```text\n$ARGUMENTS\n```\n\n" +
+      "Read `.specify/memory/constitution.md` before writing the specification.\n",
+    "utf8",
+  );
+  await connectPage(page);
+  await selectAgentAndSession(page, setup.agentName, setup.sessionTitle);
+
+  const composer = page.locator("textarea").last();
+  await composer.fill("/speckit");
+  const menu = page.getByRole("listbox", { name: "斜杠命令" });
+  await menu.waitFor();
+  await menu.getByRole("option", { name: /speckit\.specify/ }).click();
+  await expect(composer).toHaveValue("/speckit.specify ");
+  await composer.fill("/speckit.specify add offline smoke tests");
+  await page.getByRole("button", { name: "发送", exact: true }).click();
+  await page.getByText("coding completed", { exact: false }).first().waitFor({ timeout: 30000 });
+
+  await expect
+    .poll(async () => {
+      const messages = await api<Array<{ role: string; content: { text?: string } }>>(
+        `/sessions/${setup.sessionId}/messages`,
+      );
+      return messages.find((message) => message.role === "user")?.content.text ?? "";
+    })
+    .toContain("add offline smoke tests");
+  const messages = await api<Array<{ role: string; content: { text?: string } }>>(
+    `/sessions/${setup.sessionId}/messages`,
+  );
+  const expanded = messages.find((message) => message.role === "user")?.content.text ?? "";
+  expect(expanded).toContain(".specify/memory/constitution.md");
+  expect(expanded).not.toContain("$ARGUMENTS");
+  expect(expanded).not.toContain("handoffs:");
+});
+
 test("composer supports shell shortcut, @ file menu and command palette", async ({ page }) => {
   await resetFakeModel();
   const setup = await createAgentViaApi("E2E P1 Composer");

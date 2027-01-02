@@ -919,6 +919,24 @@ class WorkspaceFileOut(ApiModel):
     name: str
 
 
+class WorkspaceCommandOut(ApiModel):
+    name: str
+    description: str
+    path: str
+
+
+class WorkspaceCommandExpandIn(ApiModel):
+    name: str = Field(min_length=1, max_length=128)
+    arguments: str = Field(default="", max_length=100_000)
+
+
+class WorkspaceCommandExpansionOut(ApiModel):
+    name: str
+    description: str
+    path: str
+    prompt: str
+
+
 class UserShellIn(ApiModel):
     command: str = Field(min_length=1, max_length=100_000)
     timeout: float = Field(default=120.0, gt=0, le=600)

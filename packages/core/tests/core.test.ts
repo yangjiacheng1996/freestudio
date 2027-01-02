@@ -307,6 +307,52 @@ describe("core RuntimeClient", () => {
     expect(calls[10]?.init?.method).toBe("PUT");
   });
 
+  it("lists and expands workspace slash commands", async () => {
+    const calls: Array<{ url: string; init?: RequestInit | undefined }> = [];
+    const headers = { "x-freestudio-instance": "instance-1" };
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url, init });
+      if (url.endsWith("/commands/expand")) {
+        return jsonResponse(
+          {
+            name: "speckit.specify",
+            description: "Create spec",
+            path: ".freestudio/commands/speckit.specify.md",
+            prompt: "Create spec for hello",
+          },
+          200,
+          headers,
+        );
+      }
+      return jsonResponse(
+        [
+          {
+            name: "speckit.specify",
+            description: "Create spec",
+            path: ".freestudio/commands/speckit.specify.md",
+          },
+        ],
+        200,
+        headers,
+      );
+    });
+    const client = new RuntimeClient(
+      { baseUrl: "http://127.0.0.1:20001", instanceId: "instance-1", token: "token-1" },
+      fetchMock as unknown as typeof fetch,
+    );
+    await expect(client.listWorkspaceCommands("ses_1")).resolves.toHaveLength(1);
+    expect(calls[0]?.url).toBe("http://127.0.0.1:20001/api/v1/sessions/ses_1/commands");
+    const expanded = await client.expandWorkspaceCommand("ses_1", "speckit.specify", "hello");
+    expect(expanded.prompt).toBe("Create spec for hello");
+    expect(calls[1]?.url).toBe(
+      "http://127.0.0.1:20001/api/v1/sessions/ses_1/commands/expand",
+    );
+    expect(JSON.parse(String(calls[1]?.init?.body))).toEqual({
+      name: "speckit.specify",
+      arguments: "hello",
+    });
+  });
+
   it("gets and migrates the storage directory", async () => {
     const calls: Array<{ url: string; init?: RequestInit | undefined }> = [];
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
