@@ -15,6 +15,7 @@ traversal and cannot be loosened by presets, user rules or saved approvals.
 
 from __future__ import annotations
 
+import os
 import re
 import shlex
 from pathlib import Path
@@ -80,6 +81,20 @@ SAFE_SHELL_COMMANDS: frozenset[str] = frozenset(
         "id",
         "which",
         "type",
+        # Common read-only Windows shell utilities (cmd.exe).
+        "dir",
+        "findstr",
+        "more",
+        "where",
+        "fc",
+        "comp",
+        "ver",
+        "vol",
+        "hostname",
+        "ipconfig",
+        "systeminfo",
+        "tasklist",
+        "driverquery",
     }
 )
 
@@ -217,7 +232,27 @@ SENSITIVE_PATTERNS: tuple[re.Pattern[str], ...] = (
 
 _CONTROL_TOKENS: frozenset[str] = frozenset({";", "&&", "||", "|", "|&", "&"})
 _REDIRECT_OPS: frozenset[str] = frozenset({"<", ">", ">>", "&>", ">&", "<&", ">|"})
-_DYNAMIC_SHELL_RE = re.compile(r"\$\(|`|<\s*\(|>\s*\(|<<|\$\{[^}]*\}|\$[A-Za-z_]")
+_DYNAMIC_SHELL_RE = re.compile(
+    r"\$\(|`|<\s*\(|>\s*\(|<<|\$\{[^}]*\}|\$[A-Za-z_]|%[A-Za-z_][A-Za-z0-9_]*%"
+)
+_WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:[\\/]")
+_WINDOWS_SWITCH_RE = re.compile(r"^/[A-Za-z?][A-Za-z0-9:?=.,-]*$")
+_WINDOWS_SWITCH_COMMANDS: frozenset[str] = frozenset(
+    {
+        "dir",
+        "findstr",
+        "find",
+        "more",
+        "where",
+        "tree",
+        "fc",
+        "comp",
+        "ipconfig",
+        "systeminfo",
+        "tasklist",
+    }
+)
+_NULL_REDIRECT_TARGETS: frozenset[str] = frozenset({"nul", "nul:", "/dev/null", "$null"})
 
 # Preset rules: presets only supply the common auto-approved baseline.  User
 # rules are appended after these (later matches win); guardrails always run
@@ -392,7 +427,17 @@ def _looks_like_path(token: str) -> bool:
         return False
     if "://" in token:
         return False
-    return token.startswith(("/", "~", "./", "../")) or "/" in token or token in (".", "..")
+    return (
+        token.startswith(("/", "~", "./", "../", ".\\", "..\\"))
+        or "/" in token
+        or "\\" in token
+        or token in (".", "..")
+        or bool(_WINDOWS_DRIVE_RE.match(token))
+    )
+
+
+def _is_relative_traversal(token: str) -> bool:
+    return any(part == ".." for part in re.split(r"[\\/]", token))
 
 
 def _path_boundary(token: str, base_dir: Path, workspace: Path) -> bool:
@@ -400,10 +445,10 @@ def _path_boundary(token: str, base_dir: Path, workspace: Path) -> bool:
         return False
     if token.startswith("~"):
         return True
-    if ".." in token.split("/"):
+    if _is_relative_traversal(token):
         return True
     candidate = Path(token)
-    if candidate.is_absolute():
+    if candidate.is_absolute() or _WINDOWS_DRIVE_RE.match(token):
         target = candidate
     else:
         target = base_dir / candidate
@@ -412,6 +457,11 @@ def _path_boundary(token: str, base_dir: Path, workspace: Path) -> bool:
     except (OSError, ValueError):
         return True
     return False
+
+
+def _is_null_redirect_target(target: str) -> bool:
+    value = target.strip().strip("'\"").replace("\\", "/").lower()
+    return value in _NULL_REDIRECT_TARGETS or value.endswith("/nul")
 
 
 def _arg_candidates(arg: str) -> list[str]:
@@ -460,6 +510,7 @@ def _analyze_segment(
     *,
     base_dir: Path,
     workspace: Path,
+    windows: bool = False,
 ) -> tuple[bool, bool, bool, str, str, Path, bool]:
     """Analyze one simple command segment.
 
@@ -489,7 +540,7 @@ def _analyze_segment(
             base_dir,
             False,
         )
-    command_base = Path(command).name
+    command_base = Path(command).name.lower()
 
     if command_base == "cd":
         target_arg = next((arg for arg in args if not arg.startswith("-")), None)
@@ -543,6 +594,10 @@ def _analyze_segment(
     boundary = False
     sensitive = False
     for arg in args:
+        # On Windows, cmd.exe utilities use /x switches (e.g. dir /b,
+        # findstr /i).  Do not mistake those switches for POSIX absolute paths.
+        if windows and command_base in _WINDOWS_SWITCH_COMMANDS and _WINDOWS_SWITCH_RE.match(arg):
+            continue
         for candidate in _arg_candidates(arg):
             if _looks_like_path(candidate) and _path_boundary(candidate, base_dir, workspace):
                 boundary = True
@@ -676,6 +731,14 @@ def _split_shell_tokens(
     index = 0
     while index < len(tokens):
         token = tokens[index]
+        # Shell fd prefix: shlex splits ``2>nul`` into ["2", ">", "nul"].
+        if (
+            token.isdigit()
+            and index + 1 < len(tokens)
+            and (tokens[index + 1] in _REDIRECT_OPS or any(ch in tokens[index + 1] for ch in "<>"))
+        ):
+            index += 1
+            continue
         if token in _CONTROL_TOKENS:
             if segments[-1]:
                 segments.append([])
@@ -699,7 +762,11 @@ def _split_shell_tokens(
 
 
 def analyze_shell_command(
-    command: str, workspace: Path, *, workdir: Path | None = None
+    command: str,
+    workspace: Path,
+    *,
+    workdir: Path | None = None,
+    windows: bool | None = None,
 ) -> PermissionAssessment:
     """Conservative analyzer for ``action=shell`` calls.
 
@@ -736,8 +803,12 @@ def analyze_shell_command(
             known=False,
             reason="dynamic shell syntax cannot be proven read-only",
         )
+    use_windows = os.name == "nt" if windows is None else bool(windows)
+    # On Windows, backslash is a path separator rather than a POSIX escape
+    # character; normalize it before POSIX lexing so ``C:\\Users\\...`` stays intact.
+    lex_source = raw.replace("\\", "/") if use_windows else raw
     try:
-        lexer = shlex.shlex(raw, posix=True, punctuation_chars=True)
+        lexer = shlex.shlex(lex_source, posix=True, punctuation_chars=True)
         lexer.whitespace_split = True
         lexer.commenters = ""
         tokens = list(lexer)
@@ -785,6 +856,7 @@ def analyze_shell_command(
             segment,
             base_dir=current_dir,
             workspace=workspace_root,
+            windows=use_windows,
         )
         current_dir = next_dir
         resources.append(normalized)
@@ -801,6 +873,12 @@ def analyze_shell_command(
             any_unsafe = True
             any_irreversible = True
             reasons.append("shell redirection cannot be parsed safely")
+            continue
+        # Null sinks and fd duplication are not file writes.
+        if _is_null_redirect_target(target) or (
+            operator == ">&" and (target.isdigit() or target == "-")
+        ):
+            resources.append(f"readonly:{operator}{target}")
             continue
         boundary = _path_boundary(target, current_dir, workspace_root)
         sensitive = _is_sensitive_path(target)

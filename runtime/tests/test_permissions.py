@@ -214,6 +214,73 @@ def test_workspace_search_read_auto_allowed_and_dynamic_shell_fail_closed(
     assert reversible_decision.can_save is True
 
 
+def test_windows_readonly_shell_commands_and_null_redirection_auto_allowed(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    standard = {"permission": {"preset": "standard", "rules": []}}
+
+    readonly_commands = [
+        "dir /b",
+        "dir /s /b | findstr /i txt",
+        "findstr /i skill notes.txt",
+        "more +0 notes.txt",
+        "type notes.txt 2>nul",
+        "echo ok > nul",
+        "echo ok 2>&1",
+    ]
+    for command in readonly_commands:
+        assessment = analyze_shell_command(command, workspace, windows=True)
+        assert assessment.known is True, command
+        assert assessment.boundary is False, (command, assessment)
+        assert assessment.irreversible is False, (command, assessment)
+        decision = _evaluate(workspace, standard, assessment)
+        assert decision.effect == "allow", (command, decision)
+
+    # A Windows absolute path outside the workspace is still a boundary, but
+    # the harmless 2>nul suffix must not additionally mark it irreversible.
+    outside = analyze_shell_command(
+        r"findstr /i skill C:\Users\test\.freestudio\logs\runtime.log 2>nul | more +0",
+        workspace,
+        windows=True,
+    )
+    assert outside.boundary is True
+    assert outside.irreversible is False
+    outside_decision = _evaluate(workspace, standard, outside)
+    assert outside_decision.effect == "ask"
+    assert outside_decision.can_save is False
+
+    # A reversible unrecognized command inside the workspace still offers
+    # "always allow" (can_save) in standard mode.
+    unknown = analyze_shell_command("customcmd arg", workspace, windows=True)
+    unknown_decision = _evaluate(workspace, standard, unknown)
+    assert unknown_decision.effect == "ask"
+    assert unknown_decision.can_save is True
+
+
+def test_read_only_file_tools_are_auto_allowed_under_standard_preset(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    standard = {"permission": {"preset": "standard", "rules": []}}
+    analyzers = build_analyzers(workspace)
+
+    def assess(name: str, args: dict):
+        request = ToolCallRequest(
+            tool_call={"id": "call_read", "name": name, "args": args}, state={}
+        )
+        return analyzers[name](request)
+
+    for name, args in (
+        ("read_file", {"path": "/README.md"}),
+        ("ls", {"path": "/"}),
+        ("glob_search", {"pattern": "*.txt"}),
+        ("grep_search", {"pattern": "skill", "path": "/"}),
+    ):
+        decision = _evaluate(workspace, standard, assess(name, args))
+        assert decision.effect == "allow", (name, decision)
+
+
 def test_always_not_offered_when_saved_rule_would_override_existing_deny() -> None:
     rules = [
         PermissionRule("write", "/protected/*", "deny"),
