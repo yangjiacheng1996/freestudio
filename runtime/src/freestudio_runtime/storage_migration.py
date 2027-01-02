@@ -242,13 +242,13 @@ class StorageMigrationService:
             try:
                 StoragePaths(current).ensure_layout()
                 self._check_space(current, target)
-                same_filesystem = self._same_filesystem(current, target.parent)
+                rename_mode = os.name != "nt" and self._same_filesystem(current, target.parent)
                 temp = target.parent / f".freestudio-migration-{uuid.uuid4().hex}.tmp"
                 if temp.exists():
                     raise _error("storage.invalid_target", "临时迁移目录已存在", 422)
                 source_snapshot = self._snapshot(current)
                 moved = True
-                if same_filesystem:
+                if rename_mode:
                     os.rename(current, temp)
                 else:
                     shutil.copytree(current, temp, symlinks=True)
@@ -266,7 +266,7 @@ class StorageMigrationService:
                 if moved:
                     try:
                         self._rollback(
-                            same_filesystem=same_filesystem,
+                            same_filesystem=rename_mode,
                             moved=moved,
                             final_moved=final_moved,
                             target=target,

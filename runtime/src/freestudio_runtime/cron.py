@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -114,13 +114,23 @@ def parse_cron(expression: str) -> CronExpression:
     )
 
 
-def _timezone(value: str | None):
+_UTC_ALIASES = frozenset({"UTC", "ETC/UTC", "GMT", "Z", "ETC/GMT"})
+
+
+def resolve_timezone(value: str | None):
     if value is None or not value.strip():
         return datetime.now().astimezone().tzinfo
+    key = value.strip()
+    if key.upper() in _UTC_ALIASES:
+        return UTC
     try:
-        return ZoneInfo(value)
+        return ZoneInfo(key)
     except ZoneInfoNotFoundError as exc:
         raise ValueError(f"非法时区：{value}") from exc
+
+
+def _timezone(value: str | None):
+    return resolve_timezone(value)
 
 
 def _day_matches(candidate: datetime, expression: CronExpression) -> bool:
@@ -182,8 +192,8 @@ def default_timezone() -> str:
         if not candidate:
             continue
         try:
-            ZoneInfo(candidate)
-        except ZoneInfoNotFoundError:
+            resolve_timezone(candidate)
+        except ValueError:
             continue
-        return candidate
+        return candidate.strip()
     return "UTC"

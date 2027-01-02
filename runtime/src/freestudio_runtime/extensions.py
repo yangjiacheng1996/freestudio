@@ -1138,11 +1138,17 @@ def validate_tool_file_name(name: str) -> str:
 
 
 def _minimal_subprocess_env() -> dict[str, str]:
-    return {
+    env = {
         "PATH": os.defpath,
         "PYTHONIOENCODING": "utf-8",
         "PYTHONNOUSERSITE": "1",
     }
+    if os.name == "nt":
+        for key in ("SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT"):
+            value = os.environ.get(key)
+            if value:
+                env[key] = value
+    return env
 
 
 def _run_tool_runner(

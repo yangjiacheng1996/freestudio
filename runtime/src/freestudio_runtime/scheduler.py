@@ -5,10 +5,9 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 from typing import Any
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .agents import AgentService
-from .cron import default_timezone, next_run, parse_cron
+from .cron import default_timezone, next_run, parse_cron, resolve_timezone
 from .db import Database
 from .errors import ApiError
 from .schemas import ScheduleCreate, ScheduleDeleteIn, ScheduleOut, ScheduleUpdateIn
@@ -51,8 +50,8 @@ class ScheduleService:
             raise self._error("schedule.invalid_cron", str(exc)) from exc
         zone = timezone.strip() if timezone and timezone.strip() else default_timezone()
         try:
-            ZoneInfo(zone)
-        except ZoneInfoNotFoundError as exc:
+            resolve_timezone(zone)
+        except ValueError as exc:
             raise self._error("schedule.invalid_timezone", f"非法时区：{zone}") from exc
         if not prompt.strip():
             raise self._error("schedule.invalid_prompt", "定时提示词不能为空")
