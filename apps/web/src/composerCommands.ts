@@ -3,6 +3,13 @@ export interface SlashCommandDefinition {
   description: string;
   disabled?: boolean;
   hint?: string;
+  source?: "builtin" | "workspace";
+}
+
+export interface WorkspaceSlashCommand {
+  name: string;
+  description: string;
+  path: string;
 }
 
 export const SLASH_COMMANDS: SlashCommandDefinition[] = [
@@ -43,11 +50,23 @@ export function slashCommandDraft(name: string): string {
   return `/${name} `;
 }
 
-export function filterSlashCommands(query: string | null): SlashCommandDefinition[] {
+export function filterSlashCommands(
+  query: string | null,
+  workspaceCommands: WorkspaceSlashCommand[] = [],
+): SlashCommandDefinition[] {
   if (query === null) {
     return [];
   }
-  return SLASH_COMMANDS.filter((command) => command.name.startsWith(query));
+  const builtinNames = new Set(SLASH_COMMANDS.map((command) => command.name));
+  const custom: SlashCommandDefinition[] = workspaceCommands
+    .filter((command) => !builtinNames.has(command.name))
+    .map((command) => ({
+      name: command.name,
+      description: command.description,
+      hint: "工作区",
+      source: "workspace",
+    }));
+  return [...SLASH_COMMANDS, ...custom].filter((command) => command.name.startsWith(query));
 }
 
 export function parseSlashCommand(input: string): { name: string; args: string } | null {

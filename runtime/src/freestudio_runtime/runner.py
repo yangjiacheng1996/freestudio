@@ -44,6 +44,12 @@ from freegraph.persistence import SqliteSaver, TypeCodec
 from .agents import AgentService
 from .browser import BrowserExtensionService, make_browser_tools
 from .cancellation import CancellationMiddleware, RunCancelled
+from .commands import (
+    MAX_EXPANDED_PROMPT_CHARS,
+    find_workspace_command,
+    render_command_prompt,
+    scan_workspace_commands,
+)
 from .config import StoragePaths
 from .context import (
     ContextPolicy,
@@ -3950,6 +3956,39 @@ class AgentRunner:
             {"path": "/" + relative, "name": Path(relative).name}
             for _score, relative in matches[: max(1, min(limit, 100))]
         ]
+
+    def list_workspace_commands(self, session_id: str) -> list[dict[str, str]]:
+        session = self.agents.get_session_row(session_id)
+        _workspace_id, workspace = self.agents.session_workspace(session)
+        return [
+            {
+                "name": command.name,
+                "description": command.description,
+                "path": command.relative_path,
+            }
+            for command in scan_workspace_commands(workspace)
+        ]
+
+    def expand_workspace_command(
+        self, session_id: str, name: str, arguments: str = ""
+    ) -> dict[str, str]:
+        session = self.agents.get_session_row(session_id)
+        _workspace_id, workspace = self.agents.session_workspace(session)
+        command = find_workspace_command(workspace, name)
+        prompt = render_command_prompt(command, arguments)
+        if len(prompt) > MAX_EXPANDED_PROMPT_CHARS:
+            raise ApiError(
+                code="command.too_large",
+                message="展开后的命令提示词超过单条消息上限（200000 字符）",
+                hint="减少命令参数或拆分任务后重试",
+                status_code=422,
+            )
+        return {
+            "name": command.name,
+            "description": command.description,
+            "path": command.relative_path,
+            "prompt": prompt,
+        }
 
     def run_user_shell(
         self, session_id: str, command: str, timeout: float = 120.0

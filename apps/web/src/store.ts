@@ -22,6 +22,7 @@ import {
   type ToolCallApiModel,
   type UserShellResultApiModel,
   type WorkspaceApiModel,
+  type WorkspaceCommandApiModel,
 } from "@freestudio/core";
 
 export interface RunActivityState {
@@ -65,6 +66,7 @@ interface AppState {
   currentSession: SessionApiModel | null;
   children: SubagentSessionApiModel[];
   workspace: WorkspaceApiModel | null;
+  workspaceCommands: WorkspaceCommandApiModel[];
   messages: MessageApiModel[];
   toolCalls: ToolCallApiModel[];
   events: RuntimeEvent[];
@@ -105,6 +107,7 @@ interface AppState {
     options?: { fallbackModelPks?: string[]; localOnly?: boolean },
   ): Promise<void>;
   refreshWorkspace(): Promise<void>;
+  refreshWorkspaceCommands(): Promise<void>;
   deleteAgent(agentId: string): Promise<void>;
   createSession(title?: string): Promise<void>;
   renameSession(sessionId: string, title: string): Promise<void>;
@@ -150,6 +153,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   currentSession: null,
   children: [],
   workspace: null,
+  workspaceCommands: [],
   messages: [],
   toolCalls: [],
   events: [],
@@ -261,6 +265,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         currentSession: null,
         children: [],
         workspace: null,
+        workspaceCommands: [],
         sessions: [],
         messages: [],
         toolCalls: [],
@@ -283,6 +288,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       currentSession: null,
       children: [],
       workspace: null,
+      workspaceCommands: [],
       sessions: [],
       messages: [],
       toolCalls: [],
@@ -355,8 +361,27 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (get().activeAgentId === activeAgentId) {
         set({ workspace });
       }
+      await get().refreshWorkspaceCommands();
     } catch (error) {
       set({ error: formatError(error) });
+    }
+  },
+
+  async refreshWorkspaceCommands() {
+    const { client, activeSessionId } = get();
+    if (!client || !activeSessionId) {
+      set({ workspaceCommands: [] });
+      return;
+    }
+    try {
+      const workspaceCommands = await client.listWorkspaceCommands(activeSessionId);
+      if (get().activeSessionId === activeSessionId) {
+        set({ workspaceCommands });
+      }
+    } catch {
+      if (get().activeSessionId === activeSessionId) {
+        set({ workspaceCommands: [] });
+      }
     }
   },
 
@@ -375,6 +400,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           currentSession: null,
           children: [],
           workspace: null,
+          workspaceCommands: [],
           sessions: [],
           messages: [],
           toolCalls: [],
@@ -449,6 +475,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           activeSessionId: null,
           currentSession: null,
           children: [],
+          workspaceCommands: [],
           messages: [],
           toolCalls: [],
           events: [],
@@ -623,6 +650,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       activeSessionId: sessionId,
       currentSession: null,
       children: [],
+      workspaceCommands: [],
       messages: [],
       toolCalls: [],
       events: [],
@@ -649,7 +677,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (controller.signal.aborted || get().activeSessionId !== sessionId) {
       return;
     }
-    await get().refreshSession();
+    await Promise.all([get().refreshSession(), get().refreshWorkspaceCommands()]);
     if (!client || controller.signal.aborted || get().activeSessionId !== sessionId) {
       return;
     }
@@ -749,6 +777,11 @@ export const useAppStore = create<AppState>((set, get) => ({
           }
           if (event.type === "interaction.requested") {
             set({ streamDraft: null, sending: false });
+            scheduleRefresh();
+            continue;
+          }
+          if (event.type === "session.worktree_migrated") {
+            void get().refreshWorkspaceCommands();
             scheduleRefresh();
             continue;
           }
@@ -988,6 +1021,7 @@ export const useAppStore = create<AppState>((set, get) => ({
                 activeSessionId: null,
                 currentSession: null,
                 children: [],
+                workspaceCommands: [],
                 messages: [],
                 toolCalls: [],
                 interactions: [],

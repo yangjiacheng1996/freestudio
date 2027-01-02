@@ -894,6 +894,7 @@ export function App(): ReactElement {
   const currentSession = useAppStore((state) => state.currentSession);
   const children = useAppStore((state) => state.children);
   const workspace = useAppStore((state) => state.workspace);
+  const workspaceCommands = useAppStore((state) => state.workspaceCommands);
   const refreshWorkspace = useAppStore((state) => state.refreshWorkspace);
   const messages = useAppStore((state) => state.messages);
   const toolCalls = useAppStore((state) => state.toolCalls);
@@ -984,7 +985,7 @@ export function App(): ReactElement {
   const autoBootstrap = Boolean(window.freestudio?.getConnection) || import.meta.env.DEV;
 
   const slashQuery = slashCommandQuery(prompt);
-  const slashMatches = filterSlashCommands(slashQuery);
+  const slashMatches = filterSlashCommands(slashQuery, workspaceCommands);
   const enabledSlashMatches = slashMatches.filter((command) => !command.disabled);
   const showSlashMenu =
     slashQuery !== null && slashMatches.length > 0 && interactions.length === 0;
@@ -1333,19 +1334,24 @@ export function App(): ReactElement {
     setSlashIndex(0);
     setImageError(null);
     if (commandName === "help") {
-      useAppStore.setState({
-        alertMessage: [
-          "可用斜杠命令：",
-          "/new  新建一个空白会话",
-          "/stop  停止当前运行中的任务",
-          "/compact  手动压缩当前会话上下文",
-          "/model [模型ID或名称]  查看或切换当前会话模型",
-          "/undo  撤销上一个文件步骤快照",
-          "/redo  重做被撤销的文件步骤快照",
-          "/btw 问题  侧问（不写入会话历史）",
-          "/help  查看可用命令",
-        ].join("\n"),
-      });
+      const lines = [
+        "可用斜杠命令：",
+        "/new  新建一个空白会话",
+        "/stop  停止当前运行中的任务",
+        "/compact  手动压缩当前会话上下文",
+        "/model [模型ID或名称]  查看或切换当前会话模型",
+        "/undo  撤销上一个文件步骤快照",
+        "/redo  重做被撤销的文件步骤快照",
+        "/btw 问题  侧问（不写入会话历史）",
+        "/help  查看可用命令",
+      ];
+      if (workspaceCommands.length > 0) {
+        lines.push("", "工作区命令（.freestudio/commands）：");
+        for (const command of workspaceCommands) {
+          lines.push(`/${command.name}  ${command.description}`);
+        }
+      }
+      useAppStore.setState({ alertMessage: lines.join("\n") });
       return;
     }
     if (commandName === "model") {
@@ -1569,28 +1575,54 @@ export function App(): ReactElement {
         return;
       }
       const definition = SLASH_COMMANDS.find((command) => command.name === commandName);
-      if (!definition) {
+      if (definition) {
+        if (definition.disabled) {
+          setPrompt("");
+          useAppStore.setState({
+            alertMessage: `/${commandName} 将在第二批功能中提供，当前尚未启用。`,
+          });
+          return;
+        }
+        if (runBusy && commandName !== "stop" && commandName !== "help" && commandName !== "model") {
+          useAppStore.setState({
+            alertMessage: "当前任务运行中，仅支持 /stop、/help、/model，或直接发送消息加入队列。",
+          });
+          return;
+        }
+        setPrompt("");
+        await executeSlashCommand(commandName, parsedSlashCommand.args);
+        return;
+      }
+      if (!client || !activeSessionId) {
         setPrompt("");
         useAppStore.setState({
           alertMessage: `未知命令：/${commandName}\n输入 / 查看可用斜杠命令。`,
         });
         return;
       }
-      if (definition.disabled) {
-        setPrompt("");
-        useAppStore.setState({
-          alertMessage: `/${commandName} 将在第二批功能中提供，当前尚未启用。`,
-        });
-        return;
-      }
-      if (runBusy && commandName !== "stop" && commandName !== "help" && commandName !== "model") {
-        useAppStore.setState({
-          alertMessage: "当前任务运行中，仅支持 /stop、/help、/model，或直接发送消息加入队列。",
-        });
-        return;
-      }
+      const previousPrompt = prompt;
       setPrompt("");
-      await executeSlashCommand(commandName, parsedSlashCommand.args);
+      try {
+        const expanded = await client.expandWorkspaceCommand(
+          activeSessionId,
+          commandName,
+          parsedSlashCommand.args,
+        );
+        const result = await sendPrompt(
+          expanded.prompt,
+          [],
+          { delivery: runBusy ? delivery : "queue" },
+        );
+        if (result === "failed") {
+          setPrompt(previousPrompt);
+        }
+      } catch (caught) {
+        setPrompt(previousPrompt);
+        const message = caught instanceof Error ? caught.message : String(caught);
+        useAppStore.setState({
+          alertMessage: `无法执行工作区命令 /${commandName}：${message}`,
+        });
+      }
       return;
     }
     if (content.startsWith("!") && pendingImages.length === 0) {
@@ -2977,6 +3009,16 @@ export function App(): ReactElement {
                 setSettingsTab("web");
               },
             },
+            ...workspaceCommands.map((command) => ({
+              id: `workspace-command:${command.name}`,
+              label: `/${command.name}`,
+              description: command.description,
+              keywords: `command 工作区 ${command.path}`,
+              run: () => {
+                setPrompt(`/${command.name} `);
+                textareaRef.current?.focus();
+              },
+            })),
             {
               id: "help",
               label: "查看斜杠命令帮助",

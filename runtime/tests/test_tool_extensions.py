@@ -675,7 +675,7 @@ def test_template_four_elements_fork_clone_reset_and_upgrade(tmp_path: Path) -> 
         assert [item["id"] for item in items] == ["code", "general", "office", "research"]
         for item in items:
             config = item["config"]
-            assert item["version"] == "1.2.0"
+            assert item["version"] == "1.3.0"
             assert config["system_prompt"]
             assert config["skills"]
             assert config["skill_definitions"]
@@ -685,8 +685,8 @@ def test_template_four_elements_fork_clone_reset_and_upgrade(tmp_path: Path) -> 
 
         agent, session = _create_agent(client, headers, model_pk, "Template Agent")
         detail = client.get(f"/api/v1/agents/{agent['id']}/config", headers=headers).json()
-        assert detail["template_version"] == "1.2.0"
-        assert detail["template_latest_version"] == "1.2.0"
+        assert detail["template_version"] == "1.3.0"
+        assert detail["template_latest_version"] == "1.3.0"
         assert detail["template_update_available"] is False
         agent_dir = home / ".freestudio" / "agents" / agent["id"]
         assert (agent_dir / "skills" / "code-workspace-guide" / "SKILL.md").is_file()
@@ -724,12 +724,12 @@ def test_template_four_elements_fork_clone_reset_and_upgrade(tmp_path: Path) -> 
         (agent_dir / "tools" / "format_json.py").write_text("# broken replaced\n", encoding="utf-8")
         outdated = client.get(f"/api/v1/agents/{agent['id']}/config", headers=headers).json()
         assert outdated["template_update_available"] is True
-        assert outdated["template_latest_version"] == "1.2.0"
+        assert outdated["template_latest_version"] == "1.3.0"
         assert outdated["template_version"] == "1.1.0"
         reset = client.post(f"/api/v1/agents/{agent['id']}/reset-template", headers=headers)
         assert reset.status_code == 200, reset.text
         reset_data = reset.json()
-        assert reset_data["template_version"] == "1.2.0"
+        assert reset_data["template_version"] == "1.3.0"
         assert reset_data["template_update_available"] is False
         assert reset_data["system_prompt"] == reset_data["template_system_prompt"]
         assert "Custom old prompt" in "\n".join(

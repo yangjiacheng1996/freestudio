@@ -1,6 +1,6 @@
 # freestudio code 模板 ↔ OpenCode 2.6.7 能力对照表（COMPAT.md）
 
-> **适用基线**：freestudio 预览版 `0.2.0-preview.2`（`feat/code-template-p1`，`code` 模板版本 `1.2.0`，2027-01-02）
+> **适用基线**：freestudio 预览版 `0.2.0-preview.2` + Spec Kit 适配（`code` 等内置模板版本 `1.3.0`，2027-01-02）
 > **对照对象**：**OpenCode 2.6.7**（宪法条款 4 / 72 锁定的能力参考基线）
 > **依据**：`AGENTS.md` 条款 4、30、35、39、40、51–57、65–75、87–94、103；
 > 调研报告 `harness/reports/opencode_code_template_capabilities.md`、`harness/reports/opencode_subagent_research.md`。
@@ -32,6 +32,8 @@
 
 **预览版 P1 对齐结果**：原 COMPAT 中列出的 10 项 P1 差距已全部实现并在浏览器与自动化测试中验证：
 文件工具增强、写后格式化、Shell `workdir`/输出落盘/后台重启策略、直接 HTTP `web_fetch` 与可配置 `web_search`、全局/嵌套/`CLAUDE.md`/`instructions` 热更新、`@`/`!`/`/btw`/命令面板、按模型步骤快照与 `/undo` `/redo`（含非 Git 后端）、浏览器多标签/查找/等待/求值/控制台/网络/上传下载/性能 trace、Skills 附带文件与元数据、独立 Subagent 配置文件导入及 Worktree 工具命名空间与会话迁移。
+
+**Spec Kit SDD 适配**：freestudio 支持从工作区 `.freestudio/commands/*.md` 加载自定义斜杠命令（`GET /api/v1/sessions/{id}/commands` 与 `POST /api/v1/sessions/{id}/commands/expand`），按官方 Spec Kit `generic` 集成布局生成命令并原样传递 `$ARGUMENTS` 展开后的提示词；内置模板 System Prompt 同步升级至 `1.3.0`，明确 Spec Kit `.specify/` 工作流与审批/安全边界。
 
 与 OpenCode 2.6.7 相比，当前剩余差距集中在：
 
@@ -73,7 +75,7 @@
 
 | 机制 | OpenCode 2.6.7 | freestudio `code` 模板 | 状态 | 差异与依据 |
 |---|---|---|---|---|
-| 内置 Agent 与模板体系 | 内置 `build`/`plan`/`general`/`explore` + 隐藏 compaction/title/summary；Markdown/JSONC 自定义 Agent；`primary`/`subagent`/`all` 模式；`plan` 为只读规划 | 内置只读模板 `code`/`general`/`office`/`research`，带版本 `1.2.0`、可 fork 为自定义模板、一键恢复模板默认；Agent 存于 SQLite/私有目录；`code` 带内置 skill `code-workspace-guide` 与 `format_json` 工具；不设 Plan/Build 模式开关（条款 30 统一 Agent，权限由工具权限页控制） | `DIFF` | 模板只读、版本化、fork/reset 符合条款 71；以 Sub Agent 定义替代独立 subagent Agent 文件；无 Plan 模式，改为统一权限预设与规则 |
+| 内置 Agent 与模板体系 | 内置 `build`/`plan`/`general`/`explore` + 隐藏 compaction/title/summary；Markdown/JSONC 自定义 Agent；`primary`/`subagent`/`all` 模式；`plan` 为只读规划 | 内置只读模板 `code`/`general`/`office`/`research`，带版本 `1.3.0`、可 fork 为自定义模板、一键恢复模板默认；Agent 存于 SQLite/私有目录；`code` 带内置 skill `code-workspace-guide` 与 `format_json` 工具，System Prompt 覆盖编码工作流、工具策略、审批/安全、Spec Kit SDD 与输出规范；不设 Plan/Build 模式开关（条款 30 统一 Agent，权限由工具权限页控制） | `DIFF` | 模板只读、版本化、fork/reset 符合条款 71；以 Sub Agent 定义替代独立 subagent Agent 文件；无 Plan 模式，改为统一权限预设与规则 |
 | 工具权限/审批 | 有序 `action + resource + effect`，最后匹配生效；通配符、路径归一化、`~/` 展开；支持 `shell/edit/read/glob/grep/webfetch/websearch/subagent/skill/external_directory` 等；上层 `policies`（provider.use/tool.use/skill.use）系统/托管策略 | 同一 `action + resource + effect` 有序规则（后匹配胜出）；内置硬红线 guardrails 只可收紧；仅两个预设 `standard`（工作区内只读/可逆写入/可证明只读 shell 自动允许）与 `strict`（除只读/敏感文件外人工审批）；默认 `ask` fail-closed；不可逆操作强制人工审批且无“始终允许”；保存窄 resource allow 规则；Sub Agent 继承父预设/规则且审批/提问统一路由根主会话；独立工具权限配置页；每次决策写入 `tool_permission.decision` 审计事件 | `SAME`（核心规则引擎） / `STRICTER` / `DIFF` | 规则模型对齐条款 103；无企业托管/system policies 层、无大模型审批、无静态 `risk_levels`、无按工具名整会话放行；`external_directory` 改为工作区边界分析；浏览器/Shell 越界与敏感文件默认 ask。依据：`permissions.py` |
 | `AGENTS.md` / 项目指令 | 加载全局 `~/.config/opencode/AGENTS.md` + 项目根/向上目录；无则回退 `CLAUDE.md`；`instructions` 配置可加文件/glob/`~/`/URL；工作区以下嵌套 `AGENTS.md` 按需发现；运行中修改下一次请求生效 | 全局 `config/AGENTS.md`（及 `~/.config/freestudio/AGENTS.md`）、工作区及上层目录链 `AGENTS.md`，缺失时回退同目录 `CLAUDE.md`；Agent `instructions` 配置支持文件/glob/`~/`/HTTP(S) URL；根据最近工具访问路径按需发现嵌套 `AGENTS.md`/`CLAUDE.md`；通过 `ProjectInstructionsMiddleware.dynamic_prompt` 每次模型调用重新读取实现热重载 | `SAME`（核心） | P1 指令加载项已对齐；全局路径使用 freestudio 配置目录（与 OpenCode 路径不同），嵌套发现基于工具访问路径而非全工作区预扫描 |
 | 上下文预算与压缩 | 自动 compaction；可配置保留 token 与 buffer；分层上下文管理 | 可配置 `context_policy`：警告比例 0.70、压缩比例 0.85、保留最近 10 条消息、保留最近 3 条工具结果、输出预留比例/下限；先 `ClearToolUsesEdit` 清理旧工具输出，仍超阈值则 `SummarizationMiddleware` 生成滚动摘要并保留近期消息；优先使用 Provider `usage_metadata`，否则近似估算；支持 `/compact` 手动压缩（需确认）；UI 展示上下文成分环形占比 | `SAME`（核心） / `DIFF` | 分层清理 + 摘要 + 预算可配置满足条款 34；无 OpenCode 的精确 tokenizer/compaction 配置 schema；Token 估算为近似值（且按条款 56 不提供费用统计）。依据：`context.py` |
@@ -85,7 +87,7 @@
 | 会话运行模型 | 客户端/服务端分离，多会话与项目，TUI/Web/Desktop/SDK 客户端；独立会话历史 | Python runtime HTTP REST + SSE 版本化协议 + SQLite（WAL）；按会话严格串行 Run，不同会话并行受全局并发上限约束（默认 4，可配 `FREESTUDIO_MAX_CONCURRENT_RUNS`）；run 事件持久化与 SSE 断线重放；运行中 steer/queue、取消立即生效并保留 checkpoint；重启后从 checkpoint 恢复 | `SAME`（核心） / `DIFF` | 同样服务端会话持久化/多客户端；freestudio 明确会话串行、队列持久化、checkpoint 恢复与事件回放，UI 支持队列/插队选择；无 TUI/SDK 对等面（CLI/移动端/VSCode 为独立任务） |
 | 运行中 steer / queue / 取消 | Enter=steer，Ctrl+X Enter=queue；取消/中断当前运行；保留 checkpoint | API `delivery=steer\|queue`；UI 下拉“排队等待 / 插队到下一步”；steer 在下一个模型调用前由 `SessionInboxMiddleware` 注入；queue 在当前 Run 完成后由后台 worker 取出并开启新 Run；待审批可取消；取消在模型/工具边界生效并写 `run.cancelled`、保存 checkpoint | `SAME`（核心） / `DIFF`（入口） | 语义对齐；freestudio 通过 UI/API 控制而非 OpenCode TUI 快捷键；队列状态持久化到 SQLite |
 | Undo/Redo/编辑重发与文件快照 | `/undo` `/redo` 基于会话 rollback + 文件系统快照；每模型步骤前后 best-effort 拍照，内部独立 Git 对象库；只覆盖 Git 工作区、忽略文件、未跟踪 >2 MiB 不覆盖；外部副作用不覆盖 | 两套能力并存：① 用户消息级“编辑并重发/撤销到这里”（`stage/clear/commit`，Git 快照，符合条款 39）；② 独立 `/undo` `/redo` 命令与按钮，基于 `StepSnapshotMiddleware` 在每次模型调用前拍摄按步骤快照（内部内容寻址 blob 存储，可恢复非 Git 工作区，跳过 >2 MiB/缓存目录，新步骤清空 redo 分支），并在时间轴产生 `snapshot.*` 事件 | `SAME`（核心） / `DIFF` | P1 的按模型步骤快照、独立 `/undo` `/redo`、redo 栈与非 Git 后端已对齐；编辑重发的 Git-only 文件恢复仍按宪法条款 39 保留，两套栈互不覆盖 |
-| 输入语法与快捷模式 | `@` 文件引用（含行号范围）、`!` Shell 模式、`/` 命令与命令面板、`/btw` 侧问（不写入历史） | `/` 命令：`/new`、`/stop`、`/compact`、`/model`、`/undo`、`/redo`、`/btw`、`/help`；`@` 引用支持工作区文件自动补全与 `#L10-L20` / `:10-20` 行范围（后端展开为只读 `<file-reference>`，敏感文件不自动读取）；`!` 直接在工作区执行 Shell 并把结果写入时间轴；`/btw` 侧问不写入消息/事件历史；`Ctrl/Cmd+K` 命令面板与 `+` 菜单入口 | `SAME`（核心） / `PARTIAL` | P1 输入体验项已对齐；`@` 暂不引用外部目录/仓库，命令面板动作集为 freestudio 自有命令的子集 |
+| 输入语法与快捷模式 | `@` 文件引用（含行号范围）、`!` Shell 模式、`/` 命令与命令面板、`/btw` 侧问（不写入历史） | `/` 命令：`/new`、`/stop`、`/compact`、`/model`、`/undo`、`/redo`、`/btw`、`/help`，并从工作区 `.freestudio/commands/*.md` 加载自定义命令（如 Spec Kit 官方 `generic` 集成生成的 `/speckit.specify`、`/speckit.plan` 等；`$ARGUMENTS` 由 runtime 展开后作为普通用户消息提交）；`@` 引用支持工作区文件自动补全与 `#L10-L20` / `:10-20` 行范围（后端展开为只读 `<file-reference>`，敏感文件不自动读取）；`!` 直接在工作区执行 Shell 并把结果写入时间轴；`/btw` 侧问不写入消息/事件历史；`Ctrl/Cmd+K` 命令面板与 `+` 菜单入口 | `SAME`（核心） / `PARTIAL` | P1 输入体验项已对齐；`@` 暂不引用外部目录/仓库，命令面板动作集为 freestudio 自有命令的子集；Spec Kit 命令 frontmatter `handoffs` 暂由提示词/用户后续命令承接，不自动执行 UI 交接 |
 | 时间轴与工具结果展示 | OpenCode 2.6 时间轴详细度（条款 35 参考基线） | 五档预设：`仅文本 / 安静 / 紧凑 / 详情 / 一切`；分类覆盖 shell/edit/thinking/subagents/notices/tools；工具结果版本化渲染契约（terminal/file/diff/search/browser/subagent/interaction/generic），未知类型/版本降级 JSON；推理过程独立折叠不混入正式回答 | `SAME`（核心） / `DIFF`（UI 自主实现） | 按条款 35/94 对齐时间轴分档与渲染兜底；具体预设/UI 为自有实现 |
 
 ---
@@ -104,6 +106,7 @@
 8. 浏览器工具：多标签、find/wait/evaluate、控制台/网络、上传/下载与性能 trace（Electron BrowserHost 与扩展桥接）。
 9. Skills：`autoinvoke`/`disable-model-invocation` 元数据、附带文件样例展示，保持 Agent 私有隔离。
 10. Subagent/Worktree：独立 `.md`/`.json` 子智能体配置导入、`worktree_*` 工具命名空间、Worktree 弹窗与会话迁移。
+11. Spec Kit SDD 适配：官方 `generic` 集成安装到 `.freestudio/commands/`；runtime 按会话工作区扫描 `.freestudio/commands/*.md` 并展开 `$ARGUMENTS`；前端 `/` 菜单、`/help`、命令面板展示工作区命令；四种内置模板 System Prompt 升级至 `1.3.0` 并明确 SDD 与安全边界；仓库自身初始化 `.specify/` 与官方 `speckit.*` 命令。
 
 ### P2：原型阶段明确不做/以后再看
 
@@ -119,6 +122,7 @@
 ## 5. 关键实现与测试索引
 
 - 模板与工具装配：`runtime/src/freestudio_runtime/agents.py`、`runtime/src/freestudio_runtime/runner.py`
+- 工作区斜杠命令 / Spec Kit 适配：`runtime/src/freestudio_runtime/commands.py`、`apps/web/src/composerCommands.ts`、`.freestudio/commands/`、`.specify/`
 - 文件工具增强与写后格式化：`runtime/src/freestudio_runtime/file_tools.py`
 - 指令加载（全局/嵌套/CLAUDE/URL 热更新）：`runtime/src/freestudio_runtime/instructions.py`
 - 直接 HTTP 抓取与搜索 Provider：`runtime/src/freestudio_runtime/web_tools.py`
@@ -134,6 +138,6 @@
 - 提问交互：`runtime/src/freestudio_runtime/questions.py`
 - 取消：`runtime/src/freestudio_runtime/cancellation.py`
 - 撤销/快照：`runtime/src/freestudio_runtime/workspace_snapshots.py`、`runtime/src/freestudio_runtime/runner.py`
-- 代表性测试：`runtime/tests/test_agent_runner.py`、`test_browser_extensions.py`、`test_interactions.py`、`test_permissions.py`、`test_section_c.py`、`test_second_batch.py`、`test_subagents.py`、`test_tool_extensions.py`、`test_workspace_vision.py`
+- 代表性测试：`runtime/tests/test_agent_runner.py`、`test_browser_extensions.py`、`test_interactions.py`、`test_permissions.py`、`test_section_c.py`、`test_second_batch.py`、`test_subagents.py`、`test_tool_extensions.py`、`test_workspace_commands.py`、`test_workspace_vision.py`
 
 > **维护规则**：每次调整 `code` 模板的内置工具、权限、上下文、Skills/MCP/Subagent 或运行交互能力时，必须同步更新本文件对应行及状态；涉及与 OpenCode 行为差异的变更需在 PR/提交说明中注明依据条款。
