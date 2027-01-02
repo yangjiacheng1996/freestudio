@@ -957,9 +957,8 @@ export function App(): ReactElement {
   const plusMenuRef = useRef<HTMLDivElement | null>(null);
   const [initPhase, setInitPhase] = useState("正在启动本地运行时并读取实例信息...");
   const [bootstrapAttempt, setBootstrapAttempt] = useState(0);
-  const [activeView, setActiveView] = useState<
-    "agents" | "models" | "web" | "storage" | "schedules"
-  >("agents");
+  const [activeView, setActiveView] = useState<"agents" | "settings" | "schedules">("agents");
+  const [settingsTab, setSettingsTab] = useState<"models" | "web" | "storage">("models");
   const [storageSection, setStorageSection] = useState<"directory" | "cleanup" | "credentials" | "sync">("directory");
   const [showCreateAgent, setShowCreateAgent] = useState(false);
   const [showImportAgent, setShowImportAgent] = useState(false);
@@ -1788,20 +1787,15 @@ export function App(): ReactElement {
           </button>
           <button
             type="button"
-            className={activeView === "models" ? "nav-button active" : "nav-button"}
+            className={activeView === "settings" ? "nav-button active" : "nav-button"}
             onClick={() => {
-              setActiveView("models");
-              void loadProviders();
+              setActiveView("settings");
+              if (settingsTab === "models") {
+                void loadProviders();
+              }
             }}
           >
-            模型管理
-          </button>
-          <button
-            type="button"
-            className={activeView === "web" ? "nav-button active" : "nav-button"}
-            onClick={() => setActiveView("web")}
-          >
-            联网与指令
+            设置
           </button>
           <button
             type="button"
@@ -1813,13 +1807,6 @@ export function App(): ReactElement {
           </button>
           <button
             type="button"
-            className={activeView === "storage" ? "nav-button active" : "nav-button"}
-            onClick={() => setActiveView("storage")}
-          >
-            存储安全
-          </button>
-          <button
-            type="button"
             className={activeView === "schedules" ? "nav-button active" : "nav-button"}
             onClick={() => setActiveView("schedules")}
           >
@@ -1828,7 +1815,7 @@ export function App(): ReactElement {
         </nav>
         <div className="primary-nav-divider" aria-hidden="true" />
 
-        {activeView === "storage" ? (
+        {activeView === "settings" && settingsTab === "storage" ? (
           <div className="storage-submenu" aria-label="存储安全子菜单">
             {([
               ["directory", "存储目录更改"],
@@ -1848,7 +1835,7 @@ export function App(): ReactElement {
           </div>
         ) : null}
 
-        {activeView === "models" ? (
+        {activeView === "settings" && settingsTab === "models" ? (
           <section className="sidebar-section">
             <h2>供应商</h2>
             <div className="provider-sidebar-list">
@@ -2035,22 +2022,51 @@ export function App(): ReactElement {
             activeSessionId={activeSessionId}
           />
         </main>
-      ) : activeView === "models" ? (
+      ) : activeView === "settings" ? (
         <main className="settings-main">
-          <SettingsPage client={client} />
-        </main>
-      ) : activeView === "web" ? (
-        <main className="settings-main">
-          <WebSettingsPage client={client} />
-        </main>
-      ) : activeView === "storage" ? (
-        <main className="settings-main">
-          {storageSection === "directory" ? (
-            <StorageSettings client={client} onMigrated={handleStorageMigrated} />
-          ) : null}
-          {storageSection === "cleanup" ? <CleanupSettings client={client} /> : null}
-          {storageSection === "credentials" ? <CredentialSettings client={client} /> : null}
-          {storageSection === "sync" ? <SyncSettings client={client} /> : null}
+          <div className="settings-hub" role="tablist" aria-label="设置分类">
+            {(
+              [
+                ["models", "模型管理"],
+                ["web", "联网与指令"],
+                ["storage", "存储安全"],
+              ] as Array<[typeof settingsTab, string]>
+            ).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                role="tab"
+                aria-selected={settingsTab === value}
+                className={
+                  settingsTab === value
+                    ? "settings-hub-tab active"
+                    : "settings-hub-tab"
+                }
+                onClick={() => {
+                  setSettingsTab(value);
+                  if (value === "models") {
+                    void loadProviders();
+                  }
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <div className="settings-hub-content">
+            {settingsTab === "models" ? <SettingsPage client={client} /> : null}
+            {settingsTab === "web" ? <WebSettingsPage client={client} /> : null}
+            {settingsTab === "storage" ? (
+              <>
+                {storageSection === "directory" ? (
+                  <StorageSettings client={client} onMigrated={handleStorageMigrated} />
+                ) : null}
+                {storageSection === "cleanup" ? <CleanupSettings client={client} /> : null}
+                {storageSection === "credentials" ? <CredentialSettings client={client} /> : null}
+                {storageSection === "sync" ? <SyncSettings client={client} /> : null}
+              </>
+            ) : null}
+          </div>
         </main>
       ) : (
         <main className="chat-panel">
@@ -2956,7 +2972,10 @@ export function App(): ReactElement {
               id: "web",
               label: "联网设置与全局指令",
               description: "配置 web_fetch / web_search 与全局 AGENTS.md",
-              run: () => setActiveView("web"),
+              run: () => {
+                setActiveView("settings");
+                setSettingsTab("web");
+              },
             },
             {
               id: "help",

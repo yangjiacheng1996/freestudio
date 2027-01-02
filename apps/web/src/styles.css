@@ -756,7 +756,7 @@ button.secondary.danger {
 
 .sidebar-nav {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0.4rem;
 }
 
@@ -1405,6 +1405,40 @@ button.secondary.danger {
   padding: 1.25rem 1.5rem;
   overflow-y: auto;
   height: 100vh;
+}
+
+.settings-hub {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding-bottom: 0.75rem;
+  margin-bottom: 1rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.settings-hub-tab {
+  background: transparent;
+  color: var(--muted);
+  border-color: transparent;
+  padding: 0.4rem 0.8rem;
+}
+
+.settings-hub-tab:hover,
+.settings-hub-tab:focus-visible {
+  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+
+.settings-hub-tab.active {
+  color: var(--text);
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.settings-hub-content {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
 }
 
 .settings-page h2 {
