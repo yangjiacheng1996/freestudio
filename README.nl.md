@@ -8,7 +8,7 @@
 
 [简体中文](README.md) · [繁體中文](README.zh-TW.md) · [English](README.en.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · [Русский](README.ru.md) · [Polski](README.pl.md) · **Nederlands** · [Svenska](README.sv.md) · [Türkçe](README.tr.md) · [العربية](README.ar.md) · [فارسی](README.fa.md)
 
-> **Status**: de huidige previewversie is `0.2.0` (niet v1.0); de web- en Electron-desktopversies hebben de kernprogrammeerlus werkend, zijn afgestemd op de P1-mogelijkheden van het OpenCode 2.6.7 `code`-sjabloon en ondersteunen een SDD-workflow op basis van officiële Spec Kit-opdrachten en `1.3.0` ingebouwde sjabloon-System Prompts.
+> **Status**: de huidige previewversie is `0.2.1` (niet v1.0); de web- en Electron-desktopversies hebben de kernprogrammeerlus werkend, zijn afgestemd op de P1-mogelijkheden van het OpenCode 2.6.7 `code`-sjabloon en ondersteunen een SDD-workflow op basis van officiële Spec Kit-opdrachten en `1.3.0` ingebouwde sjabloon-System Prompts.
 
 > **Verklaring van onafhankelijke implementatie**: freestudio is een onafhankelijk open-sourceproject en heeft geen ondergeschiktheids-, licentie- of samenwerkingsrelatie met OpenCode, Cherry Studio, LangChain / LangGraph enz. OpenCode 2.6.7 dient alleen als referentiebasis voor de mogelijkheden van het `code`-sjabloon; Cherry Studio dient alleen als referentie voor UI-interactie en informatiearchitectuur; de code, interface, iconen en documentatie van freestudio zijn eigen implementaties. Capability-verschillen zijn te vinden in `COMPAT.md` in de hoofdmap van de repository.
 
@@ -289,7 +289,7 @@ pnpm test:e2e
 
 ## Roadmap
 
-- **Voltooid**: v0.1 kernlus (Web + Electron GUI, Python runtime, standaard `code`-sjabloon); opslagbeveiliging/synchronisatieback-up/geplande taken/Agent-import en -export; `0.2.0` voltooide P1-capability-afstemming, integratie van de instellingenpagina, GitHub-icoon en reparatie van de Chromium-host na verpakking; integratie van officiële Spec Kit SDD-opdrachten en update van de System Prompts van vier sjablonen naar `1.3.0`
+- **Voltooid**: v0.1 kernlus (Web + Electron GUI, Python runtime, standaard `code`-sjabloon); opslagbeveiliging/synchronisatieback-up/geplande taken/Agent-import en -export; `0.2.1` voltooide P1-capability-afstemming, integratie van de instellingenpagina, GitHub-icoon en reparatie van de Chromium-host na verpakking; integratie van officiële Spec Kit SDD-opdrachten en update van de System Prompts van vier sjablonen naar `1.3.0`
 - **Volgende mijlpalen**: officiële CLI-client, mobiele responsieve PWA met portretprioriteit, VSCode WebView-dunne client, volledige 16-talige README, Chinese en Engelse gebruikersdocumentatie, verbetering van thema's en internationalisatie, release-acceptatie op Windows/macOS/Linux
 - **Nog niet doen (P2)**: Code Mode, plug-inmarkt/plug-inruntime, afbeeldings-/videogeneratie, enterprise beheerbeleid, volledige remote pairing/Console
 

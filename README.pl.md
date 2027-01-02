@@ -8,7 +8,7 @@
 
 [简体中文](README.md) · [繁體中文](README.zh-TW.md) · [English](README.en.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · [Русский](README.ru.md) · **Polski** · [Nederlands](README.nl.md) · [Svenska](README.sv.md) · [Türkçe](README.tr.md) · [العربية](README.ar.md) · [فارسی](README.fa.md)
 
-> **Status**: bieżąca wersja zapoznawcza to `0.2.0` (nie v1.0); Web i aplikacja desktopowa Electron realizują pełną pętlę programistyczną, osiągnęły zgodność z możliwościami P1 szablonu `code` OpenCode 2.6.7 oraz obsługują przepływ pracy SDD oparty na oficjalnych poleceniach Spec Kit i systemowe prompty (System Prompt) szablonów w wersji `1.3.0`.
+> **Status**: bieżąca wersja zapoznawcza to `0.2.1` (nie v1.0); Web i aplikacja desktopowa Electron realizują pełną pętlę programistyczną, osiągnęły zgodność z możliwościami P1 szablonu `code` OpenCode 2.6.7 oraz obsługują przepływ pracy SDD oparty na oficjalnych poleceniach Spec Kit i systemowe prompty (System Prompt) szablonów w wersji `1.3.0`.
 
 > **Deklaracja niezależnej implementacji**: freestudio to niezależny projekt open source, niezwiązany podległością, licencjonowaniem ani współpracą z OpenCode, Cherry Studio, LangChain / LangGraph itp. OpenCode 2.6.7 służy wyłącznie jako bazowy punkt odniesienia dla możliwości szablonu `code`; Cherry Studio to wyłącznie punkt odniesienia dla interakcji UI i architektury informacji; kod, interfejs, ikony i dokumentacja freestudio są własną implementacją. Różnice w możliwościach określa `COMPAT.md` w katalogu głównym repozytorium.
 
@@ -289,7 +289,7 @@ pnpm test:e2e
 
 ## Plan rozwoju
 
-- **Ukończone**: pętla rdzeniowa v0.1 (Web + Electron GUI, runtime Python, domyślny szablon `code`); bezpieczeństwo pamięci/synchronizacja i kopie zapasowe/zaplanowane zadania/import i eksport Agentów; `0.2.0` ukończyło zgodność z możliwościami P1, integrację strony ustawień, ikonę GitHub i naprawę hosta Chromium po spakowaniu; adaptację oficjalnych poleceń Spec Kit SDD i aktualizację System Prompt czterech szablonów do `1.3.0`
+- **Ukończone**: pętla rdzeniowa v0.1 (Web + Electron GUI, runtime Python, domyślny szablon `code`); bezpieczeństwo pamięci/synchronizacja i kopie zapasowe/zaplanowane zadania/import i eksport Agentów; `0.2.1` ukończyło zgodność z możliwościami P1, integrację strony ustawień, ikonę GitHub i naprawę hosta Chromium po spakowaniu; adaptację oficjalnych poleceń Spec Kit SDD i aktualizację System Prompt czterech szablonów do `1.3.0`
 - **Kolejne kamienie milowe**: oficjalny klient CLI, mobilne responsywne PWA z priorytetem dla orientacji pionowej, lekki klient VSCode WebView, pełne README w 16 językach, dokumentacja użytkownika po chińsku i angielsku, ulepszenie motywów i internacjonalizacji, akceptacja wydania na trzech platformach Windows/macOS/Linux
 - **Na razie nie robimy (P2)**: Code Mode, rynek wtyczek/runtime wtyczek, generowanie obrazów/wideo, korporacyjne polityki zarządzania, pełne zdalne parowanie/Console
 
