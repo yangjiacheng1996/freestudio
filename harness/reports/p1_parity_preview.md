@@ -1,7 +1,7 @@
 # freestudio code 模板 P1 对齐与预览版报告
 
 - 日期：2027-01-02
-- 预览版本：`0.2.0-preview.1`
+- 预览版本：`0.2.0-preview.2`
 - 基线：`release/v0.1`（`5ce27ec`）
 - 分支：`feat/code-template-p1`
 - 对照基线：OpenCode 2.6.7（宪法条款 4 / 72）
@@ -48,6 +48,8 @@
 
 ## 3. 预览版说明
 
-- 根 `package.json`、`apps/web`、`apps/desktop`、Python runtime 版本统一更新为 `0.2.0-preview.1`；Chrome 扩展 manifest 版本 `0.2.0`。
+`0.2.0-preview.2` 在 `preview.1` 基础上补充：侧边栏 GitHub 图标（MIT 仓库链接）、设置导航统一（“存储安全”与“联网与指令”收进“设置”标签页，不再作为顶级入口）、修复打包后 Electron 浏览器宿主启动路径（通过 `--freestudio-browser-host` 复用内置 Chromium）。
+
+- 根 `package.json`、`apps/web`、`apps/desktop`、Python runtime 版本统一更新为 `0.2.0-preview.2`；Chrome 扩展 manifest 版本 `0.2.0`。
 - 预览版不是 `v1.0`，P2 项（Code Mode、插件市场/运行时、`generate_image` 等）仍不做。
-- 打包由 GitHub Actions `Package` 工作流在 `v0.2.0-preview.1` 标签上构建 Windows/Linux/macOS 产物。
+- 打包由 GitHub Actions `Package` 工作流在 `v0.2.0-preview.2` 标签上构建 Windows/Linux/macOS 产物。

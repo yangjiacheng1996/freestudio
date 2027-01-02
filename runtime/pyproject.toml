@@ -1,6 +1,6 @@
 [project]
 name = "freestudio-runtime"
-version = "0.2.0-preview.1"
+version = "0.2.0-preview.2"
 description = "freestudio local Python runtime"
 requires-python = ">=3.11"
 dependencies = [
