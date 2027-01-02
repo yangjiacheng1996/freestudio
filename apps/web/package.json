@@ -1,6 +1,6 @@
 {
   "name": "@freestudio/web",
-  "version": "0.2.0-preview.2",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "scripts": {

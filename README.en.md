@@ -8,7 +8,7 @@
 
 [简体中文](README.md) · [繁體中文](README.zh-TW.md) · **English** · [日本語](README.ja.md) · [한국어](README.ko.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · [Русский](README.ru.md) · [Polski](README.pl.md) · [Nederlands](README.nl.md) · [Svenska](README.sv.md) · [Türkçe](README.tr.md) · [العربية](README.ar.md) · [فارسی](README.fa.md)
 
-> **Status**: The current preview version is `0.2.0-preview.2` (not v1.0). The Web and Electron desktop apps have completed the core coding loop, achieved alignment with the P1 capabilities of the OpenCode 2.6.7 `code` template, and support SDD workflows based on official Spec Kit commands as well as `1.3.0` built-in template System Prompts.
+> **Status**: The current preview version is `0.2.0` (not v1.0). The Web and Electron desktop apps have completed the core coding loop, achieved alignment with the P1 capabilities of the OpenCode 2.6.7 `code` template, and support SDD workflows based on official Spec Kit commands as well as `1.3.0` built-in template System Prompts.
 
 > **Independent implementation statement**: freestudio is an independent open-source project and has no affiliation, authorization, or partnership with OpenCode, Cherry Studio, LangChain / LangGraph, etc. OpenCode 2.6.7 serves only as a capability reference baseline for the `code` template; Cherry Studio serves only as a reference for UI interaction and information architecture; freestudio's code, interface, icons, and documentation are its own implementation. For capability differences, refer to `COMPAT.md` in the repository root.
 
@@ -289,7 +289,7 @@ pnpm test:e2e
 
 ## Roadmap
 
-- **Completed**: v0.1 core loop (Web + Electron GUI, Python runtime, default `code` template); storage security/sync backup/scheduled tasks/Agent import & export; `0.2.0-preview.2` completed P1 capability alignment, settings page consolidation, GitHub icons, and post-packaging Chromium host fixes; official Spec Kit SDD command integration and four-template System Prompt `1.3.0` update
+- **Completed**: v0.1 core loop (Web + Electron GUI, Python runtime, default `code` template); storage security/sync backup/scheduled tasks/Agent import & export; `0.2.0` completed P1 capability alignment, settings page consolidation, GitHub icons, and post-packaging Chromium host fixes; official Spec Kit SDD command integration and four-template System Prompt `1.3.0` update
 - **Upcoming milestones**: official CLI client, portrait-first mobile responsive PWA, VSCode WebView thin client, complete 16-language README, Chinese and English user documentation, theme and internationalization refinement, Windows/macOS/Linux three-platform release acceptance
 - **Not planned for now (P2)**: Code Mode, plugin marketplace/plugin runtime, image/video generation, enterprise managed policies, full remote pairing/Console
 
