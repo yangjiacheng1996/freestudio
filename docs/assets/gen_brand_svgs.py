@@ -193,7 +193,7 @@ def gen_badges() -> str:
     badges = [
         ("Python", ">=3.11", "#007ec6"),
         ("Node", ">=24", GREEN),
-        ("release", "0.2.2", CYAN),
+        ("release", "0.3.0", CYAN),
         ("platform", "Web + Electron", VIOLET),
         ("license", "MIT", INDIGO),
     ]

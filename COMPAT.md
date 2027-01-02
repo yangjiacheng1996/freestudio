@@ -1,6 +1,6 @@
 # freestudio code 模板 ↔ OpenCode 2.6.7 能力对照表（COMPAT.md）
 
-> **适用基线**：freestudio 预览版 `0.2.2` + Spec Kit 适配（`code` 等内置模板版本 `1.3.0`，2027-01-02）
+> **适用基线**：freestudio 预览版 `0.3.0` + Spec Kit 适配（`code` 等内置模板版本 `1.3.0`，2027-01-02）
 > **对照对象**：**OpenCode 2.6.7**（宪法条款 4 / 72 锁定的能力参考基线）
 > **依据**：`AGENTS.md` 条款 4、30、35、39、40、51–57、65–75、87–94、103；
 > 调研报告 `harness/reports/opencode_code_template_capabilities.md`、`harness/reports/opencode_subagent_research.md`。

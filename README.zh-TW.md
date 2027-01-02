@@ -8,7 +8,7 @@
 
 [简体中文](README.md) · **繁體中文** · [English](README.en.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · [Русский](README.ru.md) · [Polski](README.pl.md) · [Nederlands](README.nl.md) · [Svenska](README.sv.md) · [Türkçe](README.tr.md) · [العربية](README.ar.md) · [فارسی](README.fa.md)
 
-> **狀態**：目前預覽版本為 `0.2.2`（不是 v1.0）；Web 端與 Electron 桌面端已打通核心程式碼流程，完成對 OpenCode 2.6.7 `code` 模板 P1 能力的對齊，並支援基於官方 Spec Kit 命令的 SDD 工作流程與 `1.3.0` 內建模板 System Prompt。
+> **狀態**：目前預覽版本為 `0.3.0`（不是 v1.0）；Web 端與 Electron 桌面端已打通核心程式碼流程，完成對 OpenCode 2.6.7 `code` 模板 P1 能力的對齊，並支援基於官方 Spec Kit 命令的 SDD 工作流程與 `1.3.0` 內建模板 System Prompt。
 
 > **獨立實作聲明**：freestudio 是獨立開源專案，與 OpenCode、Cherry Studio、LangChain / LangGraph 等沒有隸屬、授權或合作關係。OpenCode 2.6.7 僅作為 `code` 模板的能力參考基準；Cherry Studio 僅作為 UI 互動與資訊架構的參考對象；freestudio 的程式碼、介面、圖示與文件均為自有實作。能力差異以儲存庫根目錄 `COMPAT.md` 為準。
 
@@ -290,7 +290,7 @@ pnpm test:e2e
 
 ## 路線圖
 
-- **已完成**：v0.1 核心流程（Web + Electron GUI、Python runtime、預設 `code` 模板）；儲存安全/同步備份/排程任務/Agent 匯入匯出；`0.2.2` 完成 P1 能力對齊、設定頁整合、GitHub 圖示與打包後 Chromium 宿主修復；Spec Kit SDD 官方命令適配與四套模板 System Prompt `1.3.0` 更新
+- **已完成**：v0.1 核心流程（Web + Electron GUI、Python runtime、預設 `code` 模板）；儲存安全/同步備份/排程任務/Agent 匯入匯出；`0.3.0` 完成 P1 能力對齊、設定頁整合、GitHub 圖示與打包後 Chromium 宿主修復；Spec Kit SDD 官方命令適配與四套模板 System Prompt `1.3.0` 更新
 - **後續里程碑**：CLI 官方用戶端、直向優先行動端響應式 PWA、VSCode WebView 瘦用戶端、完整 16 語言 README、中英文使用者文件、主題與國際化完善、Windows/macOS/Linux 三平台發布驗收
 - **暫不做（P2）**：Code Mode、外掛市集/外掛 runtime、圖片/影片生成、企業託管策略、完整遠端配對/Console
 

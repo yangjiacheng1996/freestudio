@@ -8,7 +8,7 @@
 
 [简体中文](README.md) · [繁體中文](README.zh-TW.md) · [English](README.en.md) · [日本語](README.ja.md) · **한국어** · [Deutsch](README.de.md) · [Français](README.fr.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · [Русский](README.ru.md) · [Polski](README.pl.md) · [Nederlands](README.nl.md) · [Svenska](README.sv.md) · [Türkçe](README.tr.md) · [العربية](README.ar.md) · [فارسی](README.fa.md)
 
-> **상태**: 현재 프리뷰 버전은 `0.2.2`(v1.0 아님)입니다. Web 및 Electron 데스크톱은 핵심 코딩 루프를 완료했으며, OpenCode 2.6.7 `code` 템플릿의 P1 기능 정렬을 마쳤고, 공식 Spec Kit 명령 기반 SDD 워크플로와 `1.3.0` 내장 템플릿 System Prompt를 지원합니다.
+> **상태**: 현재 프리뷰 버전은 `0.3.0`(v1.0 아님)입니다. Web 및 Electron 데스크톱은 핵심 코딩 루프를 완료했으며, OpenCode 2.6.7 `code` 템플릿의 P1 기능 정렬을 마쳤고, 공식 Spec Kit 명령 기반 SDD 워크플로와 `1.3.0` 내장 템플릿 System Prompt를 지원합니다.
 
 > **독립 구현 선언**: freestudio는 독립 오픈소스 프로젝트이며 OpenCode, Cherry Studio, LangChain / LangGraph 등과 소속, 라이선스 또는 협력 관계가 없습니다. OpenCode 2.6.7은 `code` 템플릿의 기능 참조 기준선으로만, Cherry Studio는 UI 상호작용 및 정보 아키텍처 참조 대상으로만 사용됩니다. freestudio의 코드, 인터페이스, 아이콘, 문서는 모두 자체 구현입니다. 기능 차이는 저장소 루트의 `COMPAT.md`를 기준으로 합니다.
 
@@ -290,7 +290,7 @@ pnpm test:e2e
 
 ## 로드맵
 
-- **완료**: v0.1 핵심 루프(Web + Electron GUI, Python runtime, 기본 `code` 템플릿); 저장 보안/동기화 백업/정기 작업/Agent 가져오기·내보내기; `0.2.2`에서 P1 기능 정렬, 설정 페이지 통합, GitHub 아이콘 및 패키징 후 Chromium 호스트 수정 완료; Spec Kit SDD 공식 명령 통합 및 네 가지 템플릿 System Prompt `1.3.0` 업데이트
+- **완료**: v0.1 핵심 루프(Web + Electron GUI, Python runtime, 기본 `code` 템플릿); 저장 보안/동기화 백업/정기 작업/Agent 가져오기·내보내기; `0.3.0`에서 P1 기능 정렬, 설정 페이지 통합, GitHub 아이콘 및 패키징 후 Chromium 호스트 수정 완료; Spec Kit SDD 공식 명령 통합 및 네 가지 템플릿 System Prompt `1.3.0` 업데이트
 - **이후 마일스톤**: CLI 공식 클라이언트, 세로 화면 우선 모바일 반응형 PWA, VSCode WebView 씬 클라이언트, 전체 16개 언어 README, 중국어/영어 사용자 문서, 테마 및 국제화 완성, Windows/macOS/Linux 3개 플랫폼 배포 검수
 - **보류(P2)**: Code Mode, 플러그인 마켓/플러그인 런타임, 이미지/비디오 생성, 기업 관리 정책, 전체 원격 페어링/Console
 

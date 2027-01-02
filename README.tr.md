@@ -8,7 +8,7 @@
 
 [简体中文](README.md) · [繁體中文](README.zh-TW.md) · [English](README.en.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · [Русский](README.ru.md) · [Polski](README.pl.md) · [Nederlands](README.nl.md) · [Svenska](README.sv.md) · **Türkçe** · [العربية](README.ar.md) · [فارسی](README.fa.md)
 
-> **Durum**: Mevcut önizleme sürümü `0.2.2` (v1.0 değil); Web ve Electron masaüstü istemcileri temel kodlama döngüsünü uçtan uca çalıştırdı, OpenCode 2.6.7 `code` şablonunun P1 yetenekleriyle uyumu tamamladı ve resmi Spec Kit komutlarına dayalı SDD iş akışını ve `1.3.0` yerleşik şablon System Prompt'unu destekliyor.
+> **Durum**: Mevcut önizleme sürümü `0.3.0` (v1.0 değil); Web ve Electron masaüstü istemcileri temel kodlama döngüsünü uçtan uca çalıştırdı, OpenCode 2.6.7 `code` şablonunun P1 yetenekleriyle uyumu tamamladı ve resmi Spec Kit komutlarına dayalı SDD iş akışını ve `1.3.0` yerleşik şablon System Prompt'unu destekliyor.
 
 > **Bağımsız uygulama beyanı**: freestudio bağımsız bir açık kaynak projesidir; OpenCode, Cherry Studio, LangChain / LangGraph vb. ile bağlı değildir, yetkilendirilmemiştir ve iş birliği içinde değildir. OpenCode 2.6.7 yalnızca `code` şablonu için yetenek referans temeli, Cherry Studio yalnızca UI etkileşimi ve bilgi mimarisi için referans nesnesidir; freestudio'nun kodu, arayüzü, simgeleri ve belgeleri kendi uygulamasıdır. Yetenek farkları depo kök dizinindeki `COMPAT.md` esas alınır.
 
@@ -290,7 +290,7 @@ pnpm test:e2e
 
 ## Yol haritası
 
-- **Tamamlandı**: v0.1 temel döngü (Web + Electron GUI, Python runtime, varsayılan `code` şablonu); depolama güvenliği/senkronizasyon yedekleme/zamanlanmış görevler/Agent içe-dışa aktarma; `0.2.2` P1 yetenek uyumu, ayarlar sayfası birleştirmesi, GitHub simgesi ve paketlenmiş Chromium ana bilgisayarı düzeltmesini tamamladı; Spec Kit SDD resmi komut uyarlaması ve dört şablonun System Prompt `1.3.0` güncellemesi
+- **Tamamlandı**: v0.1 temel döngü (Web + Electron GUI, Python runtime, varsayılan `code` şablonu); depolama güvenliği/senkronizasyon yedekleme/zamanlanmış görevler/Agent içe-dışa aktarma; `0.3.0` P1 yetenek uyumu, ayarlar sayfası birleştirmesi, GitHub simgesi ve paketlenmiş Chromium ana bilgisayarı düzeltmesini tamamladı; Spec Kit SDD resmi komut uyarlaması ve dört şablonun System Prompt `1.3.0` güncellemesi
 - **Sonraki kilometre taşları**: CLI resmi istemcisi, dikey ekran öncelikli mobil uyarlanabilir PWA, VSCode WebView ince istemcisi, eksiksiz 16 dilli README, Çince/İngilizce kullanıcı belgeleri, tema ve uluslararasılaştırma iyileştirmeleri, Windows/macOS/Linux üç platform sürüm kabulü
 - **Şimdilik yapılmayacaklar (P2)**: Code Mode, eklenti pazarı/eklenti çalışma zamanı, görsel/video üretimi, kurumsal yönetim politikası, eksiksiz uzaktan eşleştirme/Console
 

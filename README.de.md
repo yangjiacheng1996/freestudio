@@ -8,7 +8,7 @@
 
 [简体中文](README.md) · [繁體中文](README.zh-TW.md) · [English](README.en.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · **Deutsch** · [Français](README.fr.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · [Русский](README.ru.md) · [Polski](README.pl.md) · [Nederlands](README.nl.md) · [Svenska](README.sv.md) · [Türkçe](README.tr.md) · [العربية](README.ar.md) · [فارسی](README.fa.md)
 
-> **Status**: Die aktuelle Vorschauversion ist `0.2.2` (nicht v1.0); Web- und Electron-Desktop-Versionen decken die Kern-Coding-Schleife vollständig ab, sind bei den P1-Fähigkeiten des OpenCode-2.6.7-`code`-Templates ausgerichtet und unterstützen den SDD-Workflow auf Basis der offiziellen Spec-Kit-Befehle sowie den System Prompt der integrierten Templates `1.3.0`.
+> **Status**: Die aktuelle Vorschauversion ist `0.3.0` (nicht v1.0); Web- und Electron-Desktop-Versionen decken die Kern-Coding-Schleife vollständig ab, sind bei den P1-Fähigkeiten des OpenCode-2.6.7-`code`-Templates ausgerichtet und unterstützen den SDD-Workflow auf Basis der offiziellen Spec-Kit-Befehle sowie den System Prompt der integrierten Templates `1.3.0`.
 
 > **Unabhängigkeitserklärung**: freestudio ist ein unabhängiges Open-Source-Projekt und steht in keiner Zugehörigkeits-, Lizenz- oder Kooperationsbeziehung zu OpenCode, Cherry Studio, LangChain / LangGraph oder ähnlichen Projekten. OpenCode 2.6.7 dient lediglich als Referenzbasis für die Funktionen des `code`-Templates; Cherry Studio dient lediglich als Referenz für UI-Interaktion und Informationsarchitektur. Code, Oberfläche, Icons und Dokumentation von freestudio sind eigenständig implementiert. Maßgeblich für Funktionsunterschiede ist `COMPAT.md` im Repository-Stammverzeichnis.
 
@@ -290,7 +290,7 @@ pnpm test:e2e
 
 ## Roadmap
 
-- **Abgeschlossen**: v0.1 Kern-Coding-Schleife (Web + Electron GUI, Python-Runtime, Standard-`code`-Template); Speichersicherheit/Synchronisierungsbackup/geplante Aufgaben/Agent-Import und -Export; `0.2.2` schloss P1-Fähigkeitsanpassung, Integration der Einstellungsseite, GitHub-Icons und die Reparatur des Chromium-Hosts nach dem Packaging ab; Anpassung der offiziellen Spec-Kit-SDD-Befehle und Aktualisierung der System Prompts aller vier Templates auf `1.3.0`
+- **Abgeschlossen**: v0.1 Kern-Coding-Schleife (Web + Electron GUI, Python-Runtime, Standard-`code`-Template); Speichersicherheit/Synchronisierungsbackup/geplante Aufgaben/Agent-Import und -Export; `0.3.0` schloss P1-Fähigkeitsanpassung, Integration der Einstellungsseite, GitHub-Icons und die Reparatur des Chromium-Hosts nach dem Packaging ab; Anpassung der offiziellen Spec-Kit-SDD-Befehle und Aktualisierung der System Prompts aller vier Templates auf `1.3.0`
 - **Nächste Meilensteine**: offizieller CLI-Client, responsive mobile PWA mit Hochformat-Priorität, VSCode-WebView-Thin-Client, vollständige README in 16 Sprachen, chinesisch/englische Benutzerdokumentation, Themes und Internationalisierung, Release-Abnahme auf Windows/macOS/Linux
 - **Zurückgestellt (P2)**: Code Mode, Plugin-Markt/Plugin-Runtime, Bild-/Videogenerierung, Enterprise-Management-Richtlinien, vollständiges Remote-Pairing/Console
 

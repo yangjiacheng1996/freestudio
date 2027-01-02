@@ -8,7 +8,7 @@
 
 **简体中文** · [繁體中文](README.zh-TW.md) · [English](README.en.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · [Русский](README.ru.md) · [Polski](README.pl.md) · [Nederlands](README.nl.md) · [Svenska](README.sv.md) · [Türkçe](README.tr.md) · [العربية](README.ar.md) · [فارسی](README.fa.md)
 
-> **状态**：当前预览版本为 `0.2.2`（不是 v1.0）；Web 端与 Electron 桌面端已跑通核心编码闭环，完成对 OpenCode 2.6.7 `code` 模板 P1 能力的对齐，并支持基于官方 Spec Kit 命令的 SDD 工作流与 `1.3.0` 内置模板 System Prompt。
+> **状态**：当前预览版本为 `0.3.0`（不是 v1.0）；Web 端与 Electron 桌面端已跑通核心编码闭环，完成对 OpenCode 2.6.7 `code` 模板 P1 能力的对齐，并支持基于官方 Spec Kit 命令的 SDD 工作流与 `1.3.0` 内置模板 System Prompt。
 
 > **独立实现声明**：freestudio 是独立开源项目，与 OpenCode、Cherry Studio、LangChain / LangGraph 等没有从属、授权或合作关系。OpenCode 2.6.7 仅作为 `code` 模板的能力参考基线；Cherry Studio 仅作为 UI 交互与信息架构的参考对象；freestudio 的代码、界面、图标和文档均为自有实现。能力差异以仓库根目录 [`COMPAT.md`](COMPAT.md) 为准。
 
@@ -290,7 +290,7 @@ pnpm test:e2e
 
 ## 路线图
 
-- **已完成**：v0.1 核心闭环（Web + Electron GUI、Python runtime、默认 `code` 模板）；存储安全/同步备份/定时任务/Agent 导入导出；`0.2.2` 完成 P1 能力对齐、设置页整合、GitHub 图标与打包后 Chromium 宿主修复；Spec Kit SDD 官方命令适配与四套模板 System Prompt `1.3.0` 更新
+- **已完成**：v0.1 核心闭环（Web + Electron GUI、Python runtime、默认 `code` 模板）；存储安全/同步备份/定时任务/Agent 导入导出；`0.3.0` 完成 P1 能力对齐、设置页整合、GitHub 图标与打包后 Chromium 宿主修复；Spec Kit SDD 官方命令适配与四套模板 System Prompt `1.3.0` 更新
 - **后续里程碑**：CLI 官方客户端、竖屏优先移动端响应式 PWA、VSCode WebView 瘦客户端、完整 16 语言 README、中英文用户文档、主题与国际化完善、Windows/macOS/Linux 三平台发布验收
 - **暂不做（P2）**：Code Mode、插件市场/插件运行时、图片/视频生成、企业托管策略、完整远程配对/Console
 

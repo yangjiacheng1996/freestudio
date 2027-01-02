@@ -566,7 +566,7 @@ def test_mcp_server(config: dict[str, Any]) -> dict[str, Any]:
         adapter = MCPToolAdapter(
             transport=transport,
             name_prefix=f"{config.get('name', 'mcp')}_",
-            client_info={"name": "freestudio", "version": "0.2.2"},
+            client_info={"name": "freestudio", "version": "0.3.0"},
         )
         timeout = float(config.get("timeout", 30))
         holder: dict[str, Any] = {}
@@ -621,7 +621,7 @@ def build_mcp_tools(
             adapter = MCPToolAdapter(
                 transport=transport,
                 name_prefix=f"{server_name}_",
-                client_info={"name": "freestudio", "version": "0.2.2"},
+                client_info={"name": "freestudio", "version": "0.3.0"},
             )
             server_tools = adapter.tools()
             for tool in server_tools:
