@@ -8,7 +8,7 @@
 
 [简体中文](README.md) · [繁體中文](README.zh-TW.md) · [English](README.en.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Deutsch](README.de.md) · **Français** · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · [Русский](README.ru.md) · [Polski](README.pl.md) · [Nederlands](README.nl.md) · [Svenska](README.sv.md) · [Türkçe](README.tr.md) · [العربية](README.ar.md) · [فارسی](README.fa.md)
 
-> **État** : la version d'aperçu actuelle est `0.2.1` (et non v1.0) ; les versions Web et Electron de bureau couvrent de bout en bout la boucle de codage essentielle, achèvent l'alignement sur les capacités P1 du template `code` d'OpenCode 2.6.7, et prennent en charge le workflow SDD basé sur les commandes officielles Spec Kit ainsi que le System Prompt des templates intégrés `1.3.0`.
+> **État** : la version d'aperçu actuelle est `0.2.2` (et non v1.0) ; les versions Web et Electron de bureau couvrent de bout en bout la boucle de codage essentielle, achèvent l'alignement sur les capacités P1 du template `code` d'OpenCode 2.6.7, et prennent en charge le workflow SDD basé sur les commandes officielles Spec Kit ainsi que le System Prompt des templates intégrés `1.3.0`.
 
 > **Déclaration d'implémentation indépendante** : freestudio est un projet open source indépendant, sans lien d'affiliation, de licence ou de coopération avec OpenCode, Cherry Studio, LangChain / LangGraph ou d'autres projets similaires. OpenCode 2.6.7 sert uniquement de base de référence pour les capacités du template `code` ; Cherry Studio sert uniquement de référence pour l'interaction UI et l'architecture de l'information. Le code, l'interface, les icônes et la documentation de freestudio sont tous des implémentations originales. Les différences de capacités font foi dans `COMPAT.md` à la racine du dépôt.
 
@@ -289,7 +289,7 @@ pnpm test:e2e
 
 ## Feuille de route
 
-- **Terminé** : boucle essentielle v0.1 (Web + Electron GUI, runtime Python, template `code` par défaut) ; sécurité du stockage/sauvegarde synchronisée/tâches planifiées/import-export d'agents ; `0.2.1` achève l'alignement des capacités P1, l'intégration de la page de paramètres, les icônes GitHub et la correction de l'hôte Chromium après empaquetage ; adaptation des commandes officielles Spec Kit SDD et mise à jour des System Prompts des quatre templates en `1.3.0`
+- **Terminé** : boucle essentielle v0.1 (Web + Electron GUI, runtime Python, template `code` par défaut) ; sécurité du stockage/sauvegarde synchronisée/tâches planifiées/import-export d'agents ; `0.2.2` achève l'alignement des capacités P1, l'intégration de la page de paramètres, les icônes GitHub et la correction de l'hôte Chromium après empaquetage ; adaptation des commandes officielles Spec Kit SDD et mise à jour des System Prompts des quatre templates en `1.3.0`
 - **Jalons suivants** : client CLI officiel, PWA mobile responsive priorisant le portrait, client léger VSCode WebView, README complets en 16 langues, documentation utilisateur chinois/anglais, thèmes et internationalisation, acceptation des versions Windows/macOS/Linux
 - **Reporté (P2)** : Code Mode, marché d'extensions/runtime d'extensions, génération d'images/vidéos, politiques de gestion d'entreprise, appairage distant complet/Console
 

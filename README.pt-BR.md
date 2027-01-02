@@ -8,7 +8,7 @@
 
 [简体中文](README.md) · [繁體中文](README.zh-TW.md) · [English](README.en.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [Español](README.es.md) · **Português (Brasil)** · [Русский](README.ru.md) · [Polski](README.pl.md) · [Nederlands](README.nl.md) · [Svenska](README.sv.md) · [Türkçe](README.tr.md) · [العربية](README.ar.md) · [فارسی](README.fa.md)
 
-> **Status**: a versão de visualização atual é `0.2.1` (não é v1.0); o cliente Web e o aplicativo de desktop Electron já completam o ciclo central de codificação, alinham as capacidades P1 do template `code` do OpenCode 2.6.7 e oferecem suporte ao fluxo de trabalho SDD baseado nos comandos oficiais do Spec Kit e ao System Prompt dos templates integrados `1.3.0`.
+> **Status**: a versão de visualização atual é `0.2.2` (não é v1.0); o cliente Web e o aplicativo de desktop Electron já completam o ciclo central de codificação, alinham as capacidades P1 do template `code` do OpenCode 2.6.7 e oferecem suporte ao fluxo de trabalho SDD baseado nos comandos oficiais do Spec Kit e ao System Prompt dos templates integrados `1.3.0`.
 
 > **Declaração de implementação independente**: o freestudio é um projeto de código aberto independente, sem subordinação, autorização ou parceria com OpenCode, Cherry Studio, LangChain / LangGraph, etc. O OpenCode 2.6.7 é usado apenas como referência de linha de base de capacidades do template `code`; o Cherry Studio serve apenas como referência de interação de UI e arquitetura de informação; o código, a interface, os ícones e a documentação do freestudio são de implementação própria. As diferenças de capacidade são regidas pelo `COMPAT.md` na raiz do repositório.
 
@@ -289,7 +289,7 @@ pnpm test:e2e
 
 ## Roteiro
 
-- **Concluído**: ciclo central v0.1 (Web + Electron GUI, runtime Python, template `code` padrão); segurança do armazenamento/sincronização e backup/tarefas agendadas/importação e exportação de Agent; `0.2.1` conclui o alinhamento de capacidades P1, a integração da página de configurações, o ícone do GitHub e a correção do host Chromium empacotado; adaptação dos comandos oficiais do Spec Kit SDD e atualização do System Prompt dos quatro templates para `1.3.0`
+- **Concluído**: ciclo central v0.1 (Web + Electron GUI, runtime Python, template `code` padrão); segurança do armazenamento/sincronização e backup/tarefas agendadas/importação e exportação de Agent; `0.2.2` conclui o alinhamento de capacidades P1, a integração da página de configurações, o ícone do GitHub e a correção do host Chromium empacotado; adaptação dos comandos oficiais do Spec Kit SDD e atualização do System Prompt dos quatro templates para `1.3.0`
 - **Marcos posteriores**: cliente oficial CLI, PWA responsivo móvel com prioridade vertical, cliente leve VSCode WebView, README completo em 16 idiomas, documentação do usuário em chinês e inglês, aprimoramento de temas e internacionalização, aceitação de lançamento nas três plataformas Windows/macOS/Linux
 - **Ainda não será feito (P2)**: Code Mode, marketplace/runtime de plugins, geração de imagens/vídeo, políticas gerenciadas empresariais, pareamento remoto/Console completo
 
