@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>freestudio 浏览器</title>
+    <style>
+      body { width: 520px; min-height: 240px; margin: 0; padding: 12px; font-family: sans-serif; color: #1f2937; }
+      h1 { font-size: 16px; margin: 0 0 10px; }
+      label { display: block; margin-top: 8px; font-size: 12px; color: #64748b; }
+      select, input { width: 100%; padding: 6px; margin-top: 4px; box-sizing: border-box; }
+      .url-row { display: flex; gap: 6px; align-items: end; }
+      .url-row input { flex: 1; }
+      .url-row button { margin: 4px 0 0; white-space: nowrap; }
+      button { margin: 8px 4px 8px 0; padding: 6px 10px; cursor: pointer; }
+      pre { max-height: 220px; overflow: auto; white-space: pre-wrap; font-size: 12px; background: #f8fafc; padding: 8px; }
+      img { display: block; max-width: 100%; max-height: 260px; margin-top: 8px; }
+      #status { color: #64748b; font-size: 12px; margin-top: 8px; }
+    </style>
+  </head>
+  <body>
+    <h1>freestudio 浏览器</h1>
+    <label for="sessions">会话</label>
+    <select id="sessions" aria-label="浏览器会话"></select>
+    <label for="tabs">此会话的标签</label>
+    <select id="tabs" aria-label="浏览器标签"></select>
+    <label for="url">打开 URL（仅允许 origins）</label>
+    <div class="url-row">
+      <input id="url" type="url" placeholder="http://localhost:5173/" />
+      <button id="open" type="button">打开</button>
+    </div>
+    <div>
+      <button id="snapshot" type="button">刷新快照</button>
+      <button id="screenshot" type="button">截图</button>
+    </div>
+    <div id="status" role="status"></div>
+    <pre id="snapshot"></pre>
+    <img id="screenshot" alt="当前标签截图" hidden />
+    <script src="popup.js"></script>
+  </body>
+</html>

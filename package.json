@@ -1,6 +1,6 @@
 {
   "name": "freestudio",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "packageManager": "pnpm@12.30.1",
   "engines": {
@@ -11,11 +11,15 @@
     "build": "turbo build",
     "lint": "turbo lint",
     "typecheck": "turbo typecheck",
+    "typecheck:e2e": "tsc -p tsconfig.e2e.json",
+    "lint:e2e": "oxlint --deny-warnings playwright.config.ts tests/e2e",
     "test": "turbo test",
+    "test:e2e": "playwright test",
     "format": "oxfmt --check .",
     "format:write": "oxfmt --write ."
   },
   "devDependencies": {
+    "@playwright/test": "1.66.1",
     "oxfmt": "^0.84.0",
     "oxlint": "^1.99.0",
     "turbo": "^2.11.17",

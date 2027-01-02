@@ -1,12 +1,31 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
+
 import fs from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 
-import { app, BrowserWindow, ipcMain, shell } from "electron";
+import {
+  app,
+  BrowserWindow,
+  clipboard,
+  dialog,
+  ipcMain,
+  Menu,
+  Notification,
+  screen,
+  shell,
+  type OpenDialogOptions,
+} from "electron";
+
+import { BrowserHost, createBrowserHostServer } from "./browser_host";
+import {
+  ScheduleNotificationListener,
+  notificationForEvent,
+} from "./schedule_notifications";
+import { loadWindowState, saveWindowState } from "./window_state";
 
 const RUNTIME_HOST = "127.0.0.1";
 const DEFAULT_RUNTIME_PORT = 20001;
@@ -23,7 +42,32 @@ let connectionPromise: Promise<RuntimeConnection> | null = null;
 let bridgeServer: http.Server | null = null;
 let bridgePort = 0;
 const bridgeToken = randomBytes(32).toString("hex");
-let agentBrowserWindow: BrowserWindow | null = null;
+const scheduleNotifications = new ScheduleNotificationListener((event) => {
+  const text = notificationForEvent(event);
+  if (!text || !Notification.isSupported()) {
+    return;
+  }
+  try {
+    new Notification(text).show();
+  } catch {
+    console.error("Failed to show schedule notification");
+  }
+});
+let notificationConnectionKey: string | null = null;
+
+function activateScheduleNotifications(connection: RuntimeConnection): void {
+  const key = `${connection.baseUrl}/${connection.instanceId}`;
+  if (key === notificationConnectionKey) {
+    return;
+  }
+  notificationConnectionKey = key;
+  scheduleNotifications.start(connection);
+}
+
+Menu.setApplicationMenu(null);
+
+const BROWSER_HOST_FLAG = "--freestudio-browser-host";
+const browserHost = new BrowserHost();
 
 function projectRoot(): string {
   return path.resolve(__dirname, "../../..");
@@ -134,6 +178,13 @@ async function tryExistingConnection(): Promise<RuntimeConnection | null> {
   }
 }
 
+function browserHostEntry(): string {
+  if (app.isPackaged) {
+    return BROWSER_HOST_FLAG;
+  }
+  return path.join(__dirname, "browser_host_main.js");
+}
+
 function startRuntimeProcess(): void {
   if (runtimeProcess && runtimeProcess.exitCode === null) {
     return;
@@ -155,6 +206,8 @@ function startRuntimeProcess(): void {
       env: {
         ...process.env,
         PYTHONUNBUFFERED: "1",
+        FREESTUDIO_ELECTRON_BIN: process.execPath,
+        FREESTUDIO_BROWSER_HOST_ENTRY: browserHostEntry(),
         ...(bridgePort > 0
           ? {
               FREESTUDIO_BRIDGE_URL: `http://127.0.0.1:${bridgePort}`,
@@ -174,6 +227,7 @@ function startRuntimeProcess(): void {
   child.on("exit", () => {
     if (runtimeProcess === child) {
       runtimeProcess = null;
+      connectionPromise = null;
     }
   });
   runtimeProcess = child;
@@ -184,14 +238,14 @@ function sleep(ms: number): Promise<void> {
 }
 
 async function ensureRuntimeConnection(): Promise<RuntimeConnection> {
+  const existing = await tryExistingConnection();
+  if (existing) {
+    return existing;
+  }
   if (connectionPromise) {
     return connectionPromise;
   }
   connectionPromise = (async () => {
-    const existing = await tryExistingConnection();
-    if (existing) {
-      return existing;
-    }
     startRuntimeProcess();
     for (let attempt = 0; attempt < 40; attempt += 1) {
       await sleep(500);
@@ -214,230 +268,15 @@ async function ensureRuntimeConnection(): Promise<RuntimeConnection> {
   })();
   try {
     return await connectionPromise;
-  } catch (error) {
+  } finally {
+    // Only share an in-flight startup attempt. A resolved connection may be
+    // stale after a storage migration has restarted the runtime child.
     connectionPromise = null;
-    throw error;
-  }
-}
-
-function ensureAgentBrowserWindow(): BrowserWindow {
-  if (agentBrowserWindow && !agentBrowserWindow.isDestroyed()) {
-    return agentBrowserWindow;
-  }
-  const window = new BrowserWindow({
-    width: 1100,
-    height: 800,
-    title: "freestudio 浏览器",
-    webPreferences: {
-      contextIsolation: true,
-      sandbox: true,
-      nodeIntegration: false,
-      webviewTag: false,
-      partition: "persist:freestudio-agent-browser",
-    },
-  });
-  window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-  window.webContents.on("will-navigate", (event, url) => {
-    if (url !== "about:blank" && !/^https?:/i.test(url)) {
-      event.preventDefault();
-    }
-  });
-  window.on("closed", () => {
-    agentBrowserWindow = null;
-  });
-  void window.loadURL("about:blank");
-  agentBrowserWindow = window;
-  return window;
-}
-
-function stringParam(params: Record<string, unknown>, key: string): string {
-  const value = params[key];
-  if (typeof value !== "string" || !value) {
-    throw new Error(`missing or invalid parameter: ${key}`);
-  }
-  return value;
-}
-
-async function loadBrowserUrl(window: BrowserWindow, url: string): Promise<void> {
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    throw new Error("invalid URL");
-  }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new Error("only http/https URLs are allowed");
-  }
-  await window.webContents.loadURL(parsed.toString());
-}
-
-async function browserSnapshot(window: BrowserWindow): Promise<unknown> {
-  const script = String.raw`(() => {
-    const text = (document.body && document.body.innerText ? document.body.innerText : "").slice(0, 20000);
-    const elements = [];
-    const nodes = document.querySelectorAll("a,button,input,textarea,select,[role='button']");
-    let ref = 1;
-    for (const node of nodes) {
-      if (elements.length >= 200) break;
-      const el = node;
-      const rect = el.getBoundingClientRect();
-      if (rect.width === 0 && rect.height === 0) continue;
-      const marker = String(ref++);
-      el.setAttribute("data-freestudio-ref", marker);
-      let label = "";
-      if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) {
-        label = el.value || el.getAttribute("placeholder") || el.getAttribute("aria-label") || "";
-      } else {
-        label = el.innerText || el.getAttribute("aria-label") || "";
-      }
-      elements.push({
-        ref: marker,
-        selector: '[data-freestudio-ref="' + marker + '"]',
-        tag: el.tagName.toLowerCase(),
-        type: el.getAttribute("type") || "",
-        text: String(label).replace(/\s+/g, " ").trim().slice(0, 160),
-      });
-    }
-    return { url: location.href, title: document.title, text, elements };
-  })()`;
-  return window.webContents.executeJavaScript(script, true);
-}
-
-async function handleBrowserAction(
-  action: string,
-  params: Record<string, unknown>,
-): Promise<unknown> {
-  const window = ensureAgentBrowserWindow();
-  switch (action) {
-    case "open": {
-      const url = stringParam(params, "url");
-      await loadBrowserUrl(window, url);
-      window.show();
-      window.focus();
-      return { url: window.webContents.getURL(), title: window.webContents.getTitle() };
-    }
-    case "snapshot":
-      return browserSnapshot(window);
-    case "click": {
-      const selector = stringParam(params, "selector");
-      await window.webContents.executeJavaScript(
-        `(() => {
-          const el = document.querySelector(${JSON.stringify(selector)});
-          if (!el) throw new Error("element not found");
-          el.scrollIntoView({ block: "center" });
-          if (typeof el.click === "function") el.click();
-          else el.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-          return true;
-        })()`,
-        true,
-      );
-      return { clicked: true, selector };
-    }
-    case "type": {
-      const selector = stringParam(params, "selector");
-      const text = typeof params["text"] === "string" ? params["text"] : "";
-      const submit = params["submit"] === true;
-      await window.webContents.executeJavaScript(
-        `(() => {
-          const el = document.querySelector(${JSON.stringify(selector)});
-          if (!el) throw new Error("element not found");
-          if ("focus" in el) el.focus();
-          if ("value" in el) el.value = ${JSON.stringify(text)};
-          else el.textContent = ${JSON.stringify(text)};
-          el.dispatchEvent(new Event("input", { bubbles: true }));
-          el.dispatchEvent(new Event("change", { bubbles: true }));
-          if (${submit ? "true" : "false"}) {
-            if (el.form && typeof el.form.requestSubmit === "function") el.form.requestSubmit();
-            else el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-          }
-          return true;
-        })()`,
-        true,
-      );
-      return { typed: true, selector };
-    }
-    case "scroll": {
-      const deltaY = typeof params["delta_y"] === "number" ? params["delta_y"] : 600;
-      await window.webContents.executeJavaScript(`window.scrollBy(0, ${Math.trunc(deltaY)})`, true);
-      return { scrolled: deltaY };
-    }
-    case "screenshot": {
-      const image = await window.webContents.capturePage();
-      return { png_base64: image.toPNG().toString("base64") };
-    }
-    case "fetch": {
-      const url = stringParam(params, "url");
-      await loadBrowserUrl(window, url);
-      return browserSnapshot(window);
-    }
-    case "search": {
-      const query = stringParam(params, "query");
-      const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`;
-      await loadBrowserUrl(window, url);
-      return browserSnapshot(window);
-    }
-    default:
-      throw new Error(`unsupported browser action: ${action}`);
-  }
-}
-
-function sendJson(response: http.ServerResponse, statusCode: number, payload: unknown): void {
-  const body = JSON.stringify(payload);
-  response.statusCode = statusCode;
-  response.setHeader("Content-Type", "application/json; charset=utf-8");
-  response.setHeader("Content-Length", Buffer.byteLength(body));
-  response.end(body);
-}
-
-async function handleBridgeRequest(
-  request: http.IncomingMessage,
-  response: http.ServerResponse,
-): Promise<void> {
-  if (request.method !== "POST" || request.url !== "/command") {
-    sendJson(response, 404, { ok: false, error: "not found" });
-    return;
-  }
-  if (request.headers.authorization !== `Bearer ${bridgeToken}`) {
-    sendJson(response, 401, { ok: false, error: "unauthorized" });
-    return;
-  }
-  const chunks: Buffer[] = [];
-  let total = 0;
-  for await (const chunk of request) {
-    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    total += buffer.length;
-    if (total > 2 * 1024 * 1024) {
-      sendJson(response, 413, { ok: false, error: "request too large" });
-      return;
-    }
-    chunks.push(buffer);
-  }
-  try {
-    const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
-      action?: unknown;
-      params?: unknown;
-    };
-    if (typeof body.action !== "string") {
-      throw new Error("missing action");
-    }
-    const params =
-      body.params && typeof body.params === "object" && !Array.isArray(body.params)
-        ? (body.params as Record<string, unknown>)
-        : {};
-    const result = await handleBrowserAction(body.action, params);
-    sendJson(response, 200, { ok: true, result });
-  } catch (error) {
-    sendJson(response, 400, {
-      ok: false,
-      error: error instanceof Error ? error.message : String(error),
-    });
   }
 }
 
 async function startBrowserBridge(): Promise<void> {
-  const server = http.createServer((request, response) => {
-    void handleBridgeRequest(request, response);
-  });
+  const server = createBrowserHostServer(browserHost, bridgeToken);
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(0, "127.0.0.1", () => resolve());
@@ -447,9 +286,21 @@ async function startBrowserBridge(): Promise<void> {
 }
 
 function createWindow(): void {
+  const statePath = path.join(app.getPath("userData"), "window-state.json");
+  const state = loadWindowState(statePath);
+  const display = screen.getDisplayMatching({
+    x: state.x ?? 0,
+    y: state.y ?? 0,
+    width: state.width,
+    height: state.height,
+  });
+  const bounds = display.bounds;
   const window = new BrowserWindow({
-    width: 1280,
-    height: 800,
+    width: state.width,
+    height: state.height,
+    x: state.x ?? bounds.x + Math.floor((bounds.width - state.width) / 2),
+    y: state.y ?? bounds.y + Math.floor((bounds.height - state.height) / 2),
+    autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
@@ -457,6 +308,40 @@ function createWindow(): void {
       nodeIntegration: false,
       webviewTag: false,
     },
+  });
+  if (state.maximized) {
+    window.maximize();
+  }
+  window.removeMenu();
+
+  const persistState = (): void => {
+    try {
+      const [width, height] = window.getSize();
+      const [x, y] = window.getPosition();
+      if (width === undefined || height === undefined || x === undefined || y === undefined) {
+        return;
+      }
+      saveWindowState(statePath, { width, height, x, y, maximized: window.isMaximized() });
+    } catch {
+      console.error("Failed to save window state");
+    }
+  };
+  let saveTimer: NodeJS.Timeout | null = null;
+  const scheduleSave = (): void => {
+    if (saveTimer) {
+      clearTimeout(saveTimer);
+    }
+    saveTimer = setTimeout(persistState, 100);
+  };
+  window.on("resize", scheduleSave);
+  window.on("move", scheduleSave);
+  window.on("maximize", scheduleSave);
+  window.on("unmaximize", scheduleSave);
+  window.on("close", persistState);
+  window.on("closed", () => {
+    if (saveTimer) {
+      clearTimeout(saveTimer);
+    }
   });
 
   window.webContents.setWindowOpenHandler(({ url }) => {
@@ -467,35 +352,134 @@ function createWindow(): void {
   void window.loadFile(path.join(__dirname, "web", "index.html"));
 }
 
-void app.whenReady().then(async () => {
-  await startBrowserBridge().catch((error) => {
-    console.error("Failed to start browser bridge", error);
+function runBrowserHostHelper(): void {
+  const token = process.env.FREESTUDIO_BROWSER_HOST_TOKEN || "";
+  const readyPath = process.env.FREESTUDIO_BROWSER_HOST_READY || "";
+  if (!token) {
+    throw new Error("FREESTUDIO_BROWSER_HOST_TOKEN is required");
+  }
+  browserHost.registerControllerIpc();
+  const server = createBrowserHostServer(browserHost, token);
+  void app
+    .whenReady()
+    .then(async () => {
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(0, "127.0.0.1", () => resolve());
+      });
+      if (readyPath) {
+        const address = server.address();
+        if (address && typeof address === "object") {
+          fs.writeFileSync(readyPath, JSON.stringify({ port: address.port }), "utf8");
+        }
+      }
+    })
+    .catch((error) => {
+      console.error("Failed to start Electron browser host", error);
+      app.quit();
+    });
+  app.on("before-quit", () => {
+    browserHost.close();
+    server.close();
   });
-  ipcMain.handle("freestudio:get-connection", () => ensureRuntimeConnection());
-  ipcMain.handle("freestudio:open-browser", () => {
-    const window = ensureAgentBrowserWindow();
-    window.show();
-    window.focus();
-    return true;
-  });
-  createWindow();
-
-  app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      createWindow();
+  app.on("window-all-closed", () => {
+    if (process.platform !== "darwin") {
+      app.quit();
     }
   });
-});
+  process.on("SIGTERM", () => app.quit());
+}
 
-app.on("before-quit", () => {
-  bridgeServer?.close();
-  if (runtimeProcess && runtimeProcess.exitCode === null) {
-    runtimeProcess.kill();
-  }
-});
+if (process.argv.includes(BROWSER_HOST_FLAG)) {
+  // Packaged Electron executables ignore a JS entry argument, so the main
+  // process doubles as the browser-host helper when launched with this flag.
+  runBrowserHostHelper();
+} else {
+  browserHost.registerControllerIpc();
+  void app.whenReady().then(async () => {
+    await startBrowserBridge().catch((error) => {
+      console.error("Failed to start browser bridge", error);
+    });
+    void ensureRuntimeConnection()
+      .then(activateScheduleNotifications)
+      .catch(() => console.error("Failed to start schedule notifications"));
+    ipcMain.handle("freestudio:get-connection", async () => {
+      const connection = await ensureRuntimeConnection();
+      activateScheduleNotifications(connection);
+      return connection;
+    });
+    ipcMain.handle("freestudio:open-browser", () => {
+      browserHost.ensure("default");
+      return true;
+    });
+    ipcMain.handle("freestudio:write-clipboard", (_event, text: unknown) => {
+      if (typeof text !== "string") {
+        return false;
+      }
+      clipboard.writeText(text);
+      return true;
+    });
+    ipcMain.handle("freestudio:select-directory", async () => {
+      const parent = BrowserWindow.getFocusedWindow();
+      const options: OpenDialogOptions = {
+        title: "选择工作区目录",
+        properties: ["openDirectory", "createDirectory"],
+      };
+      const result = parent
+        ? await dialog.showOpenDialog(parent, options)
+        : await dialog.showOpenDialog(options);
+      if (result.canceled || result.filePaths.length === 0) {
+        return null;
+      }
+      return result.filePaths[0] ?? null;
+    });
+    ipcMain.handle("freestudio:open-directory", async (_event, target: unknown) => {
+      if (typeof target !== "string" || !target.trim()) {
+        return false;
+      }
+      const directory = path.resolve(target);
+      try {
+        const stat = await fs.promises.stat(directory);
+        if (!stat.isDirectory()) {
+          return false;
+        }
+        return (await shell.openPath(directory)) === "";
+      } catch {
+        return false;
+      }
+    });
+    createWindow();
 
-app.on("window-all-closed", () => {
-  if (process.platform !== "darwin") {
-    app.quit();
-  }
-});
+    app.on("activate", () => {
+      if (BrowserWindow.getAllWindows().length === 0) {
+        createWindow();
+      }
+    });
+  });
+
+  app.on("before-quit", () => {
+    notificationConnectionKey = null;
+    scheduleNotifications.stop();
+    browserHost.close();
+    bridgeServer?.close();
+    const childToStop = runtimeProcess;
+    if (childToStop && childToStop.exitCode === null) {
+      if (process.platform === "win32" && childToStop.pid) {
+        // The runtime supervisor owns a child process. taskkill /T prevents an
+        // orphaned runtime child when the Electron parent is forcibly terminated.
+        const killer = spawn("taskkill", ["/pid", String(childToStop.pid), "/T", "/F"], {
+          stdio: "ignore",
+        });
+        killer.on("error", () => childToStop.kill());
+      } else {
+        childToStop.kill();
+      }
+    }
+  });
+
+  app.on("window-all-closed", () => {
+    if (process.platform !== "darwin") {
+      app.quit();
+    }
+  });
+}

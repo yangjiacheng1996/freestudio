@@ -104,8 +104,11 @@
 | agent_id | TEXT FK | 所属 Agent |
 | workspace_id | TEXT FK NULL | 当前工作区（默认/外部） |
 | title | TEXT | 会话标题 |
-| status | TEXT | `idle` / `running` / `interrupted` / `error` |
-| parent_session_id | TEXT NULL | Sub Agent 派生关系 |
+| status | TEXT | `idle` / `running` / `waiting_input` / `error` |
+| parent_session_id | TEXT NULL | Sub Agent 派生关系（顶层会话为 NULL） |
+| subagent_type | TEXT NULL | 子会话的 Sub Agent 类型（`general` / `explore` / 自定义） |
+| parent_tool_call_id | TEXT NULL | 派生该子会话的父会话 `subagent` 工具调用 ID |
+| model_pk | TEXT NULL | 子会话继承/覆盖的模型 pk（顶层会话可为空） |
 | last_seq | INTEGER | 事件序号游标 |
 | created_at / updated_at | TEXT | 时间 |
 
@@ -156,8 +159,13 @@
 | message_id | TEXT NULL | 触发工具调用的 assistant 消息 |
 | tool_name | TEXT | 工具名 |
 | args_json | TEXT | 参数 |
-| risk_level | TEXT | read/write/high |
-| approval_mode | TEXT | strict/smart/loose（记录执行时策略） |
+| permission_action | TEXT NULL | 权限判定动作（read/write/delete/move/shell/...，schemaVersion 4 新增） |
+| permission_resources_json | TEXT NULL | 权限判定资源 JSON 数组（schemaVersion 4 新增） |
+| permission_effect | TEXT NULL | allow/ask/deny 最终效果（schemaVersion 4 新增） |
+| permission_source | TEXT NULL | rule/guardrail/default/irreversible/human 等来源（schemaVersion 4 新增） |
+| permission_reason | TEXT NULL | 判定原因（schemaVersion 4 新增） |
+| risk_level | TEXT | 旧版静态风险列（已废弃，仅保留兼容旧库，不参与判定） |
+| approval_mode | TEXT | 旧版模式列（已废弃，仅保留兼容旧库，不参与判定） |
 | status | TEXT | pending/awaiting_approval/running/completed/failed/rejected/cancelled |
 | result_json | TEXT | 结果与渲染契约 |
 | started_at / finished_at | TEXT | 时间 |
@@ -175,14 +183,38 @@
 | status | TEXT | pending/resolved/cancelled |
 | created_at / resolved_at | TEXT | 时间 |
 
-### 2.13 `schedules`（后续模块，v0.1 不启用）
-- 仅允许 `agent_id` 外键关联 `agents.type = 'main'`。
-- 字段规划：id、agent_id、cron（五段式）、timezone、prompt、enabled、next_run_at、last_run_at、last_status、created_at/updated_at。
-- 数据模型与约束先预留，API/调度在后续里程碑实现。
+### 2.12a `subagent_reports`（schemaVersion 3）
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| id | TEXT PK | 回报 ID |
+| parent_session_id | TEXT FK | 父会话（`ON DELETE CASCADE`） |
+| child_session_id | TEXT | 子会话 ID |
+| parent_run_id | TEXT NULL | 触发子任务/续接的父 run ID |
+| tool_call_id | TEXT NULL | 父会话 `subagent` 工具调用 ID |
+| agent | TEXT | 子 Agent 类型 |
+| description | TEXT | 子任务标签 |
+| body | TEXT | 子会话最终文本/错误/取消说明 |
+| state | TEXT | `completed` / `failed` / `cancelled` |
+| status | TEXT | `pending` / `delivered` / `discarded` |
+| message_id | TEXT NULL | 投递到父会话的 `subagent_result` 消息 ID |
+| created_at / delivered_at | TEXT | 创建/投递时间 |
 
-### 2.14 记忆/笔记表（后续模块）
-- 后续按 `three_level_memory.md` 增加 `knowledge_bases`、`documents`、`chunks`、`embeddings`、`store_items`、FTS5 虚表等；
-- v0.1 仅预留迁移空间，不提前实现。
+父会话仅在空闲且无待处理交互/暂存回滚时投递 pending 回报并自动续跑；子会话独立运行但继承父 Agent 的权限预设/规则，其审批与提问交互统一路由到根主会话的 `interactions` 行（请求 metadata 携带 `origin_session_id` 等来源信息），`sessions` 中 `parent_session_id` 形成派生树，删除父会话时级联删除子会话。数据库 `schemaVersion` 由 2 升至 3。
+
+### 2.12b 权限模型与 schemaVersion 4 变更
+- `agents/<id>/agent.json` 的权限配置改为 `permission: {preset: "standard"|"strict", rules: [{action, resource, effect}]}`；旧 `tool_permission`（mode/risk_levels/remember_choices）仅作迁移读取，不再写入。
+- `tool_calls` 新增 `permission_action`、`permission_resources_json`、`permission_effect`、`permission_source`、`permission_reason` 五列（`schemaVersion` 3→4），替代原静态 `risk_level`/`approval_mode` 语义；旧列保留兼容既有数据库。
+- `interactions.request_json.metadata` 对子会话上报的交互增加 `origin_session_id` / `origin_subagent_type` / `origin_subagent_title`；`events` 新增 `tool_permission.decision` 与 `interaction.routed` 审计事件。
+
+### 2.13 `schedules`（SCH-01/SCH-02，schemaVersion 8）
+- 仅允许 `agent_id` 外键关联 `agents.type = 'main'`，并必须显式指定属于同一 main Agent 的主会话 `session_id`；insert/update trigger 在数据库层强制执行，Sub Agent 及其会话禁止定时任务。
+- SCH-01 字段：id、agent_id、session_id、cron（五段式）、timezone、prompt、enabled、next_run_at、last_run_at、last_status、created_at/updated_at。
+- SCH-02 增加：running、missed、overlap_mode（skip/queue）、retry_count、consecutive_failures、last_error、last_error_code、last_run_id，并增加 due 查询索引；运行中禁止修改四元组或删除任务。
+- SCH-02 提供 runtime 实际调度、missed 补跑/跳过、有限重试、连续失败暂停与会话内通知。
+
+### 2.14 记忆/笔记表（已取消）
+- 当前项目不实现 RAG 知识库、向量检索或笔记表，不引入 `knowledge_bases`、`documents`、`chunks`、`embeddings` 或 FTS5 RAG 索引；
+- Store 命名空间数据仅作为 runtime 内部结构化状态，不作为 RAG 或笔记功能。
 
 ## 3. Checkpoint 与持久化
 
@@ -200,6 +232,6 @@
 ## 5. Agent 独立导出包中的 SQLite 数据
 
 - 默认定义包不含运行时 SQLite；需要完整迁移时，在用户显式勾选后从主库按 `agent_id` 以只读事务/一致性快照导出 `data/agent.sqlite3`。
-- 导出范围（按选择）：`sessions`、`messages`、`runs`、`events`、`tool_calls`、`interactions`、该 Agent 的 Store 命名空间数据、Agent 私有知识库相关表、默认工作区（可选）；
-- 不导出：全局笔记、全局知识库、凭据密钥、Runtime 全局配置；FTS5/sqlite-vec 索引不原样导出，导入后重建。
+- 导出范围（按选择）：`sessions`、`messages`、`runs`、`events`、`tool_calls`、`interactions`、该 Agent 的 Store 命名空间数据、默认工作区（可选）；
+- 不导出：RAG 知识库、笔记、凭据密钥、Runtime 全局配置及相关检索索引。
 - 导入：校验 `manifest.json` 格式版本与 `schemaVersion`；安全解压 Agent 目录到 `agents/<id>/`；`agent.sqlite3` 在单一事务中校验并合并进 `data/freestudio.db`；ID 冲突重映射并记录映射，禁止覆盖其他 Agent；完成后清理临时 `agent.sqlite3`。

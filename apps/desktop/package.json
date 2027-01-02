@@ -1,8 +1,9 @@
 {
   "name": "@freestudio/desktop",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "freestudio desktop application",
+  "homepage": "https://github.com/yangjiacheng1996/freestudio",
   "author": "freestudio contributors",
   "main": "dist/main.js",
   "scripts": {
@@ -13,7 +14,9 @@
     "test": "node --test",
     "start": "electron .",
     "package": "electron-builder",
-    "package:win": "electron-builder --win nsis portable --x64"
+    "package:win": "electron-builder --win nsis portable --x64",
+    "package:linux": "electron-builder --linux deb rpm --x64",
+    "package:mac": "electron-builder --mac dmg zip --x64"
   },
   "devDependencies": {
     "@freestudio/web": "workspace:*",

@@ -53,16 +53,16 @@ Electron main process（Browser Host）
 
 建议首版浏览器工具（统一 BrowserDriver 抽象）：
 
-| 工具（建议） | 作用 | 风险等级建议 |
+| 工具（建议） | 作用 | 权限评估（action/资源与默认效果） |
 |---|---|---|
-| `browser_open(url)` / 标签页管理 | 打开/切换/关闭标签页 | 写入/网络（高） |
-| `browser_snapshot` / `browser_read` | 获取页面可读内容/DOM 摘要/可交互元素 | 只读（页面内容不可信） |
-| `browser_click(selector/ref)` | 点击元素 | 写入/高风险 |
-| `browser_type(selector/ref, text)` | 输入文本 | 写入/高风险 |
-| `browser_scroll` / `browser_back/forward` | 页面导航与滚动 | 写入/高风险 |
-| `browser_screenshot` | 截图（保存/返回给模型） | 写入（受大小限制） |
-| `web_fetch(url)` | Chromium 加载页面并提取文本/元数据 | 网络（可配置审批） |
-| `web_search(query)` | Chromium 驱动搜索并返回结构化结果 | 网络（可配置审批） |
+| `browser_open(url)` / 标签页管理 | 打开/切换/关闭标签页 | 外部副作用，默认 ask（需主会话审批） |
+| `browser_snapshot` / `browser_read` | 获取页面可读内容/DOM 摘要/可交互元素 | 只读，预设 allow（页面内容不可信） |
+| `browser_click(selector/ref)` | 点击元素 | 外部副作用，默认 ask |
+| `browser_type(selector/ref, text)` | 输入文本 | 外部副作用，默认 ask |
+| `browser_scroll` / `browser_back/forward` | 页面导航与滚动 | 外部副作用，默认 ask |
+| `browser_screenshot` | 截图（保存/返回给模型） | 工作区写入，默认 ask（受大小限制） |
+| `web_fetch(url)` | Chromium 加载页面并提取文本/元数据 | 只读网络访问，预设 allow（可加规则收紧） |
+| `web_search(query)` | Chromium 驱动搜索并返回结构化结果 | 只读网络访问，预设 allow（可加规则收紧） |
 
 后续可扩展控制台/网络检查/性能指标/Lighthouse 等高级能力，v0.1 不要求全部实现。
 
@@ -75,8 +75,8 @@ Electron main process（Browser Host）
   - 对危险协议（`file:`、`javascript:` 等）和下载可执行文件进行拦截/审批。
 - **同源与隔离**：应用 UI 与智能体浏览上下文使用不同 session 分区/Origin；避免页面读取应用存储与令牌。
 - **工具权限策略**：
-  - 浏览器交互/文件上传下载/导航等纳入 `ToolPermissionPolicyMiddleware` 风险分级与审批模式；
-  - 网页内容提示注入风险高的动作（例如金融/提交表单）应给出清晰审批展示。
+  - 浏览器交互/文件上传下载/导航等纳入 `PermissionPolicyMiddleware` 的 action + resource + effect 规则与硬红线（默认 ask，可显式窄规则或 deny 收紧）；
+  - 网页内容提示注入风险高的动作（例如金融/提交表单）应给出清晰审批展示，审批同样不提供按工具名整会话放行。
 - **可见性与审计**：
   - 智能体操作必须可被人类看到（至少提供实时浏览器面板）；
   - 操作记录进入事件日志，可回放/审计，但不泄露敏感凭据。

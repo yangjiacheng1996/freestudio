@@ -6,14 +6,16 @@ import json
 import re
 import time
 import uuid
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from typing import Any
 
 import httpx
 
-from .credentials import CredentialCipher
+from .credentials import CredentialCipher, CredentialError
 from .db import Database
 from .errors import ApiError
+from .log_security import contains_secret
 from .schemas import (
     ModelCreate,
     ModelOut,
@@ -36,6 +38,116 @@ def _json_loads(raw: str, fallback: Any) -> Any:
         return json.loads(raw)
     except (TypeError, json.JSONDecodeError):
         return fallback
+
+
+_ENCRYPTED_PREFIX = "enc:"
+_MASK = "***"
+_SENSITIVE_HEADER_NAMES = {
+    "authorization",
+    "proxy-authorization",
+    "x-api-key",
+    "api-key",
+    "x-auth-token",
+    "token",
+    "secret",
+    "cookie",
+    "set-cookie",
+}
+
+
+def _sensitive_header(name: str, value: str) -> bool:
+    return name.strip().lower() in _SENSITIVE_HEADER_NAMES or contains_secret(value)
+
+
+def _encrypt_headers(cipher: CredentialCipher, headers: dict[str, str]) -> dict[str, str]:
+    result: dict[str, str] = {}
+    for name, value in headers.items():
+        if value.startswith(_ENCRYPTED_PREFIX):
+            result[name] = value
+        elif _sensitive_header(name, value):
+            result[name] = _ENCRYPTED_PREFIX + cipher.encrypt(value).decode("ascii")
+        else:
+            result[name] = value
+    return result
+
+
+def _decrypt_headers(cipher: CredentialCipher, raw: str) -> dict[str, str]:
+    headers = _json_loads(raw, {})
+    if not isinstance(headers, dict):
+        return {}
+    result: dict[str, str] = {}
+    for name, value in headers.items():
+        if not isinstance(value, str):
+            continue
+        if not value.startswith(_ENCRYPTED_PREFIX):
+            result[name] = value
+            continue
+        try:
+            result[name] = cipher.decrypt(value[len(_ENCRYPTED_PREFIX) :].encode("ascii"))
+        except (CredentialError, ValueError) as exc:
+            raise ApiError(
+                code="credentials.decrypt_failed",
+                message=f"请求头凭据解密失败：{name}",
+                status_code=500,
+            ) from exc
+    return result
+
+
+def _mask_headers(headers: dict[str, str]) -> dict[str, str]:
+    return {
+        name: (
+            _MASK
+            if value.startswith(_ENCRYPTED_PREFIX) or _sensitive_header(name, value)
+            else value
+        )
+        for name, value in headers.items()
+    }
+
+
+def _merge_masked_headers(incoming: dict[str, str], existing: dict[str, str]) -> dict[str, str]:
+    return {
+        name: existing[name] if value == _MASK and name in existing else value
+        for name, value in incoming.items()
+    }
+
+
+def headers_need_encryption(raw: str) -> bool:
+    headers = _json_loads(raw, {})
+    if not isinstance(headers, dict):
+        return False
+    return any(
+        isinstance(value, str)
+        and not value.startswith(_ENCRYPTED_PREFIX)
+        and _sensitive_header(name, value)
+        for name, value in headers.items()
+    )
+
+
+def migrate_plaintext_headers(
+    db: Database, cipher: CredentialCipher, *, backup: Callable[[], None] | None = None
+) -> int:
+    """Encrypt plaintext sensitive headers after an optional consistent backup."""
+    with db.connection() as conn:
+        rows = conn.execute("SELECT id, headers_json FROM provider_configs").fetchall()
+        targets = [row for row in rows if headers_need_encryption(row["headers_json"])]
+        if not targets:
+            return 0
+        if backup is not None:
+            backup()
+        try:
+            conn.execute("BEGIN")
+            for row in targets:
+                plain = _decrypt_headers(cipher, row["headers_json"])
+                encrypted = _encrypt_headers(cipher, plain)
+                conn.execute(
+                    "UPDATE provider_configs SET headers_json=?, updated_at=? WHERE id=?",
+                    (json.dumps(encrypted, ensure_ascii=False), _now(), row["id"]),
+                )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        return len(targets)
 
 
 _VISION_MODEL_HINTS = (
@@ -118,6 +230,156 @@ def _provider_vision_hint(item: dict[str, Any]) -> bool | None:
     return None
 
 
+DEFAULT_CONTEXT_LENGTH = 32768
+_CONTEXT_FIELD_NAMES = (
+    "context_length",
+    "context_window",
+    "max_context_length",
+    "max_model_len",
+    "max_input_tokens",
+    "input_token_limit",
+    "max_context_tokens",
+    "contextLimit",
+    "context_length_tokens",
+    "contextLength",
+    "context_limit",
+    "context",
+    "n_ctx",
+    "ctx_size",
+)
+_OUTPUT_FIELD_NAMES = (
+    "max_output",
+    "max_output_tokens",
+    "max_completion_tokens",
+    "output_token_limit",
+    "max_tokens",
+    "maxOutputTokens",
+)
+_CONTEXT_CONTAINERS = ("limit", "limits", "top_provider", "architecture", "meta", "model_info")
+_PROVIDER_CONTEXT_FALLBACKS = {
+    "minimax": 1_000_000,
+    "deepseek": 1_000_000,
+}
+
+
+def _parse_token_count(value: Any) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int) and value > 0:
+        return value
+    if isinstance(value, float) and value > 0:
+        return int(value)
+    if isinstance(value, str):
+        text = value.strip().lower().replace(",", "").replace("_", "")
+        if not text:
+            return None
+        match = re.fullmatch(r"(\d+(?:\.\d+)?)\s*([km])?", text)
+        if match is None:
+            return None
+        number = float(match.group(1))
+        suffix = match.group(2)
+        if suffix == "m":
+            number *= 1_000_000
+        elif suffix == "k":
+            number *= 1_000
+        parsed = int(number)
+        return parsed if parsed > 0 else None
+    return None
+
+
+def _first_token_count(values: Iterable[Any]) -> int | None:
+    for value in values:
+        parsed = _parse_token_count(value)
+        if parsed is not None:
+            return parsed
+    return None
+
+
+def _provider_context_hint(item: dict[str, Any]) -> int | None:
+    value = _first_token_count(item.get(key) for key in _CONTEXT_FIELD_NAMES)
+    if value is not None:
+        return value
+    for container_name in _CONTEXT_CONTAINERS:
+        container = item.get(container_name)
+        if not isinstance(container, dict):
+            continue
+        value = _first_token_count(container.get(key) for key in _CONTEXT_FIELD_NAMES)
+        if value is not None:
+            return value
+        nested = container.get("context")
+        if isinstance(nested, dict):
+            value = _first_token_count(nested.get(key) for key in _CONTEXT_FIELD_NAMES)
+            if value is not None:
+                return value
+    return None
+
+
+def _provider_output_hint(item: dict[str, Any]) -> int | None:
+    value = _first_token_count(item.get(key) for key in _OUTPUT_FIELD_NAMES)
+    if value is not None:
+        return value
+    for container_name in _CONTEXT_CONTAINERS:
+        container = item.get(container_name)
+        if not isinstance(container, dict):
+            continue
+        value = _first_token_count(container.get(key) for key in _OUTPUT_FIELD_NAMES)
+        if value is not None:
+            return value
+        nested = container.get("output")
+        if isinstance(nested, dict):
+            value = _first_token_count(nested.get(key) for key in _OUTPUT_FIELD_NAMES)
+            if value is not None:
+                return value
+    return None
+
+
+def _known_model_context(model_id: str) -> tuple[int | None, int | None]:
+    """Known context window / max output for mainstream model families."""
+    lowered = model_id.strip().lower().replace("_", "-")
+    minimax_match = re.search(r"minimax[\s\-_/]*m(\d+)(?:\.(\d+))?", lowered)
+    if minimax_match is not None:
+        major = int(minimax_match.group(1))
+        minor = int(minimax_match.group(2) or 0)
+        if major >= 3:
+            return 1_000_000, None
+        if major == 2:
+            if minor == 7:
+                return 204_800, 131_072
+            if minor == 5:
+                return 196_608, 131_072
+            return 204_800, 131_072
+    if "deepseek-flash" in lowered or re.search(r"deepseek[\s\-_/]*v?4(?:\.\d+)?", lowered):
+        return 1_000_000, 384_000
+    if "deepseek" in lowered and any(
+        marker in lowered for marker in ("chat", "reasoner", "v3", "v2", "r1")
+    ):
+        return 131_072, None
+    if "gpt-4.1" in lowered:
+        return 1_047_576, None
+    if "gpt-4o" in lowered or "gpt-4-turbo" in lowered:
+        return 128_000, None
+    if re.search(r"(?:^|[/\-_])o[134](?:$|[\-_])", lowered):
+        return 200_000, None
+    if "claude" in lowered:
+        return (1_000_000 if "1m" in lowered else 200_000), None
+    if "gemini-1.5-pro" in lowered:
+        return 2_000_000, None
+    if "gemini" in lowered:
+        return 1_000_000, None
+    if "qwen-long" in lowered:
+        return 10_000_000, None
+    return None, None
+
+
+def _provider_context_fallback(provider_row: Any, model_id: str) -> int | None:
+    name = str(provider_row["name"] or "").lower()
+    base_url = str(provider_row["base_url"] or "").lower()
+    for key, context_window in _PROVIDER_CONTEXT_FALLBACKS.items():
+        if key in name or key in base_url:
+            return context_window
+    return None
+
+
 class ProviderService:
     def __init__(self, db: Database, cipher: CredentialCipher) -> None:
         self.db = db
@@ -125,14 +387,13 @@ class ProviderService:
 
     # -- providers ----------------------------------------------------------
 
-    @staticmethod
-    def _provider_out(row: Any) -> ProviderOut:
+    def _provider_out(self, row: Any) -> ProviderOut:
         return ProviderOut(
             id=row["id"],
             name=row["name"],
             protocol=row["protocol"],
             base_url=row["base_url"],
-            headers=_json_loads(row["headers_json"], {}),
+            headers=_mask_headers(_decrypt_headers(self.cipher, row["headers_json"])),
             extra_params=_json_loads(row["extra_params_json"], {}),
             is_local=bool(row["is_local"]),
             enabled=bool(row["enabled"]),
@@ -196,7 +457,7 @@ class ProviderService:
                     payload.name,
                     payload.protocol,
                     payload.base_url,
-                    json.dumps(payload.headers, ensure_ascii=False),
+                    json.dumps(_encrypt_headers(self.cipher, payload.headers), ensure_ascii=False),
                     json.dumps(payload.extra_params, ensure_ascii=False),
                     int(payload.is_local),
                     credential_ref,
@@ -223,7 +484,10 @@ class ProviderService:
             assignments.append("base_url=?")
             values.append(data["base_url"])
         if "headers" in data and data["headers"] is not None:
-            headers_json = json.dumps(data["headers"], ensure_ascii=False)
+            existing_headers = _decrypt_headers(self.cipher, row["headers_json"])
+            merged_headers = _merge_masked_headers(data["headers"], existing_headers)
+            encrypted_headers = _encrypt_headers(self.cipher, merged_headers)
+            headers_json = json.dumps(encrypted_headers, ensure_ascii=False)
             if headers_json != row["headers_json"]:
                 reset_test_status = True
             assignments.append("headers_json=?")
@@ -267,6 +531,21 @@ class ProviderService:
                 conn.execute("DELETE FROM credentials WHERE id=?", (row["credential_ref"],))
             conn.commit()
 
+    def request_headers(self, row: Any) -> dict[str, str]:
+        return _decrypt_headers(self.cipher, row["headers_json"])
+
+    def remove_credential(self, provider_id: str) -> None:
+        row = self.get_provider_row(provider_id)
+        with self.db.connection() as conn:
+            if row["credential_ref"]:
+                conn.execute("DELETE FROM credentials WHERE id=?", (row["credential_ref"],))
+            conn.execute(
+                "UPDATE provider_configs SET credential_ref=NULL, last_test_status=NULL, "
+                "last_test_at=NULL, updated_at=? WHERE id=?",
+                (_now(), provider_id),
+            )
+            conn.commit()
+
     def _decrypt_provider_key(self, row: Any) -> str | None:
         if not row["credential_ref"]:
             return None
@@ -276,11 +555,20 @@ class ProviderService:
             ).fetchone()
         if cred is None:
             return None
-        return self.cipher.decrypt(bytes(cred["ciphertext"]))
+        ciphertext = bytes(cred["ciphertext"])
+        plaintext = self.cipher.decrypt(ciphertext)
+        if self.cipher.storage_mode == "os" and self.cipher.is_legacy_ciphertext(ciphertext):
+            with self.db.connection() as conn:
+                conn.execute(
+                    "UPDATE credentials SET ciphertext=?, updated_at=? WHERE id=?",
+                    (self.cipher.encrypt(plaintext), _now(), row["credential_ref"]),
+                )
+                conn.commit()
+        return plaintext
 
     def test_provider(self, provider_id: str) -> ProviderTestOut:
         row = self.get_provider_row(provider_id)
-        headers = _json_loads(row["headers_json"], {})
+        headers = self.request_headers(row)
         api_key = self._decrypt_provider_key(row)
         if api_key:
             headers = {**headers, "Authorization": f"Bearer {api_key}"}
@@ -313,7 +601,7 @@ class ProviderService:
     def discover_models(self, provider_id: str) -> list[ModelOut]:
         """Fetch available models from the provisioner's OpenAI-compatible /models."""
         row = self.get_provider_row(provider_id)
-        headers = _json_loads(row["headers_json"], {})
+        headers = self.request_headers(row)
         api_key = self._decrypt_provider_key(row)
         if api_key:
             headers = {**headers, "Authorization": f"Bearer {api_key}"}
@@ -357,37 +645,64 @@ class ProviderService:
                 inferred_vision = (
                     vision_hint if vision_hint is not None else _looks_like_vision_model(model_id)
                 )
+                explicit_context = _provider_context_hint(item)
+                explicit_output = _provider_output_hint(item)
+                known_context, known_output = _known_model_context(model_id)
+                inferred_context = (
+                    known_context
+                    or _provider_context_fallback(row, model_id)
+                    or DEFAULT_CONTEXT_LENGTH
+                )
+                context_length = explicit_context or inferred_context
+                max_output = explicit_output or known_output
                 existing = conn.execute(
-                    "SELECT id, capabilities_json FROM models WHERE provider_id=? AND model_id=?",
+                    "SELECT id, context_length, max_output, capabilities_json FROM models "
+                    "WHERE provider_id=? AND model_id=?",
                     (provider_id, model_id),
                 ).fetchone()
                 if existing is not None:
                     existing_caps = _json_loads(existing["capabilities_json"], {})
                     if not isinstance(existing_caps, dict):
                         existing_caps = {}
+                    updates: list[str] = []
+                    values: list[Any] = []
+                    existing_context = existing["context_length"]
+                    if explicit_context is not None:
+                        if existing_context is None or int(existing_context) != explicit_context:
+                            updates.append("context_length=?")
+                            values.append(explicit_context)
+                    elif (
+                        existing_context is not None
+                        and int(existing_context) == DEFAULT_CONTEXT_LENGTH
+                        and inferred_context != DEFAULT_CONTEXT_LENGTH
+                    ):
+                        # Upgrade legacy 32K defaults when we can infer the real window.
+                        updates.append("context_length=?")
+                        values.append(inferred_context)
+                    if max_output is not None:
+                        existing_output = existing["max_output"]
+                        if existing_output is None or (
+                            explicit_output is not None and int(existing_output) != explicit_output
+                        ):
+                            updates.append("max_output=?")
+                            values.append(max_output)
+                    caps_changed = False
                     if existing_caps.get("vision") is not True and inferred_vision:
                         existing_caps["vision"] = True
+                        caps_changed = True
+                    if caps_changed:
+                        updates.append("capabilities_json=?")
+                        values.append(json.dumps(existing_caps, ensure_ascii=False))
+                    if updates:
+                        updates.append("updated_at=?")
+                        values.append(now)
+                        values.append(existing["id"])
                         conn.execute(
-                            "UPDATE models SET capabilities_json=?, updated_at=? WHERE id=?",
-                            (json.dumps(existing_caps, ensure_ascii=False), now, existing["id"]),
+                            f"UPDATE models SET {', '.join(updates)} WHERE id=?",
+                            values,
                         )
                     continue
                 display_name = item.get("display_name") or item.get("name") or model_id
-                limit = item.get("limit") if isinstance(item.get("limit"), dict) else {}
-                context_length = self._first_positive_int(
-                    item.get("context_length"),
-                    item.get("context_window"),
-                    item.get("max_context_length"),
-                    item.get("context"),
-                    limit.get("context"),
-                    default=32768,
-                )
-                max_output = self._first_positive_int(
-                    item.get("max_output"),
-                    item.get("max_output_tokens"),
-                    limit.get("output"),
-                    default=None,
-                )
                 raw_caps = item.get("capabilities")
                 capabilities = dict(raw_caps) if isinstance(raw_caps, dict) else {}
                 default_reasoning = bool(
@@ -581,7 +896,7 @@ class ProviderService:
         """Test connectivity and availability of one specific model via chat completions."""
         model = self.get_model_row(model_pk)
         provider = self.get_provider_row(model["provider_id"])
-        headers = _json_loads(provider["headers_json"], {})
+        headers = self.request_headers(provider)
         api_key = self._decrypt_provider_key(provider)
         if api_key:
             headers = {**headers, "Authorization": f"Bearer {api_key}"}

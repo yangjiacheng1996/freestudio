@@ -8,7 +8,7 @@
 
 [简体中文](README.md) · [繁體中文](README.zh-TW.md) · [English](README.en.md) · **日本語** · [한국어](README.ko.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · [Русский](README.ru.md) · [Polski](README.pl.md) · [Nederlands](README.nl.md) · [Svenska](README.sv.md) · [Türkçe](README.tr.md) · [العربية](README.ar.md) · [فارسی](README.fa.md)
 
-> **ステータス**：現在のプレビュー版は `0.2.0-preview.2`（v1.0 ではありません）。Web と Electron デスクトップはコアコーディングループを完了し、OpenCode 2.6.7 `code` テンプレートの P1 機能への整合を達成しました。公式 Spec Kit コマンドに基づく SDD ワークフローと `1.3.0` 内蔵テンプレート System Prompt もサポートしています。
+> **ステータス**：現在のプレビュー版は `0.2.0`（v1.0 ではありません）。Web と Electron デスクトップはコアコーディングループを完了し、OpenCode 2.6.7 `code` テンプレートの P1 機能への整合を達成しました。公式 Spec Kit コマンドに基づく SDD ワークフローと `1.3.0` 内蔵テンプレート System Prompt もサポートしています。
 
 > **独立実装の声明**：freestudio は独立したオープンソースプロジェクトであり、OpenCode、Cherry Studio、LangChain / LangGraph などとの従属、許諾、提携関係はありません。OpenCode 2.6.7 は `code` テンプレートの機能参考ベースラインとしてのみ位置付けられ、Cherry Studio は UI 操作と情報アーキテクチャの参考対象にすぎません。freestudio のコード、UI、アイコン、ドキュメントはすべて独自実装です。機能差異はリポジトリルートの `COMPAT.md` を参照してください。
 
@@ -289,7 +289,7 @@ pnpm test:e2e
 
 ## ロードマップ
 
-- **完了済み**：v0.1 コアコーディングループ（Web + Electron GUI、Python runtime、デフォルト `code` テンプレート）；ストレージセキュリティ/同期バックアップ/定期タスク/Agent インポート・エクスポート；`0.2.0-preview.2` で P1 機能整合、設定ページ統合、GitHub アイコン、パッケージ後の Chromium ホスト修正を完了；Spec Kit SDD 公式コマンド統合と 4 テンプレートの System Prompt `1.3.0` 更新
+- **完了済み**：v0.1 コアコーディングループ（Web + Electron GUI、Python runtime、デフォルト `code` テンプレート）；ストレージセキュリティ/同期バックアップ/定期タスク/Agent インポート・エクスポート；`0.2.0` で P1 機能整合、設定ページ統合、GitHub アイコン、パッケージ後の Chromium ホスト修正を完了；Spec Kit SDD 公式コマンド統合と 4 テンプレートの System Prompt `1.3.0` 更新
 - **今後のマイルストーン**：CLI 公式クライアント、縦画面優先のモバイル向けレスポンシブ PWA、VSCode WebView シンクライアント、完全な 16 言語 README、中国語・英語ユーザードキュメント、テーマと国際化の改善、Windows/macOS/Linux 3 プラットフォームのリリース受け入れ
 - **当面対象外（P2）**：Code Mode、プラグインマーケット/プラグイン runtime、画像/動画生成、企業向け管理ポリシー、完全なリモートペアリング/Console
 

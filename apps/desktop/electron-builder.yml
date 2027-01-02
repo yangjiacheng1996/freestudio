@@ -12,6 +12,8 @@ files:
 extraResources:
   - from: build/runtime
     to: runtime
+  - from: extension
+    to: extension
 
 win:
   target:
@@ -33,3 +35,28 @@ nsis:
 
 portable:
   artifactName: freestudio-${version}-win-${arch}-portable.${ext}
+
+linux:
+  target:
+    - deb
+    - rpm
+  executableName: freestudio
+  category: Utility
+  synopsis: Lightweight React programming agent
+  maintainer: freestudio contributors
+  vendor: freestudio contributors
+
+deb:
+  packageName: freestudio
+  artifactName: freestudio-${version}-${arch}.${ext}
+
+rpm:
+  packageName: freestudio
+  artifactName: freestudio-${version}-${arch}.${ext}
+
+mac:
+  target:
+    - dmg
+    - zip
+  artifactName: freestudio-${version}-${arch}.${ext}
+  category: public.app-category.developer-tools

@@ -40,6 +40,12 @@ jobs:
       - name: Typecheck JS/TS
         run: pnpm typecheck
 
+      - name: Lint E2E
+        run: pnpm lint:e2e
+
+      - name: Typecheck E2E
+        run: pnpm typecheck:e2e
+
       - name: Test JS/TS
         run: pnpm test
 
@@ -64,3 +70,9 @@ jobs:
       - name: Test Python runtime
         working-directory: runtime
         run: uv run --frozen pytest
+
+      - name: Install Playwright Chromium
+        run: pnpm exec playwright install chromium
+
+      - name: Test E2E
+        run: pnpm test:e2e

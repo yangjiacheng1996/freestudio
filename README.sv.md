@@ -8,7 +8,7 @@
 
 [简体中文](README.md) · [繁體中文](README.zh-TW.md) · [English](README.en.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · [Русский](README.ru.md) · [Polski](README.pl.md) · [Nederlands](README.nl.md) · **Svenska** · [Türkçe](README.tr.md) · [العربية](README.ar.md) · [فارسی](README.fa.md)
 
-> **Status**: aktuell förhandsversion är `0.2.0-preview.2` (inte v1.0); webb- och Electron-skrivbordsversionerna har en fungerande kärnprogrammeringsloop, har uppnått anpassning till P1-funktionerna i OpenCode 2.6.7 `code`-mallen och stöder ett SDD-arbetsflöde baserat på officiella Spec Kit-kommandon och `1.3.0` inbyggda mall-System Prompts.
+> **Status**: aktuell förhandsversion är `0.2.0` (inte v1.0); webb- och Electron-skrivbordsversionerna har en fungerande kärnprogrammeringsloop, har uppnått anpassning till P1-funktionerna i OpenCode 2.6.7 `code`-mallen och stöder ett SDD-arbetsflöde baserat på officiella Spec Kit-kommandon och `1.3.0` inbyggda mall-System Prompts.
 
 > **Deklaration om oberoende implementering**: freestudio är ett oberoende öppen källkodsprojekt och har inget underordnings-, licens- eller samarbetsförhållande med OpenCode, Cherry Studio, LangChain / LangGraph m.fl. OpenCode 2.6.7 används endast som referensbas för `code`-mallens funktioner; Cherry Studio används endast som referens för UI-interaktion och informationsarkitektur; freestudios kod, gränssnitt, ikoner och dokumentation är egna implementeringar. Funktionsskillnader finns i `COMPAT.md` i förrådets rotkatalog.
 
@@ -289,7 +289,7 @@ pnpm test:e2e
 
 ## Färdplan
 
-- **Slutfört**: v0.1 kärnloop (Web + Electron GUI, Python runtime, standardmallen `code`); lagringssäkerhet/synkroniseringssäkerhetskopiering/schemalagda uppgifter/Agent-import och -export; `0.2.0-preview.2` slutförde anpassning till P1-funktioner, integration av inställningssidan, GitHub-ikon och reparation av Chromium-värden efter paketering; anpassning av officiella Spec Kit SDD-kommandon och uppdatering av System Prompts för fyra mallar till `1.3.0`
+- **Slutfört**: v0.1 kärnloop (Web + Electron GUI, Python runtime, standardmallen `code`); lagringssäkerhet/synkroniseringssäkerhetskopiering/schemalagda uppgifter/Agent-import och -export; `0.2.0` slutförde anpassning till P1-funktioner, integration av inställningssidan, GitHub-ikon och reparation av Chromium-värden efter paketering; anpassning av officiella Spec Kit SDD-kommandon och uppdatering av System Prompts för fyra mallar till `1.3.0`
 - **Kommande milstolpar**: officiell CLI-klient, mobil responsiv PWA med stående prioritet, VSCode WebView-tunn klient, fullständig README på 16 språk, kinesisk och engelsk användardokumentation, förbättring av teman och internationalisering, utgivningsacceptans på Windows/macOS/Linux
 - **Gör inte ännu (P2)**: Code Mode, tilläggsmarknad/tilläggs-runtime, bild-/videogenerering, företagsstyrningspolicy, fullständig fjärrparning/Console
 

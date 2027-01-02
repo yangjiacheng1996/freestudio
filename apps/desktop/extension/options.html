@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>freestudio 浏览器扩展选项</title>
+    <style>
+      body { font-family: sans-serif; max-width: 560px; margin: 24px auto; padding: 0 16px; color: #1f2937; }
+      label { display: block; margin-top: 16px; font-weight: 600; }
+      input, textarea { box-sizing: border-box; width: 100%; margin-top: 6px; padding: 8px; }
+      button { margin-top: 18px; padding: 8px 16px; cursor: pointer; }
+      #status { margin-top: 16px; white-space: pre-wrap; }
+      .hint { color: #64748b; font-size: 13px; line-height: 1.5; }
+    </style>
+  </head>
+  <body>
+    <h1>freestudio 浏览器扩展</h1>
+    <p class="hint">先在 freestudio Web 或 Desktop 当前会话点击“浏览器”取得配对码和 Bridge URL。可为多个会话分别配对，每个会话保留独立连接。</p>
+    <label>
+      Bridge URL
+      <input id="bridgeUrl" type="url" placeholder="http://127.0.0.1:20001" />
+    </label>
+    <label>
+      一次性配对码（10 分钟内有效）
+      <input id="pairingCode" type="text" placeholder="XXXX-XXXX" autocomplete="off" />
+    </label>
+    <label>
+      允许的网站 origins（逗号分隔，默认仅本机和 DuckDuckGo）
+      <textarea id="allowedOrigins" rows="4" placeholder="http://127.0.0.1/*,http://localhost/*"></textarea>
+    </label>
+    <button id="save" type="button">保存并配对</button>
+    <div id="status" role="status"></div>
+    <script src="options.js"></script>
+  </body>
+</html>

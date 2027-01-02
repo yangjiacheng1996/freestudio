@@ -1,0 +1,9 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["node"],
+    "typeRoots": ["./apps/desktop/node_modules/@types"]
+  },
+  "include": ["playwright.config.ts", "tests/e2e/**/*.ts"]
+}

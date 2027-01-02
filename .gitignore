@@ -227,6 +227,8 @@ node_modules/
 .turbo/
 *.tsbuildinfo
 apps/*/dist/
+test-results/
+playwright-report/
 apps/*/dist-electron/
 apps/*/release/
 apps/*/build/

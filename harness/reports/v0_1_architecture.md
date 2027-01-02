@@ -92,19 +92,19 @@ v0.1.0 目标是跑通三条验收场景：
   - 远程通道必须加密（TLS/中继端到端加密），且不能绕过实例 UUID 与令牌校验。
 
 ### 3.2 Agent Runner
-- 使用 **freechain v0.1.3** 构建 ReAct Agent Loop。
+- 使用 **freechain v0.1.4** 构建 ReAct Agent Loop。
 - 直接复用的能力：
   - `FilesystemMiddleware`（含 v0.1.3 的 `delete_file`/`move_file`/`apply_patch`）；
   - `FilesystemFileSearchMiddleware`、`ShellToolMiddleware`、`TodoListMiddleware`；
   - `SubAgentMiddleware`、`SkillsMiddleware`、`MemoryMiddleware`、`ToolSearchMiddleware`；
   - `ModelRetryMiddleware`、`ToolRetryMiddleware`、`ModelFallbackMiddleware`、调用上限、上下文摘要/清理；
-  - `ToolPermissionPolicyMiddleware`（复杂权限策略/审批模式/会话记忆）；
+  - `PermissionPolicyMiddleware`（freechain 0.1.4 的 `action + resource + effect` 有序规则引擎 + 只收紧硬红线 + analyzer；freestudio 提供 shell scanner / 内置工具 analyzer、标准/严格预设与窄规则持久化）；
   - `AskUserQuestionMiddleware`（通用提问）；
   - `HumanInTheLoopMiddleware` 保持冻结，不修改，不与策略中间件在同一工具上重叠（继承 `create_agent` fail-fast 冲突检测）。
 - `code` 模板装配：
   - 工作区限定 `root_path`；读取工作区及上层目录链 `AGENTS.md` 合并注入上下文；
   - 默认启用 `web_search` / `web_fetch` 与基于内置 Chromium 的浏览器自动化能力（按模板四要素；见 `v0_1_browser_design.md`）；
-  - 工具权限默认策略与审批模式在 Agent 配置中声明。
+  - 工具权限预设（标准/严格）与有序例外规则在 Agent 配置 `permission` 中声明；审批决策写入 `tool_permission.decision` 审计事件。
 
 ### 3.3 Event Log 与流式传输
 - 所有运行状态转换以持久事件写入 SQLite（按 `session_id` 递增 `seq`）。
@@ -112,9 +112,17 @@ v0.1.0 目标是跑通三条验收场景：
 - 事件协议面向 UI，不泄露 runtime 内部对象；未知事件类型由前端兜底不崩溃。
 - 选择 SSE 的原因：单向流足够覆盖文本/推理/工具/交互事件，基于标准 HTTP、易断线重连、跨平台实现简单；后续如需要双向实时通道可在不破坏事件契约的前提下增加 WebSocket。
 
+### 3.3.1 Sub Agent 运行时
+- 参照 OpenCode 2.6.x 的 `subagent` 后台 child session 语义，在 freestudio runtime 内实现（详见 `opencode_subagent_research.md`）：
+  - 每个子会话是独立 `sessions` 行（`parent_session_id`、`subagent_type`、`parent_tool_call_id`、`model_pk`），拥有独立 checkpoint/事件流；权限预设与规则继承父会话，审批/提问中断路由到根主会话统一处理；
+  - `subagent` 工具立即返回 `sessionID`，子会话在后台线程执行；子会话完成/失败/取消后写入 `subagent_reports`，父会话空闲时注入 `<background-result kind="subagent">` 并自动续跑；
+  - 内建 `general`、`explore` 只读子 Agent，支持 `agent.json` 的 `subagents` 自定义、`subagent_depth`（默认 2）与 `subagent_max_concurrent`（默认 4）；
+  - 取消父会话会取消子会话树并抑制回报；删除父会话级联删除子会话；
+  - 工具调用/审批继续复用 freechain 0.1.4 权限与交互中间件；子会话不直接面向人类审批；默认使用 `DefaultGoalReviewer()` 防止模型在等待后台回报期间循环续写。
+
 ### 3.4 Interaction 桥接
 - freechain 通用交互协议（`version/kind/id/questions/...`）通过事件流发送 `interaction.requested`；
-- 前端渲染统一选择题框/表单，提交 `POST /api/v1/interactions/{id}/reply`；
+- 前端渲染统一选择题框/表单，提交 `POST /api/v1/interactions/{id}/reply`；子会话交互保存到根主会话并带 `origin_session_id` 来源标记；
 - runtime 将回答转换为 `Command(resume=response)` 恢复 graph；
 - 覆盖 `tool_approval` 与 `question` 两种 `kind`；
 - 暂停期间用户取消/关闭界面后重开：从持久化 interaction 与 checkpoint 恢复并继续等待。
@@ -157,7 +165,7 @@ v0.1.0 目标是跑通三条验收场景：
 ## 6. 工作区与文件安全
 
 - 每个 Agent 有独立 `default_workspace/`；用户可显式选择外部工作区，读写默认限定根目录内。
-- 文件与 Shell 工具受 `ToolPermissionPolicyMiddleware` 策略约束；所有写/高风险操作进入审批。
+- 文件与 Shell 工具受 freechain 0.1.4 `PermissionPolicyMiddleware`（`action + resource + effect` 规则与硬红线）约束；越界、不可逆、未知/无法解析及严格预设下的写入进入主会话审批。
 - 工具结果采用统一渲染契约（见 API 契约文档），未知工具走通用文本/JSON 兜底。
 - 文件快照/编辑重发回滚后续里程碑实现，v0.1 先支持对话回滚与 checkpoint 续跑。
 
@@ -178,7 +186,7 @@ v0.1.0 目标是跑通三条验收场景：
 ## 9. 依赖与待评审决策
 
 建议在实现阶段引入并需人类批准的依赖：
-- Python runtime：FastAPI + uvicorn（HTTP/SSE 服务）；SQLite 使用标准库 `sqlite3`（后续记忆阶段加 sqlite-vec）；freechain==0.1.3；
+- Python runtime：FastAPI + uvicorn（HTTP/SSE 服务）；SQLite 使用标准库 `sqlite3`，不引入 RAG 或向量索引；freechain==0.1.3；
 - 前端：React/TypeScript/Vite 已有；状态管理采用 Zustand，样式采用 CSS 变量 + 原生 CSS/CSS Modules；
 - 浏览器自动化：基于 Electron 内置 Chromium 与 BrowserBridge 抽象，不额外打包第二份 Chromium；详见 `v0_1_browser_design.md`。
 
