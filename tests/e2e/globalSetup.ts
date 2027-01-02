@@ -66,8 +66,8 @@ export default async function globalSetup(): Promise<void> {
     }
     throw new Error("E2E fake model did not become ready");
   } catch (error) {
-    stopProcess(runtime.pid);
-    stopProcess(fake.pid);
+    await stopProcess(runtime.pid);
+    await stopProcess(fake.pid);
     throw error;
   }
 }

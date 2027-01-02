@@ -15,10 +15,13 @@ export function startProcess(
   });
 }
 
-export function stopProcess(pid: number): void {
+export function stopProcess(pid: number): Promise<void> {
   if (process.platform === "win32") {
-    spawn("taskkill", ["/pid", String(pid), "/T", "/F"], { stdio: "ignore" });
-    return;
+    return new Promise((resolve) => {
+      const killer = spawn("taskkill", ["/pid", String(pid), "/T", "/F"], { stdio: "ignore" });
+      killer.once("exit", () => resolve());
+      killer.once("error", () => resolve());
+    });
   }
   try {
     process.kill(-pid, "SIGTERM");
@@ -29,6 +32,7 @@ export function stopProcess(pid: number): void {
       // The process may already have exited.
     }
   }
+  return Promise.resolve();
 }
 
 export function delay(milliseconds: number): Promise<void> {
