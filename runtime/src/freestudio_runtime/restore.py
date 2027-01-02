@@ -112,6 +112,8 @@ class RestoreManager:
         ensure_idle: Any,
         device_id: str,
         on_restart: Any = None,
+        before_swap: Any = None,
+        after_swap: Any = None,
     ) -> None:
         self.sync_manager = sync_manager
         self.paths = paths
@@ -122,6 +124,8 @@ class RestoreManager:
         self.ensure_idle = ensure_idle
         self.device_id = device_id
         self.on_restart = on_restart
+        self.before_swap = before_swap
+        self.after_swap = after_swap
         self._restore_lock = threading.Lock()
         self._restore_active = False
 
@@ -356,18 +360,26 @@ class RestoreManager:
                     raise _error("restore.database_corrupt", "恢复后的数据库完整性检查失败")
             finally:
                 conn.close()
-            os.replace(self.paths.root, aside)
-            switched = True
+            handles_paused = False
             try:
-                os.replace(staging, self.paths.root)
-                if self.on_restart is not None:
-                    self.on_restart()
-            except Exception:
-                if self.paths.root.exists():
-                    os.replace(self.paths.root, staging)
-                os.replace(aside, self.paths.root)
-                switched = False
-                raise
+                if self.before_swap is not None:
+                    self.before_swap()
+                    handles_paused = True
+                os.replace(self.paths.root, aside)
+                switched = True
+                try:
+                    os.replace(staging, self.paths.root)
+                    if self.on_restart is not None:
+                        self.on_restart()
+                except Exception:
+                    if self.paths.root.exists():
+                        os.replace(self.paths.root, staging)
+                    os.replace(aside, self.paths.root)
+                    switched = False
+                    raise
+            finally:
+                if handles_paused and self.after_swap is not None:
+                    self.after_swap()
             return {
                 "ok": True,
                 "status": "completed",

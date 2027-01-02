@@ -18,9 +18,59 @@ from freestudio_runtime.log_security import (
 )
 
 
+def _set_windows_symlink_mtime(path: Path, timestamp: float) -> None:
+    import ctypes
+
+    class FILETIME(ctypes.Structure):
+        _fields_ = [("low", ctypes.c_uint32), ("high", ctypes.c_uint32)]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.argtypes = [
+        ctypes.c_wchar_p,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_void_p,
+    ]
+    kernel32.CreateFileW.restype = ctypes.c_void_p
+    kernel32.SetFileTime.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(FILETIME),
+        ctypes.POINTER(FILETIME),
+        ctypes.POINTER(FILETIME),
+    ]
+    kernel32.SetFileTime.restype = ctypes.c_int
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    kernel32.CloseHandle.restype = ctypes.c_int
+    file_write_attributes = 0x100
+    share_all = 0x7
+    open_existing = 3
+    flags = 0x02000000 | 0x00200000
+    handle = kernel32.CreateFileW(
+        str(path), file_write_attributes, share_all, None, open_existing, flags, None
+    )
+    if handle in (None, ctypes.c_void_p(-1).value):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        ticks = int((timestamp + 11644473600) * 10_000_000)
+        filetime = FILETIME(ticks & 0xFFFFFFFF, ticks >> 32)
+        if not kernel32.SetFileTime(handle, None, None, ctypes.byref(filetime)):
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        kernel32.CloseHandle(handle)
+
+
 def _age(path: Path, days: int) -> None:
     timestamp = time.time() - days * 86400
-    os.utime(path, (timestamp, timestamp), follow_symlinks=False)
+    if os.name == "nt" and path.is_symlink():
+        _set_windows_symlink_mtime(path, timestamp)
+        return
+    try:
+        os.utime(path, (timestamp, timestamp), follow_symlinks=False)
+    except (NotImplementedError, OSError):
+        os.utime(path, (timestamp, timestamp))
 
 
 def test_cleanup_defaults_and_age_based_retention(tmp_path: Path) -> None:

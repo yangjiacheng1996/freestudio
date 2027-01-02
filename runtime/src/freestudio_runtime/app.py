@@ -274,6 +274,15 @@ def create_app(
         agent_io=agent_io,
         device_id=identity.instance_id,
     )
+
+    def close_storage_handles() -> None:
+        runner.close_checkpoint_connection()
+        db.close()
+
+    def reopen_storage_handles() -> None:
+        db.reopen()
+        runner.reopen_checkpoint_connection()
+
     restore_manager = RestoreManager(
         sync_manager,
         paths,
@@ -284,6 +293,8 @@ def create_app(
         ensure_storage_idle,
         identity.instance_id,
         on_restart=on_storage_migrated,
+        before_swap=close_storage_handles,
+        after_swap=reopen_storage_handles,
     )
     auth_guard = AuthGuard(instance_id=identity.instance_id, token=identity.token)
     clipboard_service = LocalClipboard()

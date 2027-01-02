@@ -235,18 +235,8 @@ class AgentRunner:
         self.providers = providers
         self.browser_extensions = browser_extensions
         self.electron_host = electron_host
-        self._checkpoint_conn = sqlite3.connect(str(db.path), check_same_thread=False)
-        saver = SqliteSaver(self._checkpoint_conn).with_registered_types(
-            (
-                TypeCodec(
-                    cls=RemoveMessage,
-                    encoder=lambda message: message.id,
-                    decoder=lambda value: RemoveMessage(id=str(value)),
-                    type_id="freegraph.remove_message.v1",
-                ),
-            )
-        )
-        self.checkpointer = register_message_types(saver)
+        self._checkpoint_conn: sqlite3.Connection | None = None
+        self._connect_checkpointer()
         self.model_factory: ModelFactory = self._default_model_factory
         self._cancel_lock = threading.Lock()
         self._cancel_events: dict[str, threading.Event] = {}
@@ -269,6 +259,30 @@ class AgentRunner:
         self._run_slots = threading.BoundedSemaphore(max(1, max_concurrent))
         self._worker_threads: set[threading.Thread] = set()
         self._worker_thread_lock = threading.Lock()
+
+    def _connect_checkpointer(self) -> None:
+        self._checkpoint_conn = sqlite3.connect(str(self.db.path), check_same_thread=False)
+        saver = SqliteSaver(self._checkpoint_conn).with_registered_types(
+            (
+                TypeCodec(
+                    cls=RemoveMessage,
+                    encoder=lambda message: message.id,
+                    decoder=lambda value: RemoveMessage(id=str(value)),
+                    type_id="freegraph.remove_message.v1",
+                ),
+            )
+        )
+        self.checkpointer = register_message_types(saver)
+
+    def close_checkpoint_connection(self) -> None:
+        conn = self._checkpoint_conn
+        self._checkpoint_conn = None
+        if conn is not None:
+            conn.close()
+
+    def reopen_checkpoint_connection(self) -> None:
+        if self._checkpoint_conn is None:
+            self._connect_checkpointer()
 
     def _start_tracked_thread(self, thread: threading.Thread) -> None:
         with self._worker_thread_lock:
@@ -294,7 +308,7 @@ class AgentRunner:
                 break
             for thread in alive:
                 thread.join(timeout=0.2)
-        self._checkpoint_conn.close()
+        self.close_checkpoint_connection()
 
     def _session_lock(self, session_id: str) -> threading.RLock:
         with self._session_locks_guard:

@@ -125,6 +125,7 @@ def test_auth_cli_add_list_status_remove(
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
     app = create_app(home=home)
     identity = load_or_create_instance(home)
     headers = {

@@ -401,11 +401,15 @@ class Database:
         self.path = path
         path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
-        self.conn = sqlite3.connect(path, check_same_thread=False)
-        self.conn.row_factory = sqlite3.Row
-        with self._lock:
-            self.conn.execute("PRAGMA journal_mode=WAL")
-            self.conn.execute("PRAGMA foreign_keys=ON")
+        self._closed = False
+        self.conn = self._connect()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.path, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA foreign_keys=ON")
+        return conn
 
     @contextmanager
     def connection(self) -> Iterator[sqlite3.Connection]:
@@ -488,4 +492,14 @@ class Database:
 
     def close(self) -> None:
         with self._lock:
+            if self._closed:
+                return
             self.conn.close()
+            self._closed = True
+
+    def reopen(self) -> None:
+        with self._lock:
+            if not self._closed:
+                return
+            self.conn = self._connect()
+            self._closed = False
