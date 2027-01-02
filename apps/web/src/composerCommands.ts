@@ -11,6 +11,9 @@ export const SLASH_COMMANDS: SlashCommandDefinition[] = [
   { name: "compact", description: "手动压缩当前会话上下文" },
   { name: "help", description: "查看可用斜杠命令" },
   { name: "model", description: "切换当前会话模型（可带模型 ID 或名称）" },
+  { name: "undo", description: "撤销上一个文件步骤快照" },
+  { name: "redo", description: "重做被撤销的文件步骤快照" },
+  { name: "btw", description: "侧问：临时提问，不写入会话历史（/btw 问题）" },
 ];
 
 export const SESSION_STATUS_LABELS: Record<string, string> = {

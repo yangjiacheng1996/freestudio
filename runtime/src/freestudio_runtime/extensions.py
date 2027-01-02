@@ -20,9 +20,9 @@ from typing import Any, Literal
 from freechain.agents.middleware import (
     HttpMcpTransport,
     MCPToolAdapter,
-    SkillsMiddleware,
     StdioTransport,
 )
+from freechain.agents.middleware.base import AgentMiddleware
 from freechain.tools import Tool, ToolException
 from pydantic import BaseModel, ConfigDict, Field, create_model
 
@@ -566,7 +566,7 @@ def test_mcp_server(config: dict[str, Any]) -> dict[str, Any]:
         adapter = MCPToolAdapter(
             transport=transport,
             name_prefix=f"{config.get('name', 'mcp')}_",
-            client_info={"name": "freestudio", "version": "0.1.0"},
+            client_info={"name": "freestudio", "version": "0.2.0-preview.1"},
         )
         timeout = float(config.get("timeout", 30))
         holder: dict[str, Any] = {}
@@ -621,7 +621,7 @@ def build_mcp_tools(
             adapter = MCPToolAdapter(
                 transport=transport,
                 name_prefix=f"{server_name}_",
-                client_info={"name": "freestudio", "version": "0.1.0"},
+                client_info={"name": "freestudio", "version": "0.2.0-preview.1"},
             )
             server_tools = adapter.tools()
             for tool in server_tools:
@@ -654,6 +654,21 @@ class SkillRecord:
     directory: Path
     valid: bool = True
     error: str | None = None
+    body: str = ""
+    autoinvoke: bool = False
+    disable_model_invocation: bool = False
+    files: list[str] = field(default_factory=list)
+
+
+def _parse_bool_value(value: str | None, default: bool = False) -> bool:
+    if value is None:
+        return default
+    normalized = value.strip().strip("'\"").lower()
+    if normalized in {"true", "1", "yes", "on"}:
+        return True
+    if normalized in {"false", "0", "no", "off"}:
+        return False
+    return default
 
 
 def _parse_skill_frontmatter(text: str) -> tuple[dict[str, str], str]:
@@ -668,20 +683,55 @@ def _parse_skill_frontmatter(text: str) -> tuple[dict[str, str], str]:
     if end is None:
         raise ValueError("SKILL.md frontmatter 缺少结束的 ---")
     metadata: dict[str, str] = {}
+    stack: list[tuple[int, str]] = []
     for line in lines[1:end]:
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
+        if not line.strip() or line.strip().startswith("#"):
             continue
-        if ":" not in stripped:
+        if ":" not in line:
             raise ValueError(f"SKILL.md frontmatter 行格式错误: {line!r}")
+        indent = len(line) - len(line.lstrip(" \t"))
+        stripped = line.strip()
         key, value = stripped.split(":", 1)
         key = key.strip()
         value = value.strip()
+        while stack and stack[-1][0] >= indent:
+            stack.pop()
         if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
             value = value[1:-1]
-        metadata[key] = value
+        full_key = ".".join([*(item[1] for item in stack), key])
+        if value == "":
+            stack.append((indent, key))
+            continue
+        metadata[full_key] = value
     body = "\n".join(lines[end + 1 :]).strip()
     return metadata, body
+
+
+def _skill_bool(metadata: dict[str, str], *keys: str) -> bool:
+    for key in keys:
+        if key in metadata:
+            return _parse_bool_value(metadata.get(key))
+    return False
+
+
+def _skill_attached_files(directory: Path) -> list[str]:
+    if not directory.is_dir():
+        return []
+    files: list[str] = []
+    for child in sorted(directory.rglob("*")):
+        try:
+            relative = child.relative_to(directory)
+        except ValueError:
+            continue
+        if any(part.startswith(".") for part in relative.parts):
+            continue
+        if relative.as_posix() == "SKILL.md":
+            continue
+        if child.is_file():
+            files.append(relative.as_posix())
+        if len(files) >= 100:
+            break
+    return files
 
 
 def scan_agent_skills(skills_dir: Path, enabled: list[str] | None) -> list[SkillRecord]:
@@ -721,6 +771,22 @@ def scan_agent_skills(skills_dir: Path, enabled: list[str] | None) -> list[Skill
                     path=rel.as_posix(),
                     directory=directory,
                     valid=True,
+                    body=body,
+                    autoinvoke=_skill_bool(
+                        metadata,
+                        "autoinvoke",
+                        "metadata.opencode.autoinvoke",
+                        "metadata.opencode.auto_invoke",
+                        "metadata.opencode.autoinvoke-model",
+                    ),
+                    disable_model_invocation=_skill_bool(
+                        metadata,
+                        "disable-model-invocation",
+                        "disable_model_invocation",
+                        "metadata.opencode.disable-model-invocation",
+                        "metadata.opencode.disable_model_invocation",
+                    ),
+                    files=_skill_attached_files(directory),
                 )
             )
         except (OSError, ValueError) as exc:
@@ -744,7 +810,15 @@ def enabled_skill_names(config: dict[str, Any], discovered: list[SkillRecord]) -
     return [record.name for record in discovered if record.valid]
 
 
-def write_skill_file(skills_dir: Path, *, name: str, description: str, body: str) -> SkillRecord:
+def write_skill_file(
+    skills_dir: Path,
+    *,
+    name: str,
+    description: str,
+    body: str,
+    autoinvoke: bool = False,
+    disable_model_invocation: bool = False,
+) -> SkillRecord:
     if not _NAME_RE.match(name):
         raise ValueError("技能名称必须以字母开头，仅包含字母、数字、点、下划线或连字符")
     if not description.strip():
@@ -764,13 +838,30 @@ def write_skill_file(skills_dir: Path, *, name: str, description: str, body: str
     except ValueError as exc:
         raise ValueError("技能路径越界") from exc
     directory.mkdir(parents=True, exist_ok=True)
-    content = f"---\nname: {name}\ndescription: {description.strip()}\n---\n\n{body.strip()}\n"
+    metadata_lines = [
+        "---",
+        f"name: {name}",
+        f"description: {description.strip()}",
+    ]
+    if autoinvoke:
+        metadata_lines.extend(["metadata:", "  opencode:", "    autoinvoke: true"])
+    if disable_model_invocation:
+        metadata_lines.extend(
+            ["metadata:", "  opencode:", "    disable-model-invocation: true"]
+            if not autoinvoke
+            else ["    disable-model-invocation: true"]
+        )
+    metadata_lines.append("---")
+    content = "\n".join(metadata_lines) + f"\n\n{body.strip()}\n"
     (directory / "SKILL.md").write_text(content, encoding="utf-8")
     return SkillRecord(
         name=name,
         description=description.strip(),
         path=(directory / "SKILL.md").relative_to(skills_dir).as_posix(),
         directory=directory,
+        autoinvoke=autoinvoke,
+        disable_model_invocation=disable_model_invocation,
+        files=_skill_attached_files(directory),
     )
 
 
@@ -805,22 +896,97 @@ def delete_skill(skills_dir: Path, name: str) -> bool:
     return False
 
 
+class FreestudioSkillsMiddleware(AgentMiddleware):
+    """Agent-private progressive-disclosure skills with metadata and attached files."""
+
+    def __init__(self, skills_dir: Path, enabled: list[str] | None = None) -> None:
+        self.skills_dir = skills_dir
+        self.enabled = set(enabled) if enabled is not None else None
+        self.tool_name = "load_skill"
+
+        def load_skill(name: str) -> str:
+            """Load the full instructions for a skill by name."""
+            records = self._scan()
+            record = next((item for item in records if item.name == name), None)
+            if record is None:
+                available = ", ".join(sorted(item.name for item in records)) or "(none)"
+                raise ToolException(f"skill {name!r} not found; available skills: {available}")
+            if record.disable_model_invocation:
+                raise ToolException(
+                    f"skill {name!r} is marked disable-model-invocation and cannot be loaded"
+                )
+            text = record.body
+            if record.files:
+                examples = record.files[:10]
+                lines = [
+                    "",
+                    "Attached files in this skill directory (load with read_file if needed):",
+                    *[f"- {item}" for item in examples],
+                ]
+                if len(record.files) > len(examples):
+                    lines.append(f"- ... ({len(record.files) - len(examples)} more files)")
+                text = f"{text}\n" + "\n".join(lines)
+            return text
+
+        self._tool = Tool(
+            load_skill,
+            name=self.tool_name,
+            description=(
+                "Load the full instructions for a skill by name. Available skills are "
+                "listed in the system prompt."
+            ),
+        )
+        self.tools: tuple[Tool, ...] = (self._tool,)
+
+    def _scan(self) -> list[SkillRecord]:
+        records = scan_agent_skills(self.skills_dir, None)
+        result: list[SkillRecord] = []
+        for record in records:
+            if not record.valid:
+                continue
+            if self.enabled is not None and record.name not in self.enabled:
+                continue
+            result.append(record)
+        return result
+
+    def dynamic_prompt(self, state: Any, runtime: Any) -> str | None:
+        del state, runtime
+        records = self._scan()
+        if not records:
+            return None
+        lines = [
+            "## Skills",
+            "",
+            f"Load specialized skill instructions on demand with the `{self.tool_name}` tool:",
+        ]
+        auto_blocks: list[str] = []
+        for record in sorted(records, key=lambda item: item.name):
+            if record.disable_model_invocation:
+                continue
+            description = record.description or "(no description)"
+            lines.append(f"- {record.name}: {description}")
+            if record.autoinvoke:
+                auto_blocks.append(f"### {record.name}\n{record.body}")
+        if auto_blocks:
+            lines.extend(["", "## Auto-invoked Skills", "", *auto_blocks])
+        return "\n".join(lines)
+
+
 def build_skills_middleware(
     skills_dir: Path, config: dict[str, Any]
-) -> tuple[SkillsMiddleware | None, list[SkillRecord]]:
+) -> tuple[FreestudioSkillsMiddleware | None, list[SkillRecord]]:
     records = scan_agent_skills(skills_dir, enabled_skill_names(config, []))
     enabled = set(enabled_skill_names(config, records))
     chosen = [record for record in records if record.valid and record.name in enabled]
     if not chosen:
         return None, records
-    dirs = [record.directory for record in chosen]
-    return SkillsMiddleware(dirs), records
+    return FreestudioSkillsMiddleware(skills_dir, sorted(enabled)), records
 
 
 # -- Custom @tool Python files ----------------------------------------------
 
 
-BUILTIN_SKILL_DEFINITIONS: dict[str, dict[str, str]] = {
+BUILTIN_SKILL_DEFINITIONS: dict[str, dict[str, Any]] = {
     "code-workspace-guide": {
         "description": "编码任务工作流：检查工作区和 AGENTS.md，小步修改并验证。",
         "body": (
@@ -829,6 +995,14 @@ BUILTIN_SKILL_DEFINITIONS: dict[str, dict[str, str]] = {
             "3. Use search tools for symbols and run available tests or checks after edits.\n"
             "4. Report changed files, verification commands and remaining risks clearly."
         ),
+        "files": {
+            "reference/checklist.md": (
+                "# Code workspace checklist\n\n"
+                "- Read AGENTS.md before editing.\n"
+                "- Verify changes with tests or focused commands.\n"
+                "- Report changed files and remaining risks.\n"
+            )
+        },
     },
     "general-structured-task": {
         "description": "通用任务拆解：先澄清目标，再分步执行并汇报结果。",
@@ -914,8 +1088,20 @@ BUILTIN_TOOL_NAMES: tuple[str, ...] = (
     "browser_type",
     "browser_scroll",
     "browser_screenshot",
+    "browser_tabs",
+    "browser_find",
+    "browser_wait_for",
+    "browser_evaluate",
+    "browser_console",
+    "browser_network",
+    "browser_upload",
+    "browser_download",
+    "browser_trace",
     "web_fetch",
     "web_search",
+    "worktree_list",
+    "worktree_create",
+    "worktree_remove",
 )
 
 _CUSTOM_TOOL_RUNNER = r"""

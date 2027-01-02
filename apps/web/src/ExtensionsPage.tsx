@@ -1,6 +1,7 @@
 import type {
   AgentApiModel,
   AgentSkillsApiModel,
+  AgentSubagentsApiModel,
   AgentToolsApiModel,
   CustomToolFileApiModel,
   McpServerStatusApiModel,
@@ -20,7 +21,7 @@ export interface ExtensionsPageProps {
   embedded?: boolean;
 }
 
-export type ExtensionSection = "skills" | "mcp" | "custom" | "templates";
+export type ExtensionSection = "skills" | "subagents" | "mcp" | "custom" | "templates";
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -79,6 +80,8 @@ function SkillsSection({
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [body, setBody] = useState("");
+  const [autoinvoke, setAutoinvoke] = useState(false);
+  const [disableModelInvocation, setDisableModelInvocation] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
 
   useEffect(() => {
@@ -141,11 +144,15 @@ function SkillsSection({
         description: description.trim(),
         body,
         enabled: true,
+        autoinvoke,
+        disable_model_invocation: disableModelInvocation,
       });
       setData(result);
       setName("");
       setDescription("");
       setBody("");
+      setAutoinvoke(false);
+      setDisableModelInvocation(false);
       setMessage("技能已保存并启用，下一次运行安全生效");
     } catch (caught) {
       setError(errorText(caught));
@@ -210,6 +217,29 @@ function SkillsSection({
               ) : (
                 <p className="error">校验失败：{skill.error}</p>
               )}
+              <div className="inline-options">
+                {skill.autoinvoke ? (
+                  <span className="extension-badge">autoinvoke</span>
+                ) : null}
+                {skill.disable_model_invocation ? (
+                  <span className="extension-badge">disable-model-invocation</span>
+                ) : null}
+                {(skill.files ?? []).length > 0 ? (
+                  <span className="extension-badge">{skill.files?.length} 个附带文件</span>
+                ) : null}
+              </div>
+              {(skill.files ?? []).length > 0 ? (
+                <details className="advanced-settings">
+                  <summary>附带文件样例（最多展示前 10 个）</summary>
+                  <ul className="hint">
+                    {(skill.files ?? []).slice(0, 10).map((file) => (
+                      <li key={file}>
+                        <code>{file}</code>
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              ) : null}
               <small className="hint">{skill.path}</small>
             </div>
           ))}
@@ -248,6 +278,24 @@ function SkillsSection({
               placeholder="完整技能指令..."
             />
           </label>
+          <div className="inline-options">
+            <label className="checkbox-option">
+              <input
+                type="checkbox"
+                checked={autoinvoke}
+                onChange={(event) => setAutoinvoke(event.target.checked)}
+              />
+              <span>autoinvoke（每次动态提示自动携带正文）</span>
+            </label>
+            <label className="checkbox-option">
+              <input
+                type="checkbox"
+                checked={disableModelInvocation}
+                onChange={(event) => setDisableModelInvocation(event.target.checked)}
+              />
+              <span>disable-model-invocation（禁止模型加载）</span>
+            </label>
+          </div>
           <div className="modal-actions">
             <button type="submit">保存技能</button>
           </div>
@@ -762,6 +810,197 @@ function CustomToolsSection({
   );
 }
 
+function SubagentsSection({
+  client,
+  agent,
+}: {
+  client: RuntimeClient;
+  agent: AgentApiModel;
+}): ReactElement {
+  const [data, setData] = useState<AgentSubagentsApiModel | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [filename, setFilename] = useState("reviewer.md");
+  const [content, setContent] = useState(
+    "---\nname: reviewer\ndescription: 代码审查子智能体\ntools: ls, read_file, grep_search, glob_search\n---\n\n你是代码审查子智能体。阅读相关文件并给出具体问题与改进建议。",
+  );
+  const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    void client
+      .listAgentSubagents(agent.id)
+      .then((result) => {
+        if (!cancelled) setData(result);
+      })
+      .catch((caught) => {
+        if (!cancelled) setError(errorText(caught));
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [agent.id, client]);
+
+  async function importFile(file: File): Promise<void> {
+    setMessage(null);
+    setError(null);
+    setBusy(true);
+    try {
+      const text = await file.text();
+      const result = await client.importAgentSubagent(agent.id, {
+        filename: file.name,
+        content: text,
+      });
+      setData(result);
+      setMessage(`已导入子智能体配置 ${file.name}`);
+    } catch (caught) {
+      setError(errorText(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handlePasteImport(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    setMessage(null);
+    setError(null);
+    setBusy(true);
+    try {
+      const result = await client.importAgentSubagent(agent.id, {
+        filename: filename.trim(),
+        content,
+      });
+      setData(result);
+      setMessage(`已导入子智能体配置 ${filename.trim()}`);
+    } catch (caught) {
+      setError(errorText(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDelete(name: string): Promise<void> {
+    setMessage(null);
+    setError(null);
+    setBusy(true);
+    try {
+      const result = await client.deleteAgentSubagent(agent.id, name);
+      setData(result);
+      setMessage(`已删除子智能体配置 ${name}`);
+    } catch (caught) {
+      setError(errorText(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (loading) {
+    return <p className="hint">正在加载子智能体配置...</p>;
+  }
+  return (
+    <div className="extension-section">
+      <p className="hint">
+        内置 general / explore 之外，可在 Agent 私有的 <code>subagents/</code> 目录导入独立
+        Markdown（frontmatter + 正文）或 JSON 子智能体配置文件。文件随 Agent 导出/导入，
+        不跨 Agent 共享。
+      </p>
+      {message ? <p className="settings-message">{message}</p> : null}
+      {error ? <p className="error">{error}</p> : null}
+      <section className="settings-panel">
+        <h3>已导入子智能体</h3>
+        <p className="hint">{data?.subagents_dir}</p>
+        <div className="extension-list">
+          {(data?.subagents ?? []).map((item) => (
+            <div className="extension-card" key={item.name}>
+              <div className="extension-card-head">
+                <strong>{item.name}</strong>
+                {item.model_pk ? <span className="extension-badge">{item.model_pk}</span> : null}
+                <span className="extension-badge">
+                  {item.tools.length > 0 ? item.tools.join(", ") : "完整工具集"}
+                </span>
+                <button
+                  type="button"
+                  className="secondary danger icon-button extension-delete-button"
+                  disabled={busy}
+                  onClick={() => setPendingDelete(item.name)}
+                >
+                  删除
+                </button>
+              </div>
+              <p className="hint">{item.description || "（无描述）"}</p>
+              <small className="hint">{item.source_file}</small>
+            </div>
+          ))}
+          {(data?.subagents ?? []).length === 0 ? (
+            <p className="hint">尚未导入独立子智能体配置文件。</p>
+          ) : null}
+        </div>
+      </section>
+      <section className="settings-panel">
+        <h3>导入配置文件</h3>
+        <label>
+          从本地选择 .md / .json 文件
+          <input
+            type="file"
+            accept=".md,.markdown,.json"
+            disabled={busy}
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              event.target.value = "";
+              if (file) void importFile(file);
+            }}
+          />
+        </label>
+        <form className="settings-form" onSubmit={(event) => void handlePasteImport(event)}>
+          <label>
+            文件名
+            <input
+              required
+              value={filename}
+              onChange={(event) => setFilename(event.target.value)}
+              placeholder="reviewer.md 或 reviewer.json"
+            />
+          </label>
+          <label>
+            配置内容（Markdown frontmatter 或 JSON）
+            <textarea
+              required
+              rows={10}
+              spellCheck={false}
+              value={content}
+              onChange={(event) => setContent(event.target.value)}
+            />
+          </label>
+          <div className="modal-actions">
+            <button type="submit" disabled={busy}>
+              导入子智能体配置
+            </button>
+          </div>
+        </form>
+      </section>
+      {pendingDelete ? (
+        <ConfirmDialog
+          title="删除子智能体配置"
+          message={`确认删除子智能体配置 ${pendingDelete}？`}
+          onCancel={() => setPendingDelete(null)}
+          onConfirm={() => {
+            const target = pendingDelete;
+            setPendingDelete(null);
+            void handleDelete(target);
+          }}
+        />
+      ) : null}
+    </div>
+  );
+}
+
 function TemplatesSection({
   client,
   agent,
@@ -1095,6 +1334,7 @@ export function ExtensionsPage({
         {(
           [
             ["skills", "Agent Skills"],
+            ["subagents", "子智能体配置"],
             ["mcp", "MCP Server"],
             ["custom", "自定义工具"],
             ["templates", "模板与 Fork"],
@@ -1116,6 +1356,7 @@ export function ExtensionsPage({
         ))}
       </div>
       {section === "skills" ? <SkillsSection client={client} agent={agent} /> : null}
+      {section === "subagents" ? <SubagentsSection client={client} agent={agent} /> : null}
       {section === "mcp" ? <McpSection client={client} agent={agent} /> : null}
       {section === "custom" ? <CustomToolsSection client={client} agent={agent} /> : null}
       {section === "templates" ? (

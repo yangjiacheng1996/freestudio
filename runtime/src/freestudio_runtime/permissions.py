@@ -232,6 +232,12 @@ _PRESET_COMMON_RULES: list[dict[str, str]] = [
     {"action": "web_fetch", "resource": _ANY_KNOWN, "effect": "allow"},
     {"action": "web_search", "resource": _ANY_KNOWN, "effect": "allow"},
     {"action": "browser_snapshot", "resource": "*", "effect": "allow"},
+    {"action": "browser_find", "resource": "*", "effect": "allow"},
+    {"action": "browser_wait_for", "resource": "*", "effect": "allow"},
+    {"action": "browser_console", "resource": "*", "effect": "allow"},
+    {"action": "browser_network", "resource": "*", "effect": "allow"},
+    {"action": "browser_tabs", "resource": "list", "effect": "allow"},
+    {"action": "worktree_list", "resource": "*", "effect": "allow"},
     {"action": "shell", "resource": "readonly:*", "effect": "allow"},
 ]
 
@@ -692,7 +698,9 @@ def _split_shell_tokens(
     return [segment for segment in segments if segment], redirects, unsafe
 
 
-def analyze_shell_command(command: str, workspace: Path) -> PermissionAssessment:
+def analyze_shell_command(
+    command: str, workspace: Path, *, workdir: Path | None = None
+) -> PermissionAssessment:
     """Conservative analyzer for ``action=shell`` calls.
 
     * proven read-only pipelines get resources prefixed ``readonly:`` so the
@@ -704,6 +712,15 @@ def analyze_shell_command(command: str, workspace: Path) -> PermissionAssessment
     * dynamic/unparseable shell commands are marked ``known=False``.
     """
     workspace_root = workspace.resolve()
+    initial_dir = workspace_root
+    if workdir is not None:
+        try:
+            candidate = (workdir if workdir.is_absolute() else workspace_root / workdir).resolve()
+            candidate.relative_to(workspace_root)
+            if candidate.is_dir():
+                initial_dir = candidate
+        except (OSError, ValueError):
+            pass
     raw = command.strip()
     if not raw:
         return PermissionAssessment(
@@ -754,7 +771,7 @@ def analyze_shell_command(command: str, workspace: Path) -> PermissionAssessment
     any_irreversible = False
     any_unknown = False
     reasons: list[str] = []
-    current_dir = workspace_root
+    current_dir = initial_dir
     for segment in segments:
         (
             safe,
@@ -863,6 +880,23 @@ def _simple_analyzer(
     return analyze
 
 
+def _irreversible_analyzer(action: str, resource_key: str):
+    base = _simple_analyzer(action, resource_key=resource_key, require_arg=True)
+
+    def analyze(request: ToolCallRequest) -> PermissionAssessment:
+        assessment = base(request)
+        return PermissionAssessment(
+            action=assessment.action,
+            resources=assessment.resources,
+            boundary=assessment.boundary,
+            irreversible=True,
+            known=assessment.known,
+            reason=assessment.reason,
+        )
+
+    return analyze
+
+
 def _browser_screenshot_analyzer(request: ToolCallRequest) -> PermissionAssessment:
     value = _string_arg(request, "path") or "browser_screenshot.png"
     return PermissionAssessment(
@@ -904,6 +938,63 @@ def build_analyzers(workspace: Path) -> dict[str, Any]:
 
     base_analyzers = default_analyzers(shell_analyzer=shell_analyzer)
 
+    def _shell_with_workdir(request: ToolCallRequest) -> PermissionAssessment:
+        args = request.tool_call.get("args")
+        args_map = args if isinstance(args, dict) else {}
+        command = args_map.get("command")
+        if not isinstance(command, str) or not command.strip():
+            return PermissionAssessment(
+                action="shell",
+                resources=("*",),
+                known=False,
+                reason="missing or invalid 'command' argument",
+            )
+        raw_workdir = args_map.get("workdir")
+        if raw_workdir is None or (isinstance(raw_workdir, str) and not raw_workdir.strip()):
+            return analyze_shell_command(command, workspace_root)
+        if not isinstance(raw_workdir, str):
+            return PermissionAssessment(
+                action="shell",
+                resources=("boundary:invalid workdir",),
+                boundary=True,
+                known=False,
+                reason="invalid workdir argument",
+            )
+        normalized = raw_workdir.strip()
+        parsed = Path(normalized)
+        if parsed.is_absolute():
+            candidate = parsed
+        else:
+            candidate = workspace_root / normalized.lstrip("/")
+        try:
+            resolved = candidate.resolve()
+            resolved.relative_to(workspace_root)
+        except (OSError, ValueError):
+            return PermissionAssessment(
+                action="shell",
+                resources=(f"boundary:workdir={normalized}",),
+                boundary=True,
+                known=False,
+                reason="workdir is outside the workspace",
+            )
+        assessment = analyze_shell_command(command, workspace_root, workdir=resolved)
+        if assessment.known and not assessment.boundary and resolved != workspace_root:
+            # Keep cmd string for readability while retaining read-only status.
+            resources = tuple(assessment.resources)
+            prefix = "readonly:" if resources and resources[0].startswith("readonly:") else ""
+            return PermissionAssessment(
+                action=assessment.action,
+                resources=(*resources, f"{prefix}workdir={normalized}"),
+                boundary=assessment.boundary,
+                irreversible=assessment.irreversible,
+                known=assessment.known,
+                reason=assessment.reason,
+            )
+        return assessment
+
+    base_analyzers["run_command"] = _shell_with_workdir
+    base_analyzers["run_background_command"] = _shell_with_workdir
+
     def _prefix_search_pattern(analyzer: Any):
         def analyze(request: ToolCallRequest) -> PermissionAssessment:
             assessment = analyzer(request)
@@ -926,6 +1017,54 @@ def build_analyzers(workspace: Path) -> dict[str, Any]:
     analyzers = dict(base_analyzers)
     analyzers["glob_search"] = _prefix_search_pattern(base_analyzers["glob_search"])
     analyzers["grep_search"] = _prefix_search_pattern(base_analyzers["grep_search"])
+
+    def _extended_patch_analyzer(request: ToolCallRequest) -> PermissionAssessment:
+        args = request.tool_call.get("args")
+        args_map = args if isinstance(args, dict) else {}
+        patch = args_map.get("patch")
+        if not isinstance(patch, str) or not patch.strip():
+            return PermissionAssessment(
+                action="write",
+                resources=("*",),
+                known=False,
+                reason="missing or empty 'patch' argument",
+            )
+        try:
+            from .file_tools import _parse_patch
+
+            parsed = _parse_patch(patch)
+            raw_paths: list[str] = []
+            irreversible = False
+            for item in parsed:
+                if item.old_path:
+                    raw_paths.append(item.old_path)
+                if item.new_path:
+                    raw_paths.append(item.new_path)
+                if item.new_path is None or (
+                    item.old_path is not None and item.old_path != item.new_path
+                ):
+                    irreversible = True
+        except Exception as exc:
+            return PermissionAssessment(
+                action="write",
+                resources=("*",),
+                known=False,
+                reason=f"unparseable patch ({type(exc).__name__})",
+            )
+        resources = tuple(dict.fromkeys("/" + str(item).lstrip("/") for item in raw_paths if item))
+        traversal = any(".." in str(item).split("/") or "~" in str(item) for item in raw_paths)
+        return PermissionAssessment(
+            action="write",
+            resources=resources or ("*",),
+            boundary=traversal,
+            irreversible=irreversible,
+            known=True,
+            reason="path traversal"
+            if traversal
+            else ("patch deletes or renames files" if irreversible else ""),
+        )
+
+    analyzers["apply_patch"] = _extended_patch_analyzer
     analyzers.update(
         {
             "write_todos": _simple_analyzer("todo"),
@@ -940,6 +1079,22 @@ def build_analyzers(workspace: Path) -> dict[str, Any]:
             "browser_type": _simple_analyzer("browser_type"),
             "browser_scroll": _simple_analyzer("browser_scroll"),
             "browser_screenshot": _browser_screenshot_analyzer,
+            "browser_tabs": _simple_analyzer("browser_tabs", resource_key="op", require_arg=False),
+            "browser_find": _simple_analyzer("browser_find"),
+            "browser_wait_for": _simple_analyzer("browser_wait_for"),
+            "browser_evaluate": _simple_analyzer("browser_evaluate"),
+            "browser_console": _simple_analyzer("browser_console"),
+            "browser_network": _simple_analyzer("browser_network"),
+            "browser_upload": _simple_analyzer(
+                "browser_upload", resource_key="selector", require_arg=True
+            ),
+            "browser_download": _url_analyzer("browser_download"),
+            "browser_trace": _simple_analyzer(
+                "browser_trace", resource_key="action", require_arg=False
+            ),
+            "worktree_list": _simple_analyzer("worktree_list"),
+            "worktree_create": _simple_analyzer("worktree", resource_key="name", require_arg=False),
+            "worktree_remove": _irreversible_analyzer("worktree_remove", "worktree_id"),
         }
     )
     return analyzers

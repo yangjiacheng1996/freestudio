@@ -324,6 +324,9 @@ class SkillOut(ApiModel):
     enabled: bool
     valid: bool = True
     error: str | None = None
+    autoinvoke: bool = False
+    disable_model_invocation: bool = False
+    files: list[str] = Field(default_factory=list)
 
 
 class SkillsOut(ApiModel):
@@ -342,6 +345,8 @@ class SkillUpsertIn(ApiModel):
     description: str = Field(min_length=1, max_length=512)
     body: str = Field(min_length=1, max_length=100_000)
     enabled: bool = True
+    autoinvoke: bool = False
+    disable_model_invocation: bool = False
 
 
 class McpConfigOut(ApiModel):
@@ -427,6 +432,8 @@ class AgentCreate(ApiModel):
     local_only: bool = False
     system_prompt: str | None = None
     workspace_path: str | None = Field(default=None, max_length=4096)
+    instructions: list[str] = Field(default_factory=list)
+    formatter_command: str | None = Field(default=None, max_length=1024)
 
 
 class AgentUpdate(ApiModel):
@@ -436,6 +443,8 @@ class AgentUpdate(ApiModel):
     fallback_model_pks: list[str] | None = None
     local_only: bool | None = None
     system_prompt: str | None = None
+    instructions: list[str] | None = None
+    formatter_command: str | None = Field(default=None, max_length=1024)
 
 
 class AgentOut(ApiModel):
@@ -461,6 +470,8 @@ class AgentDetailOut(AgentOut):
     fallback_model_pks: list[str] = Field(default_factory=list)
     local_only: bool = False
     system_prompt: str
+    instructions: list[str] = Field(default_factory=list)
+    formatter_command: str | None = None
     template_system_prompt: str
     template_latest_version: str | None = None
     template_update_available: bool = False
@@ -874,3 +885,139 @@ class SessionRevertOut(ApiModel):
     target_run_id: str | None = None
     prompt_text: str | None = None
     created_at: str | None = None
+
+
+class WebSettingsOut(ApiModel):
+    schemaVersion: int
+    web_search_enabled: bool
+    search_provider: str
+    search_base_url: str
+    search_timeout_seconds: float
+    search_max_results: int
+    search_rate_limit_per_minute: int
+    fetch_timeout_seconds: float
+    fetch_max_bytes: int
+    fetch_max_chars: int
+    has_search_api_key: bool
+
+
+class WebSettingsUpdate(ApiModel):
+    web_search_enabled: bool | None = None
+    search_provider: str | None = None
+    search_base_url: str | None = Field(default=None, max_length=2048)
+    search_timeout_seconds: float | None = Field(default=None, ge=1, le=120)
+    search_max_results: int | None = Field(default=None, ge=1, le=20)
+    search_rate_limit_per_minute: int | None = Field(default=None, ge=1, le=300)
+    fetch_timeout_seconds: float | None = Field(default=None, ge=1, le=120)
+    fetch_max_bytes: int | None = Field(default=None, ge=1024, le=20 * 1024 * 1024)
+    fetch_max_chars: int | None = Field(default=None, ge=1000, le=100_000)
+    api_key: str | None = Field(default=None, max_length=4096)
+
+
+class WorkspaceFileOut(ApiModel):
+    path: str
+    name: str
+
+
+class UserShellIn(ApiModel):
+    command: str = Field(min_length=1, max_length=100_000)
+    timeout: float = Field(default=120.0, gt=0, le=600)
+
+
+class UserShellOut(ApiModel):
+    session_id: str
+    command: str
+    output: str
+    exit_code: int
+
+
+class SideQuestionIn(ApiModel):
+    content: str = Field(min_length=1, max_length=100_000)
+    confirm_remote: bool = False
+
+
+class SideQuestionOut(ApiModel):
+    session_id: str
+    answer: str
+    ephemeral: bool = True
+
+
+class SnapshotStatusOut(ApiModel):
+    session_id: str
+    active: int
+    redo: int
+
+
+class SnapshotActionOut(ApiModel):
+    session_id: str
+    ok: bool = True
+    action: str
+    message: str
+    restored_files: int = 0
+    skipped_files: int = 0
+    from_step: int | None = None
+    to_step: int | None = None
+    step: int | None = None
+    snapshot_id: str | None = None
+    timestamp: str | None = None
+
+
+class InstructionOut(ApiModel):
+    path: str
+    content: str
+
+
+class InstructionUpdateIn(ApiModel):
+    content: str = Field(max_length=200_000)
+
+
+class WorktreeOut(ApiModel):
+    id: str
+    agent_id: str
+    session_id: str | None = None
+    name: str
+    path: str
+    branch: str
+    base_path: str
+    workspace_id: str
+    created_at: str
+
+
+class WorktreeCreateIn(ApiModel):
+    name: str | None = Field(default=None, max_length=64)
+
+
+class SessionWorktreeMigrateIn(ApiModel):
+    worktree_id: str | None = None
+
+
+class SessionWorktreeOut(ApiModel):
+    session_id: str
+    workspace_id: str
+    workspace_path: str
+    worktree_id: str | None = None
+
+
+class WorktreeDeleteIn(ApiModel):
+    confirmed: bool = False
+
+
+class SubagentFileOut(ApiModel):
+    name: str
+    description: str
+    system_prompt: str
+    tools: list[str] = Field(default_factory=list)
+    model_pk: str | None = None
+    can_delegate: bool = False
+    source_file: str | None = None
+
+
+class SubagentImportIn(ApiModel):
+    filename: str = Field(min_length=1, max_length=128)
+    content: str = Field(min_length=1, max_length=200_000)
+
+
+class SubagentsOut(ApiModel):
+    agent_id: str
+    subagents_dir: str
+    subagents: list[SubagentFileOut] = Field(default_factory=list)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import shutil
 import threading
 import unicodedata
@@ -71,7 +72,9 @@ from .schemas import (
     SkillsOut,
     SkillsUpdateIn,
     SkillUpsertIn,
+    SubagentFileOut,
     SubagentSessionOut,
+    SubagentsOut,
     SystemPromptVersionOut,
     TemplateForkIn,
     TemplateOut,
@@ -542,6 +545,18 @@ class AgentService:
                     history.append(SystemPromptVersionOut(content=content, saved_at=saved_at))
         base = self._agent_out(row)
         workspace = self.get_workspace(agent_id)
+        raw_instructions = config.get("instructions")
+        instructions = (
+            [str(item) for item in raw_instructions if isinstance(item, str)]
+            if isinstance(raw_instructions, list)
+            else []
+        )
+        raw_formatter = config.get("formatter")
+        formatter_command = (
+            str(raw_formatter.get("command")).strip()
+            if isinstance(raw_formatter, dict) and isinstance(raw_formatter.get("command"), str)
+            else (str(raw_formatter).strip() if isinstance(raw_formatter, str) else None)
+        )
         return AgentDetailOut(
             **base.model_dump(),
             model_pks=model_pks,
@@ -549,6 +564,8 @@ class AgentService:
             fallback_model_pks=fallback_pks,
             local_only=bool(config.get("local_only", False)),
             system_prompt=str(system_prompt) if system_prompt is not None else "",
+            instructions=instructions,
+            formatter_command=formatter_command or None,
             template_system_prompt=template_prompt,
             template_latest_version=template_latest_version,
             template_update_available=template_update_available,
@@ -715,6 +732,14 @@ class AgentService:
         if "local_only" in fields and payload.local_only is not None:
             local_only = payload.local_only
 
+        instructions = config.get("instructions")
+        if "instructions" in fields and payload.instructions is not None:
+            instructions = [item.strip() for item in payload.instructions if item.strip()]
+        formatter_command = config.get("formatter")
+        if "formatter_command" in fields:
+            raw_command = (payload.formatter_command or "").strip()
+            formatter_command = {"command": raw_command} if raw_command else None
+
         current_prompt = config.get("system_prompt")
         current_prompt = str(current_prompt) if current_prompt is not None else ""
         system_prompt = current_prompt
@@ -741,8 +766,13 @@ class AgentService:
                 "local_only": local_only,
                 "system_prompt": system_prompt,
                 "system_prompt_history": prompt_history,
+                "instructions": instructions if isinstance(instructions, list) else [],
             }
         )
+        if formatter_command:
+            config["formatter"] = formatter_command
+        else:
+            config.pop("formatter", None)
         config_path = self.paths.root / str(row["config_path"]) / "agent.json"
         config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
         now = _now()
@@ -826,8 +856,11 @@ class AgentService:
                 "local_only": payload.local_only,
                 "trusted_tools": [],
                 "system_prompt_history": [],
+                "instructions": [item.strip() for item in payload.instructions if item.strip()],
             }
         )
+        if payload.formatter_command and payload.formatter_command.strip():
+            config["formatter"] = {"command": payload.formatter_command.strip()}
         self._materialize_template_skills(skills_dir, template_config)
         materialize_template_tool_files(tools_dir, template_config)
         ensure_mcp_config(agent_dir, self.cipher)
@@ -1031,6 +1064,19 @@ class AgentService:
                 )
             except ValueError:
                 continue
+            raw_files = definition.get("files")
+            if isinstance(raw_files, dict):
+                skill_dir = skills_dir / name
+                for relative, content in raw_files.items():
+                    if not isinstance(relative, str) or not isinstance(content, str):
+                        continue
+                    target = (skill_dir / relative).resolve()
+                    try:
+                        target.relative_to(skill_dir.resolve())
+                    except ValueError:
+                        continue
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text(content, encoding="utf-8")
 
     def get_agent_skills(self, agent_id: str) -> SkillsOut:
         self.get_agent_row(agent_id)
@@ -1047,6 +1093,9 @@ class AgentService:
                 enabled=record.valid and record.name in enabled_set,
                 valid=record.valid,
                 error=record.error,
+                autoinvoke=record.autoinvoke,
+                disable_model_invocation=record.disable_model_invocation,
+                files=list(record.files),
             )
             for record in records
         ]
@@ -1080,6 +1129,8 @@ class AgentService:
                 name=payload.name.strip(),
                 description=payload.description,
                 body=payload.body,
+                autoinvoke=payload.autoinvoke,
+                disable_model_invocation=payload.disable_model_invocation,
             )
         except ValueError as exc:
             raise ApiError(code="validation", message=str(exc), status_code=422) from exc
@@ -1112,6 +1163,105 @@ class AgentService:
                 json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8"
             )
         return self.get_agent_skills(agent_id)
+
+    def subagents_dir(self, agent_id: str) -> Path:
+        return self.agent_dir(agent_id) / "subagents"
+
+    def get_agent_subagents(self, agent_id: str) -> SubagentsOut:
+        from .subagents import load_subagent_files, resolve_subagent_definitions
+
+        self.get_agent_row(agent_id)
+        directory = self.subagents_dir(agent_id)
+        config = self.read_agent_config(agent_id)
+        definitions = resolve_subagent_definitions(config, directory)
+        files = load_subagent_files(directory)
+        items: list[SubagentFileOut] = []
+        builtin_ids = {"general", "explore"}
+        for name, raw in sorted(files.items()):
+            definition = definitions.get(name)
+            if definition is None or name in builtin_ids:
+                continue
+            items.append(
+                SubagentFileOut(
+                    name=name,
+                    description=definition.description,
+                    system_prompt=definition.system_prompt,
+                    tools=list(definition.tools or []),
+                    model_pk=definition.model_pk,
+                    can_delegate=definition.can_delegate,
+                    source_file=str(raw.get("source_file") or ""),
+                )
+            )
+        return SubagentsOut(
+            agent_id=agent_id,
+            subagents_dir=str(directory),
+            subagents=items,
+        )
+
+    def import_agent_subagent(self, agent_id: str, filename: str, content: str) -> SubagentsOut:
+        from .subagents import load_subagent_files, parse_subagent_file
+
+        self.get_agent_row(agent_id)
+        name = Path(filename).name
+        if name != filename or not re.match(
+            r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}\.(md|markdown|json)$", name
+        ):
+            raise ApiError(
+                code="validation",
+                message="子智能体配置文件名必须是安全的 .md/.json 文件名",
+                status_code=422,
+            )
+        directory = self.subagents_dir(agent_id)
+        directory.mkdir(parents=True, exist_ok=True)
+        target = (directory / name).resolve()
+        try:
+            target.relative_to(directory.resolve())
+        except ValueError as exc:
+            raise ApiError(
+                code="validation", message="子智能体配置路径越界", status_code=422
+            ) from exc
+        temp = target.with_name(f".{target.stem}.tmp{target.suffix}")
+        temp.write_text(content, encoding="utf-8")
+        try:
+            parsed_name, _raw = parse_subagent_file(temp)
+        except (ValueError, json.JSONDecodeError) as exc:
+            temp.unlink(missing_ok=True)
+            raise ApiError(
+                code="validation",
+                message=f"子智能体配置文件无效: {exc}",
+                status_code=422,
+            ) from exc
+        existing = load_subagent_files(directory)
+        for other_name, raw in existing.items():
+            if other_name == parsed_name and raw.get("source_file") != name:
+                temp.unlink(missing_ok=True)
+                raise ApiError(
+                    code="conflict",
+                    message=f"已存在同名子智能体 {parsed_name}（{raw.get('source_file')}）",
+                    status_code=409,
+                )
+        target.write_text(content, encoding="utf-8")
+        temp.unlink(missing_ok=True)
+        return self.get_agent_subagents(agent_id)
+
+    def delete_agent_subagent(self, agent_id: str, subagent_name: str) -> SubagentsOut:
+        from .subagents import parse_subagent_file
+
+        self.get_agent_row(agent_id)
+        directory = self.subagents_dir(agent_id)
+        if not directory.is_dir():
+            raise ApiError(code="not_found", message="子智能体配置不存在", status_code=404)
+        for path in sorted(directory.iterdir()):
+            if not path.is_file():
+                continue
+            try:
+                name, _raw = parse_subagent_file(path)
+            except (OSError, ValueError, json.JSONDecodeError):
+                continue
+            if name == subagent_name:
+                path.unlink()
+                return self.get_agent_subagents(agent_id)
+        raise ApiError(code="not_found", message="子智能体配置不存在", status_code=404)
 
     def runtime_mcp_servers(
         self, agent_id: str
@@ -1660,6 +1810,27 @@ class AgentService:
                 )
         return result
 
+    def session_workspace(self, session_row: Any) -> tuple[str, Path]:
+        """Return the workspace linked to a session, falling back to the active workspace."""
+        workspace_id = None
+        try:
+            workspace_id = session_row["workspace_id"]
+        except (KeyError, IndexError, TypeError):
+            workspace_id = None
+        if workspace_id:
+            with self.db.connection() as conn:
+                row = conn.execute(
+                    "SELECT * FROM workspaces WHERE id=?", (workspace_id,)
+                ).fetchone()
+            if row is not None:
+                if row["kind"] == "default":
+                    path = self.default_workspace_path(str(session_row["agent_id"]))
+                else:
+                    path = Path(str(row["path"]))
+                if path.exists() and path.is_dir():
+                    return str(row["id"]), path
+        return self.active_workspace(str(session_row["agent_id"]))
+
     def create_subagent_session(
         self,
         *,
@@ -1671,7 +1842,8 @@ class AgentService:
         model_pk: str | None,
     ) -> SessionOut:
         self.get_agent_row(agent_id)
-        workspace_id, _workspace = self.active_workspace(agent_id)
+        parent_row = self.get_session_row(parent_session_id)
+        workspace_id, _workspace = self.session_workspace(parent_row)
         session_id = f"ses_{uuid.uuid4().hex[:16]}"
         now = _now()
         with self.db.connection() as conn:

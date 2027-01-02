@@ -32,6 +32,7 @@ import { resizeComposerTextarea } from "./composerTextarea";
 import { AgentIOSection } from "./AgentIOSection";
 import { CreateAgentModal } from "./CreateAgentModal";
 import { CleanupSettings } from "./CleanupSettings";
+import { CommandPalette, type CommandPaletteItem } from "./CommandPalette";
 import { CredentialSettings } from "./CredentialSettings";
 import { DeleteAgentModal } from "./DeleteAgentModal";
 import { EditAgentModal, type AgentEditTab } from "./EditAgentModal";
@@ -65,6 +66,8 @@ import {
 } from "./timelinePresets";
 import { isScheduleEvent, scheduleEventLabel } from "./scheduleEvents";
 import { ToolResultView } from "./ToolResultView";
+import { WebSettingsPage } from "./WebSettingsPage";
+import { WorktreeModal } from "./WorktreeModal";
 import { parseToolResult } from "./toolResultContract";
 import { useAppStore } from "./store";
 
@@ -924,6 +927,10 @@ export function App(): ReactElement {
   const stageRevert = useAppStore((state) => state.stageRevert);
   const clearRevert = useAppStore((state) => state.clearRevert);
   const commitRevert = useAppStore((state) => state.commitRevert);
+  const undoSnapshot = useAppStore((state) => state.undoSnapshot);
+  const redoSnapshot = useAppStore((state) => state.redoSnapshot);
+  const runUserShell = useAppStore((state) => state.runUserShell);
+  const askSideQuestion = useAppStore((state) => state.askSideQuestion);
   const replyInteraction = useAppStore((state) => state.replyInteraction);
 
   const [baseUrl, setBaseUrl] = useState("http://127.0.0.1:20001");
@@ -934,6 +941,11 @@ export function App(): ReactElement {
   const [imageError, setImageError] = useState<string | null>(null);
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const [slashIndex, setSlashIndex] = useState(0);
+  const [atMatches, setAtMatches] = useState<Array<{ path: string; name: string }>>([]);
+  const [atIndex, setAtIndex] = useState(0);
+  const [sideAnswer, setSideAnswer] = useState<{ question: string; answer: string } | null>(null);
+  const [worktreeModalOpen, setWorktreeModalOpen] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [delivery, setDelivery] = useState<"queue" | "steer">("queue");
   const [timelinePresetId, setTimelinePresetId] = useState<TimelinePreset>(() =>
     loadTimelinePreset(),
@@ -945,7 +957,9 @@ export function App(): ReactElement {
   const plusMenuRef = useRef<HTMLDivElement | null>(null);
   const [initPhase, setInitPhase] = useState("正在启动本地运行时并读取实例信息...");
   const [bootstrapAttempt, setBootstrapAttempt] = useState(0);
-  const [activeView, setActiveView] = useState<"agents" | "models" | "storage" | "schedules">("agents");
+  const [activeView, setActiveView] = useState<
+    "agents" | "models" | "web" | "storage" | "schedules"
+  >("agents");
   const [storageSection, setStorageSection] = useState<"directory" | "cleanup" | "credentials" | "sync">("directory");
   const [showCreateAgent, setShowCreateAgent] = useState(false);
   const [showImportAgent, setShowImportAgent] = useState(false);
@@ -977,10 +991,65 @@ export function App(): ReactElement {
     slashQuery !== null && slashMatches.length > 0 && interactions.length === 0;
   const boundedSlashIndex =
     enabledSlashMatches.length > 0 ? Math.min(slashIndex, enabledSlashMatches.length - 1) : 0;
+  const atTokenMatch = /(?:^|\s)@([^\s@]*)$/.exec(prompt);
+  const atQuery = atTokenMatch ? (atTokenMatch[1] ?? "") : null;
+  const showAtMenu =
+    atQuery !== null &&
+    Boolean(activeSessionId) &&
+    interactions.length === 0 &&
+    !sending &&
+    currentSession?.status !== "running" &&
+    !prompt.trimStart().startsWith("/");
+  const boundedAtIndex =
+    atMatches.length > 0 ? Math.min(atIndex, atMatches.length - 1) : 0;
 
   useEffect(() => {
     setSlashIndex(0);
   }, [slashQuery]);
+
+  useEffect(() => {
+    setAtIndex(0);
+  }, [atQuery]);
+
+  useEffect(() => {
+    if (!showAtMenu || !client || !activeSessionId) {
+      setAtMatches([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      void client
+        .listWorkspaceFiles(activeSessionId, atQuery ?? "", 8)
+        .then((files) => {
+          if (!cancelled) {
+            setAtMatches(files);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setAtMatches([]);
+          }
+        });
+    }, 80);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [showAtMenu, atQuery, client, activeSessionId]);
+
+  useEffect(() => {
+    function handlePaletteShortcut(event: KeyboardEvent): void {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        if (document.querySelector(".modal-backdrop")) {
+          return;
+        }
+        event.preventDefault();
+        setCommandPaletteOpen(true);
+      }
+    }
+    window.addEventListener("keydown", handlePaletteShortcut);
+    return () => window.removeEventListener("keydown", handlePaletteShortcut);
+  }, []);
 
   useEffect(() => {
     if (!plusMenuOpen) {
@@ -1272,6 +1341,9 @@ export function App(): ReactElement {
           "/stop  停止当前运行中的任务",
           "/compact  手动压缩当前会话上下文",
           "/model [模型ID或名称]  查看或切换当前会话模型",
+          "/undo  撤销上一个文件步骤快照",
+          "/redo  重做被撤销的文件步骤快照",
+          "/btw 问题  侧问（不写入会话历史）",
           "/help  查看可用命令",
         ].join("\n"),
       });
@@ -1319,7 +1391,49 @@ export function App(): ReactElement {
     }
     if (commandName === "compact") {
       await compactContext();
+      return;
     }
+    if (commandName === "undo") {
+      await undoSnapshot();
+      return;
+    }
+    if (commandName === "redo") {
+      await redoSnapshot();
+      return;
+    }
+    if (commandName === "btw") {
+      const question = args.trim();
+      if (!question) {
+        useAppStore.setState({ alertMessage: "用法：/btw 你的问题" });
+        return;
+      }
+      const result = await askSideQuestion(question);
+      if (result) {
+        setSideAnswer({ question, answer: result.answer });
+      }
+    }
+  }
+
+  function selectAtReference(path: string): void {
+    setPrompt((current) =>
+      current.replace(/(^|\s)@([^\s@]*)$/, (_match, prefix: string) => `${prefix}@${path} `),
+    );
+    setAtMatches([]);
+    setAtIndex(0);
+    textareaRef.current?.focus();
+  }
+
+  function insertAtReference(): void {
+    setPrompt((current) => {
+      if (!current) return "@";
+      return current.endsWith(" ") ? `${current}@` : `${current} @`;
+    });
+    textareaRef.current?.focus();
+  }
+
+  function insertShellShortcut(): void {
+    setPrompt("! ");
+    textareaRef.current?.focus();
   }
 
   function fillSlashCommand(commandName: string): void {
@@ -1393,6 +1507,28 @@ export function App(): ReactElement {
   }
 
   function handleComposerKeyDown(event: ReactKeyboardEvent<HTMLTextAreaElement>): void {
+    if (showAtMenu) {
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        if (atMatches.length === 0) return;
+        const step = event.key === "ArrowDown" ? 1 : -1;
+        setAtIndex((boundedAtIndex + step + atMatches.length) % atMatches.length);
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setPrompt((current) => current.replace(/(^|\s)@([^\s@]*)$/, "$1"));
+        return;
+      }
+      if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey)) {
+        const selected = atMatches[boundedAtIndex];
+        if (selected) {
+          event.preventDefault();
+          selectAtReference(selected.path);
+          return;
+        }
+      }
+    }
     if (!showSlashMenu) {
       return;
     }
@@ -1456,6 +1592,20 @@ export function App(): ReactElement {
       }
       setPrompt("");
       await executeSlashCommand(commandName, parsedSlashCommand.args);
+      return;
+    }
+    if (content.startsWith("!") && pendingImages.length === 0) {
+      if (runBusy) {
+        useAppStore.setState({
+          alertMessage: "当前任务运行中，请等待完成后再执行 ! Shell 快捷命令。",
+        });
+        return;
+      }
+      const command = content.slice(1).trim();
+      setPrompt("");
+      if (command) {
+        await runUserShell(command);
+      }
       return;
     }
     if (!content && pendingImages.length === 0) {
@@ -1628,6 +1778,13 @@ export function App(): ReactElement {
             }}
           >
             模型管理
+          </button>
+          <button
+            type="button"
+            className={activeView === "web" ? "nav-button active" : "nav-button"}
+            onClick={() => setActiveView("web")}
+          >
+            联网与指令
           </button>
           <button
             type="button"
@@ -1865,6 +2022,10 @@ export function App(): ReactElement {
         <main className="settings-main">
           <SettingsPage client={client} />
         </main>
+      ) : activeView === "web" ? (
+        <main className="settings-main">
+          <WebSettingsPage client={client} />
+        </main>
       ) : activeView === "storage" ? (
         <main className="settings-main">
           {storageSection === "directory" ? (
@@ -1950,6 +2111,17 @@ export function App(): ReactElement {
               ) : null}
             </div>
             <div className="chat-header-status">
+              {!isSubagentSession ? (
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={!activeSessionId || runBusy}
+                  title="管理 Git 工作树并迁移当前会话工作区"
+                  onClick={() => setWorktreeModalOpen(true)}
+                >
+                  工作树
+                </button>
+              ) : null}
               <label className="timeline-preset-control">
                 <span>时间轴</span>
                 <select
@@ -2010,7 +2182,9 @@ export function App(): ReactElement {
               ) : item.kind === "message" ? (
                 item.message.role === "notice" ? (
                   <div key={`message-${item.message.id}`} className="timeline-notice" role="status">
-                    <span className="timeline-notice-badge">上下文</span>
+                    <span className="timeline-notice-badge">
+                      {item.message.content.notice_kind === "user_shell" ? "Shell" : "上下文"}
+                    </span>
                     <span>{item.message.content.text ?? "上下文已更新"}</span>
                   </div>
                 ) : item.message.role === "subagent_result" ? (
@@ -2312,7 +2486,7 @@ export function App(): ReactElement {
                         ? delivery === "steer"
                           ? "输入消息将插队到下个模型调用前（Ctrl+Enter 也可发送）..."
                           : "输入消息将在当前任务完成后排队发送..."
-                        : "输入消息，输入 / 使用命令，或粘贴/拖入图片..."
+                        : "输入消息，/ 命令，@ 引用工作区文件（支持 #L10-L20），! 执行 Shell，或粘贴/拖入图片..."
                   }
                   value={prompt}
                   onChange={(event) => setPrompt(event.target.value)}
@@ -2321,6 +2495,32 @@ export function App(): ReactElement {
                   disabled={!activeSessionId || interactions.length > 0}
                 />
                 {imageError ? <p className="error">{imageError}</p> : null}
+                {showAtMenu ? (
+                  <div className="slash-menu at-file-menu" role="listbox" aria-label="工作区文件引用">
+                    <div className="composer-menu-title">工作区文件引用（@）</div>
+                    {atMatches.length === 0 ? (
+                      <p className="hint composer-menu-empty">没有匹配的工作区文件</p>
+                    ) : null}
+                    {atMatches.map((file, fileIndex) => (
+                      <button
+                        key={file.path}
+                        type="button"
+                        role="option"
+                        aria-selected={fileIndex === boundedAtIndex}
+                        className={
+                          fileIndex === boundedAtIndex
+                            ? "slash-command-row selected"
+                            : "slash-command-row"
+                        }
+                        onMouseEnter={() => setAtIndex(fileIndex)}
+                        onClick={() => selectAtReference(file.path)}
+                      >
+                        <span className="slash-command-name">@{file.path}</span>
+                        <span className="slash-command-desc">{file.name}</span>
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
               </div>
               {showSlashMenu ? (
                 <div className="slash-menu" role="listbox" aria-label="斜杠命令">
@@ -2421,23 +2621,39 @@ export function App(): ReactElement {
                         type="button"
                         role="menuitem"
                         className="composer-menu-item"
-                        disabled
-                        title="工作区上下文引用将在后续版本支持"
+                        disabled={!activeSessionId || interactions.length > 0}
+                        onClick={() => {
+                          setPlusMenuOpen(false);
+                          insertAtReference();
+                        }}
                       >
-                        <span>上下文</span>
-                        <span className="composer-menu-badge">后续</span>
+                        <span>引用工作区文件</span>
                         <kbd>@</kbd>
                       </button>
                       <button
                         type="button"
                         role="menuitem"
                         className="composer-menu-item"
-                        disabled
-                        title="Shell 快捷命令将在后续版本支持"
+                        disabled={!activeSessionId || interactions.length > 0}
+                        onClick={() => {
+                          setPlusMenuOpen(false);
+                          insertShellShortcut();
+                        }}
                       >
-                        <span>Shell 命令</span>
-                        <span className="composer-menu-badge">后续</span>
+                        <span>Shell 快捷命令</span>
                         <kbd>!</kbd>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="composer-menu-item"
+                        onClick={() => {
+                          setPlusMenuOpen(false);
+                          setCommandPaletteOpen(true);
+                        }}
+                      >
+                        <span>命令面板</span>
+                        <kbd>Ctrl K</kbd>
                       </button>
                     </div>
                   ) : null}
@@ -2656,6 +2872,108 @@ export function App(): ReactElement {
         </Modal>
       ) : null}
 
+      {commandPaletteOpen ? (
+        <CommandPalette
+          items={[
+            {
+              id: "new",
+              label: "新建会话",
+              description: "创建一个空白会话",
+              run: () => void createSession(),
+            },
+            {
+              id: "stop",
+              label: "停止当前运行",
+              description: "取消当前会话运行中的任务",
+              run: () => void cancelRun(),
+            },
+            {
+              id: "compact",
+              label: "压缩上下文",
+              description: "手动压缩当前会话上下文",
+              run: () => void compactContext(),
+            },
+            {
+              id: "undo",
+              label: "撤销文件步骤（/undo）",
+              description: "恢复上一个模型步骤快照",
+              keywords: "snapshot revert",
+              run: () => void undoSnapshot(),
+            },
+            {
+              id: "redo",
+              label: "重做文件步骤（/redo）",
+              description: "恢复被撤销的文件步骤快照",
+              keywords: "snapshot",
+              run: () => void redoSnapshot(),
+            },
+            {
+              id: "btw",
+              label: "侧问（/btw）",
+              description: "临时提问，不写入会话历史",
+              keywords: "side question",
+              run: () => {
+                setPrompt("/btw ");
+                textareaRef.current?.focus();
+              },
+            },
+            {
+              id: "file-ref",
+              label: "引用工作区文件（@）",
+              description: "在输入框中插入 @ 文件引用",
+              run: insertAtReference,
+            },
+            {
+              id: "shell",
+              label: "Shell 快捷命令（!）",
+              description: "直接在工作区执行 Shell 命令",
+              run: insertShellShortcut,
+            },
+            {
+              id: "worktree",
+              label: "Git 工作树与会话迁移",
+              description: "创建/查看工作树并迁移当前会话工作区",
+              run: () => setWorktreeModalOpen(true),
+            },
+            {
+              id: "web",
+              label: "联网设置与全局指令",
+              description: "配置 web_fetch / web_search 与全局 AGENTS.md",
+              run: () => setActiveView("web"),
+            },
+            {
+              id: "help",
+              label: "查看斜杠命令帮助",
+              description: "列出全部可用斜杠命令",
+              run: () => void executeSlashCommand("help"),
+            },
+          ] satisfies CommandPaletteItem[]}
+          onClose={() => setCommandPaletteOpen(false)}
+        />
+      ) : null}
+      {worktreeModalOpen && activeAgentId && activeSessionId ? (
+        <WorktreeModal
+          client={client}
+          agentId={activeAgentId}
+          sessionId={activeSessionId}
+          onClose={() => setWorktreeModalOpen(false)}
+        />
+      ) : null}
+      {sideAnswer ? (
+        <Modal title="侧问（不写入历史）" onClose={() => setSideAnswer(null)}>
+          <div className="side-answer">
+            <p className="hint">问题：{sideAnswer.question}</p>
+            <div className="message-content markdown-message">
+              <Markdown content={sideAnswer.answer} />
+            </div>
+            <div className="modal-actions">
+              <button type="button" onClick={() => setSideAnswer(null)}>
+                关闭
+              </button>
+            </div>
+          </div>
+        </Modal>
+      ) : null}
       {alertMessage ? <AlertModal message={alertMessage} onClose={clearAlert} /> : null}
     </div>
   );

@@ -22,7 +22,21 @@ from .electron_host import ElectronBrowserHost
 
 BRIDGE_URL_ENV = "FREESTUDIO_BRIDGE_URL"
 BRIDGE_TOKEN_ENV = "FREESTUDIO_BRIDGE_TOKEN"
-TAB_ACTIONS = {"snapshot", "click", "type", "scroll", "screenshot"}
+TAB_ACTIONS = {
+    "snapshot",
+    "click",
+    "type",
+    "scroll",
+    "screenshot",
+    "find",
+    "wait",
+    "evaluate",
+    "console",
+    "network",
+    "upload",
+    "download",
+    "trace",
+}
 
 
 class BrowserBridgeError(Exception):
@@ -264,6 +278,16 @@ class BrowserExtensionService:
                     if tab_id not in state.tab_ids:
                         raise BrowserBridgeError("tab does not belong to this session", 403)
                     normalized["tabId"] = tab_id
+                elif action == "tabs":
+                    op = str(normalized.get("op") or "list")
+                    if op in ("select", "close"):
+                        tab_id = normalized.get("tabId")
+                        if not tab_id:
+                            raise BrowserBridgeError("请指定标签页 tabId")
+                        tab_id = str(tab_id)
+                        if tab_id not in state.tab_ids:
+                            raise BrowserBridgeError("tab does not belong to this session", 403)
+                        normalized["tabId"] = tab_id
                 item = _QueueItem(
                     id=uuid.uuid4().hex,
                     action=action,
@@ -290,13 +314,31 @@ class BrowserExtensionService:
             if isinstance(item.result, dict) and item.result.get("tabId"):
                 tab_id = item.result["tabId"]
                 state.tab_ids.add(str(tab_id))
-            if action == "tabs" and isinstance(item.result, list):
-                item.result = [
-                    tab
-                    for tab in item.result
-                    if isinstance(tab, dict) and str(tab.get("tabId")) in state.tab_ids
-                ]
-            if tab_id:
+            if action == "tabs":
+                op = str(normalized.get("op") or "list")
+                if isinstance(item.result, list):
+                    item.result = [
+                        tab
+                        for tab in item.result
+                        if isinstance(tab, dict) and str(tab.get("tabId")) in state.tab_ids
+                    ]
+                elif op == "close":
+                    closed_id = normalized.get("tabId")
+                    if closed_id:
+                        state.tab_ids.discard(str(closed_id))
+                    result_tab = item.result.get("tabId") if isinstance(item.result, dict) else None
+                    if result_tab:
+                        state.tab_ids.add(str(result_tab))
+                        tab_id = result_tab
+                elif op == "new" and isinstance(item.result, dict):
+                    tab_id = item.result.get("tabId")
+                elif op == "select":
+                    tab_id = normalized.get("tabId") or tab_id
+            if (
+                tab_id
+                and action != "tabs"
+                or (tab_id and action == "tabs" and str(normalized.get("op") or "list") != "list")
+            ):
                 state.current_tab_id = str(tab_id)
         return item.result
 
@@ -398,29 +440,165 @@ def make_browser_tools(
         return f"截图已保存到 {target.relative_to(workspace.resolve()).as_posix()}"
 
     @tool
-    def web_fetch(url: str) -> str:
-        """Fetch an HTTP(S) page with Chromium and return readable content."""
-        result = call("fetch", {"url": url})
-        if isinstance(result, dict):
+    def browser_tabs(
+        op: str = "list",
+        url: str | None = None,
+        tab_id: str | None = None,
+    ) -> str:
+        """Manage tabs with op=list/new/select/close (new: url; select/close: tab_id)."""
+        params: dict[str, Any] = {"op": op}
+        if url:
+            params["url"] = url
+        if tab_id:
+            params["tabId"] = tab_id
+        return _as_json(call("tabs", params))
+
+    @tool
+    def browser_find(text: str, tab_id: str | None = None, case_sensitive: bool = False) -> str:
+        """Find visible text in a tab and return match snippets."""
+        return _as_json(
+            call(
+                "find",
+                {
+                    **tab_params(tab_id),
+                    "text": text,
+                    "case_sensitive": case_sensitive,
+                },
+            )
+        )
+
+    @tool
+    def browser_wait_for(
+        selector: str | None = None,
+        text: str | None = None,
+        timeout_ms: int = 5000,
+        tab_id: str | None = None,
+    ) -> str:
+        """Wait until a selector exists or text appears in a tab (default 5s)."""
+        if not selector and not text:
+            raise ToolException("selector 或 text 至少提供一个")
+        return _as_json(
+            call(
+                "wait",
+                {
+                    **tab_params(tab_id),
+                    "selector": selector,
+                    "text": text,
+                    "timeout_ms": timeout_ms,
+                },
+            )
+        )
+
+    @tool
+    def browser_evaluate(expression: str, tab_id: str | None = None) -> str:
+        """Evaluate a JavaScript expression in a tab and return its JSON result."""
+        return _as_json(call("evaluate", {**tab_params(tab_id), "expression": expression}))
+
+    @tool
+    def browser_console(tab_id: str | None = None, clear: bool = False, limit: int = 50) -> str:
+        """Read captured page console messages from a tab."""
+        return _as_json(
+            call(
+                "console",
+                {**tab_params(tab_id), "clear": clear, "limit": limit},
+            )
+        )
+
+    @tool
+    def browser_network(tab_id: str | None = None, clear: bool = False, limit: int = 50) -> str:
+        """Read captured network resource entries from a tab."""
+        return _as_json(
+            call(
+                "network",
+                {**tab_params(tab_id), "clear": clear, "limit": limit},
+            )
+        )
+
+    @tool
+    def browser_upload(selector: str, paths: list[str], tab_id: str | None = None) -> str:
+        """Set files on a file input (paths must be inside the workspace)."""
+        resolved_paths: list[str] = []
+        root = workspace.resolve()
+        for raw in paths:
+            candidate = Path(raw)
+            target = candidate if candidate.is_absolute() else root / raw
+            target = target.resolve()
+            try:
+                target.relative_to(root)
+            except ValueError as exc:
+                raise ToolException(f"上传文件必须位于工作区内: {raw}") from exc
+            if not target.is_file():
+                raise ToolException(f"上传文件不存在: {raw}")
+            resolved_paths.append(str(target))
+        return _as_json(
+            call(
+                "upload",
+                {
+                    **tab_params(tab_id),
+                    "selector": selector,
+                    "paths": resolved_paths,
+                },
+            )
+        )
+
+    @tool
+    def browser_download(
+        url: str, path: str = "browser_download.bin", tab_id: str | None = None
+    ) -> str:
+        """Download a URL through the session browser into a workspace file."""
+        root = workspace.resolve()
+        target = (root / path).resolve()
+        try:
+            target.relative_to(root)
+        except ValueError as exc:
+            raise ToolException("下载路径必须位于工作区内") from exc
+        if target.exists() and target.is_dir():
+            raise ToolException("下载路径不能是目录")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        result = call(
+            "download",
+            {**tab_params(tab_id), "url": url, "path": str(target)},
+        )
+        if not isinstance(result, dict):
+            result = {"ok": True, "path": target.relative_to(root).as_posix()}
+        else:
+            if isinstance(result.get("base64"), str) and result["base64"]:
+                try:
+                    payload = base64.b64decode(result["base64"], validate=True)
+                except Exception as exc:
+                    raise ToolException("download response contains invalid base64") from exc
+                target.write_bytes(payload)
+                result = {
+                    **{key: value for key, value in result.items() if key != "base64"},
+                    "bytes": len(payload),
+                }
             result = {
-                "url": result.get("url"),
-                "title": result.get("title"),
-                "text": str(result.get("text") or "")[:12000],
-                "tabId": result.get("tabId"),
+                **result,
+                "path": target.relative_to(root).as_posix(),
             }
         return _as_json(result)
 
     @tool
-    def web_search(query: str) -> str:
-        """Run a web search through Chromium and return readable results."""
-        result = call("search", {"query": query})
-        if isinstance(result, dict):
-            result = {
-                "url": result.get("url"),
-                "title": result.get("title"),
-                "text": str(result.get("text") or "")[:12000],
-                "tabId": result.get("tabId"),
-            }
+    def browser_trace(
+        action: str = "stop",
+        path: str | None = None,
+        tab_id: str | None = None,
+    ) -> str:
+        """Start/stop a lightweight performance trace for a tab and optionally save JSON."""
+        if action not in ("start", "stop"):
+            raise ToolException("action must be start or stop")
+        result = call("trace", {**tab_params(tab_id), "op": action})
+        if action == "stop" and path:
+            root = workspace.resolve()
+            target = (root / path).resolve()
+            try:
+                target.relative_to(root)
+            except ValueError as exc:
+                raise ToolException("trace 保存路径必须位于工作区内") from exc
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+            if isinstance(result, dict):
+                result = {**result, "saved_to": target.relative_to(root).as_posix()}
         return _as_json(result)
 
     return [
@@ -430,6 +608,13 @@ def make_browser_tools(
         browser_type,
         browser_scroll,
         browser_screenshot,
-        web_fetch,
-        web_search,
+        browser_tabs,
+        browser_find,
+        browser_wait_for,
+        browser_evaluate,
+        browser_console,
+        browser_network,
+        browser_upload,
+        browser_download,
+        browser_trace,
     ]

@@ -47,6 +47,8 @@ export function EditAgentModal({
   const [fallbackModelPks, setFallbackModelPks] = useState<string[]>([]);
   const [localOnly, setLocalOnly] = useState(false);
   const [systemPrompt, setSystemPrompt] = useState("");
+  const [instructions, setInstructions] = useState("");
+  const [formatterCommand, setFormatterCommand] = useState("");
   const [templateSystemPrompt, setTemplateSystemPrompt] = useState("");
   const [promptHistory, setPromptHistory] = useState<Array<{ content: string; saved_at: string }>>([]);
   const [workspaceMode, setWorkspaceMode] = useState<"default" | "external">("default");
@@ -101,6 +103,8 @@ export function EditAgentModal({
         );
         setLocalOnly(Boolean(detail.local_only));
         setSystemPrompt(detail.system_prompt);
+        setInstructions((detail.instructions ?? []).join("\n"));
+        setFormatterCommand(detail.formatter_command ?? "");
         setTemplateSystemPrompt(detail.template_system_prompt);
         setPromptHistory(detail.system_prompt_history ?? []);
         setWorkspaceMode(detail.workspace_kind === "external" ? "external" : "default");
@@ -147,6 +151,11 @@ export function EditAgentModal({
         fallback_model_pks: fallbackModelPks,
         local_only: localOnly,
         system_prompt: systemPrompt,
+        instructions: instructions
+          .split(/\n/)
+          .map((item) => item.trim())
+          .filter(Boolean),
+        formatter_command: formatterCommand.trim() || null,
       });
       const nextWorkspacePath = workspacePath.trim();
       if (workspaceMode === "external") {
@@ -301,6 +310,34 @@ export function EditAgentModal({
                 </div>
               </details>
             ) : null}
+          </div>
+
+          <div className="modal-field">
+            <span className="modal-field-label">额外指令文件 / URL（每行一个）</span>
+            <textarea
+              rows={4}
+              value={instructions}
+              onChange={(event) => setInstructions(event.target.value)}
+              placeholder="例如：docs/AGENTS.md 或 ~/.config/freestudio/notes.md 或 https://example.com/rules.md"
+            />
+            <p className="hint">
+              支持工作区相对路径、glob（如 <code>docs/**/*.md</code>）、<code>~/</code>{" "}
+              路径与 HTTP(S) URL；每次模型调用前重新读取。项目 AGENTS.md 及嵌套目录的{" "}
+              <code>AGENTS.md</code>/<code>CLAUDE.md</code> 会自动加载。
+            </p>
+          </div>
+
+          <div className="modal-field">
+            <span className="modal-field-label">写后格式化命令（可选）</span>
+            <input
+              value={formatterCommand}
+              onChange={(event) => setFormatterCommand(event.target.value)}
+              placeholder="例如：npx prettier --write {files}"
+            />
+            <p className="hint">
+              <code>write_file</code>、<code>edit_file</code> 与 <code>apply_patch</code>{" "}
+              成功后会执行该命令；支持 <code>{"{files}"}</code> 占位符，否则自动追加相对路径。
+            </p>
           </div>
 
           {error ? <p className="error">{error}</p> : null}

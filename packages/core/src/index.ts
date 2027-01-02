@@ -257,6 +257,8 @@ export interface AgentDetailApiModel extends AgentApiModel {
   fallback_model_pks?: string[];
   local_only?: boolean;
   system_prompt: string;
+  instructions?: string[];
+  formatter_command?: string | null;
   template_system_prompt: string;
   template_latest_version?: string | null;
   template_update_available?: boolean;
@@ -274,6 +276,8 @@ export interface UpdateAgentInput {
   fallback_model_pks?: string[];
   local_only?: boolean;
   system_prompt?: string;
+  instructions?: string[];
+  formatter_command?: string | null;
 }
 
 
@@ -284,6 +288,9 @@ export interface SkillApiModel {
   enabled: boolean;
   valid: boolean;
   error: string | null;
+  autoinvoke?: boolean;
+  disable_model_invocation?: boolean;
+  files?: string[];
 }
 
 export interface AgentSkillsApiModel {
@@ -298,6 +305,8 @@ export interface SkillUpsertInput {
   description: string;
   body: string;
   enabled?: boolean;
+  autoinvoke?: boolean;
+  disable_model_invocation?: boolean;
 }
 
 export interface McpConfigApiModel {
@@ -670,6 +679,111 @@ export interface RuntimeEvent {
   protocolVersion: number;
 }
 
+export interface WebSettingsApiModel {
+  schemaVersion: number;
+  web_search_enabled: boolean;
+  search_provider: string;
+  search_base_url: string;
+  search_timeout_seconds: number;
+  search_max_results: number;
+  search_rate_limit_per_minute: number;
+  fetch_timeout_seconds: number;
+  fetch_max_bytes: number;
+  fetch_max_chars: number;
+  has_search_api_key: boolean;
+}
+
+export interface WebSettingsUpdateInput {
+  web_search_enabled?: boolean;
+  search_provider?: string;
+  search_base_url?: string;
+  search_timeout_seconds?: number;
+  search_max_results?: number;
+  search_rate_limit_per_minute?: number;
+  fetch_timeout_seconds?: number;
+  fetch_max_bytes?: number;
+  fetch_max_chars?: number;
+  api_key?: string;
+}
+
+export interface InstructionApiModel {
+  path: string;
+  content: string;
+}
+
+export interface WorkspaceFileApiModel {
+  path: string;
+  name: string;
+}
+
+export interface UserShellResultApiModel {
+  session_id: string;
+  command: string;
+  output: string;
+  exit_code: number;
+}
+
+export interface SideQuestionResultApiModel {
+  session_id: string;
+  answer: string;
+  ephemeral: boolean;
+}
+
+export interface SnapshotStatusApiModel {
+  session_id: string;
+  active: number;
+  redo: number;
+}
+
+export interface SnapshotActionApiModel {
+  session_id: string;
+  ok: boolean;
+  action: string;
+  message: string;
+  restored_files: number;
+  skipped_files: number;
+  from_step?: number | null;
+  to_step?: number | null;
+  step?: number | null;
+  snapshot_id?: string | null;
+  timestamp?: string | null;
+}
+
+export interface WorktreeApiModel {
+  id: string;
+  agent_id: string;
+  session_id: string | null;
+  name: string;
+  path: string;
+  branch: string;
+  base_path: string;
+  workspace_id: string;
+  created_at: string;
+}
+
+export interface SessionWorktreeApiModel {
+  session_id: string;
+  workspace_id: string;
+  workspace_path: string;
+  worktree_id: string | null;
+}
+
+export interface SubagentFileApiModel {
+  name: string;
+  description: string;
+  system_prompt: string;
+  tools: string[];
+  model_pk: string | null;
+  can_delegate: boolean;
+  source_file: string | null;
+}
+
+export interface AgentSubagentsApiModel {
+  agent_id: string;
+  subagents_dir: string;
+  subagents: SubagentFileApiModel[];
+}
+
 export class RuntimeApiError extends Error {
   readonly code: string;
   readonly status: number;
@@ -974,6 +1088,8 @@ export class RuntimeClient {
     local_only?: boolean;
     system_prompt?: string;
     workspace_path?: string | null;
+    instructions?: string[];
+    formatter_command?: string | null;
   }): Promise<AgentApiModel> {
     return this.request<AgentApiModel>("/agents", {
       method: "POST",
@@ -1166,6 +1282,118 @@ export class RuntimeClient {
       body: JSON.stringify({ text }),
     });
     return Boolean(result.ok);
+  }
+
+  async getWebSettings(): Promise<WebSettingsApiModel> {
+    return this.request<WebSettingsApiModel>("/web");
+  }
+
+  async updateWebSettings(input: WebSettingsUpdateInput): Promise<WebSettingsApiModel> {
+    return this.request<WebSettingsApiModel>("/web", {
+      method: "PUT",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async getGlobalInstructions(): Promise<InstructionApiModel> {
+    return this.request<InstructionApiModel>("/instructions/global");
+  }
+
+  async updateGlobalInstructions(content: string): Promise<InstructionApiModel> {
+    return this.request<InstructionApiModel>("/instructions/global", {
+      method: "PUT",
+      body: JSON.stringify({ content }),
+    });
+  }
+
+  async listWorkspaceFiles(
+    sessionId: string,
+    query = "",
+    limit = 20,
+  ): Promise<WorkspaceFileApiModel[]> {
+    const params = new URLSearchParams({ query, limit: String(limit) });
+    return this.request<WorkspaceFileApiModel[]>(
+      `/sessions/${sessionId}/files?${params.toString()}`,
+    );
+  }
+
+  async runUserShell(sessionId: string, command: string, timeout = 120): Promise<UserShellResultApiModel> {
+    return this.request<UserShellResultApiModel>(`/sessions/${sessionId}/shell`, {
+      method: "POST",
+      body: JSON.stringify({ command, timeout }),
+    });
+  }
+
+  async askSideQuestion(
+    sessionId: string,
+    content: string,
+    confirmRemote = false,
+  ): Promise<SideQuestionResultApiModel> {
+    return this.request<SideQuestionResultApiModel>(`/sessions/${sessionId}/btw`, {
+      method: "POST",
+      body: JSON.stringify({ content, confirm_remote: confirmRemote }),
+    });
+  }
+
+  async getSnapshotStatus(sessionId: string): Promise<SnapshotStatusApiModel> {
+    return this.request<SnapshotStatusApiModel>(`/sessions/${sessionId}/snapshots`);
+  }
+
+  async undoSession(sessionId: string): Promise<SnapshotActionApiModel> {
+    return this.request<SnapshotActionApiModel>(`/sessions/${sessionId}/undo`, { method: "POST" });
+  }
+
+  async redoSession(sessionId: string): Promise<SnapshotActionApiModel> {
+    return this.request<SnapshotActionApiModel>(`/sessions/${sessionId}/redo`, { method: "POST" });
+  }
+
+  async listWorktrees(agentId: string): Promise<WorktreeApiModel[]> {
+    return this.request<WorktreeApiModel[]>(`/agents/${agentId}/worktrees`);
+  }
+
+  async createWorktree(sessionId: string, name?: string | null): Promise<WorktreeApiModel> {
+    return this.request<WorktreeApiModel>(`/sessions/${sessionId}/worktrees`, {
+      method: "POST",
+      body: JSON.stringify({ name: name ?? null }),
+    });
+  }
+
+  async migrateSessionWorktree(
+    sessionId: string,
+    worktreeId: string | null,
+  ): Promise<SessionWorktreeApiModel> {
+    return this.request<SessionWorktreeApiModel>(`/sessions/${sessionId}/worktree`, {
+      method: "POST",
+      body: JSON.stringify({ worktree_id: worktreeId }),
+    });
+  }
+
+  async deleteWorktree(worktreeId: string, confirmed = true): Promise<{ ok: boolean }> {
+    return this.request<{ ok: boolean }>(`/worktrees/${worktreeId}`, {
+      method: "DELETE",
+      body: JSON.stringify({ confirmed }),
+    });
+  }
+
+  async listAgentSubagents(agentId: string): Promise<AgentSubagentsApiModel> {
+    return this.request<AgentSubagentsApiModel>(`/agents/${agentId}/subagents`);
+  }
+
+  async importAgentSubagent(
+    agentId: string,
+    input: { filename: string; content: string },
+  ): Promise<AgentSubagentsApiModel> {
+    return this.request<AgentSubagentsApiModel>(`/agents/${agentId}/subagents`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async deleteAgentSubagent(agentId: string, name: string): Promise<AgentSubagentsApiModel> {
+    return this.request<AgentSubagentsApiModel>(
+      `/agents/${agentId}/subagents/${encodeURIComponent(name)}`,
+      { method: "DELETE" },
+    );
   }
 
   async listSchedules(agentId?: string): Promise<ScheduleApiModel[]> {
