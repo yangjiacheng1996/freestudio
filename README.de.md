@@ -1,6 +1,10 @@
 # freestudio
 
+![freestudio · 飞球 logo](docs/assets/logo.svg)
+
 > **freestudio · Leichter React-Coding-Agent** – lokale große Modelle, Coding-Tools, Berechtigungsfreigaben und eine visuelle Desktop-Workbench in einer leichten, auditierbaren und offline lauffähigen Anwendung.
+
+![freestudio badges](docs/assets/badges.svg)
 
 [简体中文](README.md) · [繁體中文](README.zh-TW.md) · [English](README.en.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · **Deutsch** · [Français](README.fr.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · [Русский](README.ru.md) · [Polski](README.pl.md) · [Nederlands](README.nl.md) · [Svenska](README.sv.md) · [Türkçe](README.tr.md) · [العربية](README.ar.md) · [فارسی](README.fa.md)
 
@@ -318,3 +322,5 @@ Verwandte Open-Source-Projekte:
 [MIT](LICENSE) © 2026 杨家成
 
 [GitHub-Repository](https://github.com/yangjiacheng1996/freestudio)
+
+![freestudio star history](docs/assets/star-history.svg)
