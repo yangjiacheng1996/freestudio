@@ -1,6 +1,10 @@
 # freestudio
 
+![freestudio · 飞球 logo](docs/assets/logo.svg)
+
 > **freestudio · 경량 React 코딩 에이전트** —— 로컬 대형 모델, 코딩 도구, 권한 승인, 시각적 데스크톱 워크벤치를 가볍고 감사 가능하며 오프라인 실행이 가능한 애플리케이션 하나에 담았습니다.
+
+![freestudio badges](docs/assets/badges.svg)
 
 [简体中文](README.md) · [繁體中文](README.zh-TW.md) · [English](README.en.md) · [日本語](README.ja.md) · **한국어** · [Deutsch](README.de.md) · [Français](README.fr.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · [Русский](README.ru.md) · [Polski](README.pl.md) · [Nederlands](README.nl.md) · [Svenska](README.sv.md) · [Türkçe](README.tr.md) · [العربية](README.ar.md) · [فارسی](README.fa.md)
 
@@ -318,3 +322,5 @@ pnpm test:e2e
 [MIT](LICENSE) © 2026 杨家成
 
 [GitHub 저장소](https://github.com/yangjiacheng1996/freestudio)
+
+![freestudio star history](docs/assets/star-history.svg)

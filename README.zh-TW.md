@@ -1,6 +1,10 @@
 # freestudio
 
+![freestudio · 飞球 logo](docs/assets/logo.svg)
+
 > **freestudio · 輕量級 React 程式設計智慧代理** —— 將本機大型語言模型、程式碼工具、權限核准與視覺化桌面工作台，裝進一個輕量、可稽核、可離線執行的應用程式。
+
+![freestudio badges](docs/assets/badges.svg)
 
 [简体中文](README.md) · **繁體中文** · [English](README.en.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · [Русский](README.ru.md) · [Polski](README.pl.md) · [Nederlands](README.nl.md) · [Svenska](README.sv.md) · [Türkçe](README.tr.md) · [العربية](README.ar.md) · [فارسی](README.fa.md)
 
@@ -318,3 +322,5 @@ pnpm test:e2e
 [MIT](LICENSE) © 2026 杨家成
 
 [GitHub 儲存庫](https://github.com/yangjiacheng1996/freestudio)
+
+![freestudio star history](docs/assets/star-history.svg)
