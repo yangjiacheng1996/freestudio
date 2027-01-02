@@ -31,7 +31,7 @@ test("GUI private model configuration and coding loop", async ({ page }) => {
   await resetFakeModel();
   await connectPage(page);
 
-  await page.getByRole("button", { name: "模型管理", exact: true }).click();
+  await page.getByRole("button", { name: "设置", exact: true }).click();
   await page.getByRole("button", { name: "自定义", exact: true }).click();
   await page.getByLabel("名称", { exact: true }).fill("E2E Local");
   await page.getByLabel("Base URL", { exact: true }).fill("http://127.0.0.1:19092/v1");

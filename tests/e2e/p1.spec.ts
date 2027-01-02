@@ -13,7 +13,8 @@ test.describe.configure({ mode: "serial" });
 test("web settings and global AGENTS.md can be configured in the browser", async ({ page }) => {
   await resetFakeModel();
   await connectPage(page);
-  await page.getByRole("button", { name: "联网与指令", exact: true }).click();
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  await page.getByRole("tab", { name: "联网与指令", exact: true }).click();
   await page.getByRole("heading", { name: "Web 抓取与搜索", exact: true }).waitFor();
   await page.getByRole("combobox", { name: "搜索 Provider", exact: true }).selectOption("brave");
   await page.getByRole("textbox", { name: /API Key/ }).fill("e2e-brave-key");
