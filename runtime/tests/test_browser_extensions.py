@@ -1,13 +1,21 @@
 from __future__ import annotations
 
+import json
 import threading
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from freechain.tools import ToolException
 
 from freestudio_runtime.app import create_app
-from freestudio_runtime.browser import BrowserBridgeError, BrowserExtensionService
+from freestudio_runtime.browser import (
+    BrowserBridgeConfig,
+    BrowserBridgeConnectionError,
+    BrowserBridgeError,
+    BrowserExtensionService,
+    make_browser_tools,
+)
 from freestudio_runtime.instance import load_or_create_instance
 
 
@@ -224,3 +232,121 @@ def test_web_pairing_api_and_extension_bridge_contract(tmp_path: Path) -> None:
         thread.join(timeout=2)
         assert not thread.is_alive()
         assert not _error
+
+
+class _FakeBrowserHost:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict, str]] = []
+
+    def call(self, action: str, params: dict, *, session_id: str):
+        self.calls.append((action, dict(params), session_id))
+        return {"action": action, "params": dict(params), "sessionId": session_id}
+
+
+def test_browser_open_no_args_and_workspace_preview(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("FREESTUDIO_BRIDGE_URL", raising=False)
+    monkeypatch.delenv("FREESTUDIO_BRIDGE_TOKEN", raising=False)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "report.html").write_text("<h1>report</h1>", encoding="utf-8")
+    (workspace / "payload.exe").write_text("nope", encoding="utf-8")
+    (tmp_path / "outside.html").write_text("outside", encoding="utf-8")
+    host = _FakeBrowserHost()
+    tools = {
+        tool.name: tool
+        for tool in make_browser_tools(
+            workspace,
+            session_id="ses_preview",
+            electron_host=host,  # type: ignore[arg-type]
+        )
+    }
+    blank = json.loads(tools["browser_open"].invoke({}))
+    assert blank["action"] == "open"
+    assert blank["params"] == {}
+    assert host.calls[-1][2] == "ses_preview"
+
+    preview = json.loads(tools["browser_open"].invoke({"path": "report.html"}))
+    assert preview["params"]["path"] == str((workspace / "report.html").resolve())
+
+    with pytest.raises(ToolException):
+        tools["browser_open"].invoke({"path": "../outside.html"})
+    with pytest.raises(ToolException):
+        tools["browser_open"].invoke({"path": "payload.exe"})
+    with pytest.raises(ToolException):
+        tools["browser_open"].invoke({"url": "https://example.com", "path": "report.html"})
+
+
+def test_browser_bridge_registration_and_stale_bridge_fallback(tmp_path: Path, monkeypatch) -> None:
+    home = tmp_path / "home"
+    home.mkdir(parents=True)
+    app = create_app(home=home, browser_bridge_url="http://127.0.0.1:20001")
+    identity = load_or_create_instance(home)
+    headers = {
+        "Authorization": f"Bearer {identity.token}",
+        "X-Freestudio-Instance": identity.instance_id,
+    }
+    with TestClient(app) as client:
+        session_id = _create_session(client, headers)
+        bad = client.put(
+            "/api/v1/browser/bridge",
+            headers=headers,
+            json={"url": "http://example.com:1234", "token": "secret"},
+        )
+        assert bad.status_code == 422
+        registered = client.put(
+            "/api/v1/browser/bridge",
+            headers=headers,
+            json={"url": "http://127.0.0.1:23456/", "token": "bridge-token"},
+        )
+        assert registered.status_code == 200, registered.text
+        assert registered.json() == {"url": "http://127.0.0.1:23456", "status": "ok"}
+        config: BrowserBridgeConfig = app.state.browser_bridge_config
+        assert config.current() == ("http://127.0.0.1:23456", "bridge-token")
+
+        calls: list[tuple[str, dict, str | None]] = []
+        config.call = lambda action, params=None, *, session_id=None: (  # type: ignore[method-assign]
+            calls.append((action, dict(params or {}), session_id)) or {"ok": True}
+        )
+        app.state.electron_host.ensure_started = lambda: (_ for _ in ()).throw(
+            AssertionError("electron helper must not start when desktop bridge is registered")
+        )
+        ensured = client.post(f"/api/v1/sessions/{session_id}/browser/ensure", headers=headers)
+        assert ensured.status_code == 200, ensured.text
+        assert calls == [("ensure", {}, session_id)]
+
+        # If the registered bridge is stale, ensure falls back to the Electron helper.
+        def failing_call(action, params=None, *, session_id=None):
+            raise BrowserBridgeConnectionError("connection refused")
+
+        config.call = failing_call  # type: ignore[method-assign]
+        helper_calls: list[tuple[str, str]] = []
+        app.state.electron_host.ensure_started = lambda: None
+        app.state.electron_host.call = lambda action, params, *, session_id: helper_calls.append(
+            (action, session_id)
+        )
+        ensured_fallback = client.post(
+            f"/api/v1/sessions/{session_id}/browser/ensure", headers=headers
+        )
+        assert ensured_fallback.status_code == 200, ensured_fallback.text
+        assert helper_calls == [("ensure", session_id)]
+
+    # make_browser_tools also falls back to electron_host when the bridge is dead.
+    monkeypatch.delenv("FREESTUDIO_BRIDGE_URL", raising=False)
+    monkeypatch.delenv("FREESTUDIO_BRIDGE_TOKEN", raising=False)
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    stale = BrowserBridgeConfig()
+    stale.update("http://127.0.0.1:1", "stale-token")
+    host = _FakeBrowserHost()
+    tools = {
+        tool.name: tool
+        for tool in make_browser_tools(
+            workspace,
+            session_id="ses_fallback",
+            electron_host=host,  # type: ignore[arg-type]
+            bridge_config=stale,
+        )
+    }
+    result = json.loads(tools["browser_open"].invoke({}))
+    assert result["action"] == "open"
+    assert host.calls and host.calls[0][2] == "ses_fallback"

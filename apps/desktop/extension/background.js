@@ -392,10 +392,13 @@ async function executeAction(request, connection, report = true) {
     }
     let result;
     if (action === "open") {
-      if (!originAllowed(params.url)) throw new Error("URL origin is not allowed");
-      const tab = await chrome.tabs.create({ url: params.url, active: false });
+      const url = typeof params.url === "string" && params.url ? params.url : "about:blank";
+      if (url !== "about:blank" && !originAllowed(url)) {
+        throw new Error("URL origin is not allowed");
+      }
+      const tab = await chrome.tabs.create({ url, active: false });
       await ownTab(connection, tab.id);
-      result = { tabId: String(tab.id), url: tab.url, title: tab.title };
+      result = { tabId: String(tab.id), url: tab.url || url, title: tab.title || "" };
     } else if (action === "tabs") {
       const op = String(params.op || "list");
       if (op === "list") {

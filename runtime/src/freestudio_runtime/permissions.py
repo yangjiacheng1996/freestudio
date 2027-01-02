@@ -980,6 +980,61 @@ def _irreversible_analyzer(action: str, resource_key: str):
     return analyze
 
 
+def _browser_open_analyzer(request: ToolCallRequest) -> PermissionAssessment:
+    args = request.tool_call.get("args")
+    args_map = args if isinstance(args, dict) else {}
+    url = args_map.get("url")
+    path = args_map.get("path")
+    if url is not None and path is not None:
+        return PermissionAssessment(
+            action="browser_open",
+            resources=("*",),
+            known=False,
+            reason="browser_open accepts only url or path, not both",
+        )
+    if path is not None:
+        if not isinstance(path, str) or not path.strip():
+            return PermissionAssessment(
+                action="browser_open",
+                resources=("*",),
+                known=False,
+                reason="missing or invalid 'path' argument",
+            )
+        normalized = "/" + path.strip().lstrip("/")
+        traversal = ".." in normalized.split("/") or "~" in normalized
+        return PermissionAssessment(
+            action="browser_open",
+            resources=(normalized,),
+            boundary=traversal,
+            known=True,
+            reason="path traversal" if traversal else "workspace file preview",
+        )
+    if url is None:
+        return PermissionAssessment(
+            action="browser_open",
+            resources=("about:blank",),
+            known=True,
+            reason="open built-in browser window",
+        )
+    value = _string_arg(request, "url")
+    if value is None:
+        return PermissionAssessment(
+            action="browser_open",
+            resources=("*",),
+            known=False,
+            reason="missing or invalid 'url' argument",
+        )
+    parsed = urlparse(value)
+    if parsed.scheme not in ("http", "https"):
+        return PermissionAssessment(
+            action="browser_open",
+            resources=(value,),
+            known=True,
+            reason="only http(s) URLs are supported",
+        )
+    return PermissionAssessment(action="browser_open", resources=(value,), known=True)
+
+
 def _browser_screenshot_analyzer(request: ToolCallRequest) -> PermissionAssessment:
     value = _string_arg(request, "path") or "browser_screenshot.png"
     return PermissionAssessment(
@@ -1157,7 +1212,7 @@ def build_analyzers(workspace: Path) -> dict[str, Any]:
             "web_fetch": _url_analyzer("web_fetch"),
             "web_search": _simple_analyzer("web_search", resource_key="query", require_arg=True),
             "browser_snapshot": _simple_analyzer("browser_snapshot"),
-            "browser_open": _url_analyzer("browser_open"),
+            "browser_open": _browser_open_analyzer,
             "browser_click": _simple_analyzer("browser_click"),
             "browser_type": _simple_analyzer("browser_type"),
             "browser_scroll": _simple_analyzer("browser_scroll"),

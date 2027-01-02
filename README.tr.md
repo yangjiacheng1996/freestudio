@@ -40,6 +40,7 @@
 | Çoklu görev/çoklu oturum iş birliği | Aynı Agent'ta birden fazla oturum, farklı oturumların paralel çalışması, oturum içinde Run'ların kesinlikle sıralı olması, çalışma sırasında steer/queue, iptalden sonra checkpoint ile kurtarma |
 | Zamanlanmış görevler | Beş alanlı cron + saat dilimi + ana Agent/ana oturum + Prompt; kaçırılan görev bildirimi, çakışmalarda skip/queue, sınırlı yeniden deneme ve başarısızlıkta duraklatma |
 | Masaüstü tarayıcı otomasyonu | Yerleşik Chromium BrowserHost (paketlendikten sonra uygulamanın kendi Electron'unu kullanır) veya Chrome MV3 uzantı köprüsü; sekme/anlık görüntü/bulma/bekleme/değerlendirme/konsol/ağ/yükleme-indirme/performans trace |
+| Canlı zaman çizelgesi ve tarayıcı | Araç çağrıları çalışma sırasında canlı gösterilir; kompakt mod ardışık araç çağrılarını tek bir açılabilir özet satırına indirger; `browser_open()` bağımsız değişken olmadan yerleşik tarayıcı penceresini açar ve URL veya çalışma alanı dosyası da kabul eder; masaüstü uygulaması etkin browser köprüsünü port veya token yoklamadan otomatik yeniler |
 | Ofis ve araştırma görevleri | Yerleşik `office` ve `research` şablonları, genişletilebilir Skills/özel araçlar |
 | Çoklu istemci evrimi | Web, Electron, CLI, mobil uyarlanabilir Web/PWA ve VSCode WebView ince istemcisi için aynı runtime HTTP REST + SSE sözleşmesi |
 

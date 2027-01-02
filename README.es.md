@@ -40,6 +40,7 @@
 | Colaboración multitarea/multisesión | Varias sesiones por Agent, sesiones distintas en paralelo, Run estrictamente serial dentro de una sesión, steer/queue en ejecución, recuperación desde checkpoint tras cancelar |
 | Tareas programadas | Cron de cinco campos + zona horaria + Agent principal/sesión principal + Prompt; avisos de tareas perdidas, estrategia skip/queue para solapamientos, reintentos limitados y pausa por fallos |
 | Automatización de navegador de escritorio | Chromium BrowserHost integrado (reutiliza el Electron de la propia app tras empaquetar) o puente de extensión Chrome MV3; pestañas/instantáneas/búsqueda/espera/evaluación/consola/red/subida y descarga/trace de rendimiento |
+| Línea de tiempo en vivo y navegador | Las llamadas a herramientas se muestran en directo durante la ejecución; el modo compacto pliega llamadas consecutivas en una línea de resumen expandible; `browser_open()` sin argumentos abre directamente la ventana del navegador integrado y también acepta una URL o archivo del espacio de trabajo; la app de escritorio actualiza automáticamente el bridge activo sin sondear puertos ni tokens |
 | Tareas de oficina e investigación | Plantillas integradas `office` y `research`, Skills y herramientas personalizadas extensibles |
 | Evolución multiplataforma | Un mismo contrato runtime HTTP REST + SSE para Web, Electron, CLI, Web/PWA responsivo móvil y cliente ligero VSCode WebView |
 

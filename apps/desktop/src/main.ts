@@ -275,6 +275,31 @@ async function ensureRuntimeConnection(): Promise<RuntimeConnection> {
   }
 }
 
+async function registerBrowserBridge(connection: RuntimeConnection): Promise<void> {
+  if (bridgePort <= 0) {
+    return;
+  }
+  try {
+    const response = await fetch(`${connection.baseUrl}/api/v1/browser/bridge`, {
+      method: "PUT",
+      headers: {
+        Authorization: `Bearer ${connection.token}`,
+        "X-Freestudio-Instance": connection.instanceId,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        url: `http://127.0.0.1:${bridgePort}`,
+        token: bridgeToken,
+      }),
+    });
+    if (!response.ok) {
+      console.error(`Failed to register browser bridge (HTTP ${response.status})`);
+    }
+  } catch {
+    console.error("Failed to register browser bridge");
+  }
+}
+
 async function startBrowserBridge(): Promise<void> {
   const server = createBrowserHostServer(browserHost, bridgeToken);
   await new Promise<void>((resolve, reject) => {
@@ -401,15 +426,21 @@ if (process.argv.includes(BROWSER_HOST_FLAG)) {
       console.error("Failed to start browser bridge", error);
     });
     void ensureRuntimeConnection()
-      .then(activateScheduleNotifications)
+      .then(async (connection) => {
+        activateScheduleNotifications(connection);
+        await registerBrowserBridge(connection);
+      })
       .catch(() => console.error("Failed to start schedule notifications"));
     ipcMain.handle("freestudio:get-connection", async () => {
       const connection = await ensureRuntimeConnection();
       activateScheduleNotifications(connection);
+      await registerBrowserBridge(connection);
       return connection;
     });
-    ipcMain.handle("freestudio:open-browser", () => {
-      browserHost.ensure("default");
+    ipcMain.handle("freestudio:open-browser", (_event, sessionId: unknown) => {
+      const id =
+        typeof sessionId === "string" && sessionId.trim() ? sessionId.trim() : "default";
+      browserHost.ensure(id);
       return true;
     });
     ipcMain.handle("freestudio:write-clipboard", (_event, text: unknown) => {

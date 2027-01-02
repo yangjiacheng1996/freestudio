@@ -40,6 +40,7 @@
 | Współpraca przy wielu zadaniach/sesjach | Wiele sesji jednego Agenta, równoległość różnych sesji, ścisła serializacja Run w sesji, steer/queue w trakcie działania, przywracanie checkpoint po anulowaniu |
 | Zadania zaplanowane | Pięciopolowy cron + strefa czasowa + główny Agent/główna sesja + Prompt; obsługa przypomnień o pominiętych zadaniach, skip/queue przy nakładaniu, ograniczone ponowienia i wstrzymanie po awarii |
 | Automatyzacja przeglądarki na pulpicie | Wbudowany Chromium BrowserHost (po spakowaniu używa Electrona aplikacji) lub mostek rozszerzenia Chrome MV3; karty/migawki/wyszukiwanie/oczekiwanie/wykonywanie/konsola/sieć/przesyłanie/śledzenie wydajności |
+| Oś czasu na żywo i przeglądarka | Wywołania narzędzi są wyświetlane na żywo podczas wykonywania; tryb kompaktowy zwija kolejne wywołania w jeden rozwijany wiersz podsumowania; `browser_open()` bez argumentów otwiera bezpośrednio wbudowane okno przeglądarki i przyjmuje także URL lub plik obszaru roboczego; aplikacja desktopowa automatycznie odświeża aktywny bridge bez sondowania portów i tokenów |
 | Zadania biurowe i badawcze | Wbudowane szablony `office`, `research` oraz rozszerzalne Skills/własne narzędzia |
 | Ewolucja wielu klientów | Ten sam kontrakt runtime HTTP REST + SSE dla Web, Electron, CLI, mobilnego responsywnego Web/PWA i lekkiego klienta VSCode WebView |
 

@@ -6,6 +6,7 @@ import base64
 import binascii
 import re
 from typing import Any, Literal
+from urllib.parse import urlparse
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -134,6 +135,43 @@ class BrowserEnsureOut(ApiModel):
     sessionId: str
     browserInstanceId: str
     status: Literal["electron", "extension"]
+
+
+class BrowserBridgeUpdate(ApiModel):
+    url: str = Field(min_length=1, max_length=2048)
+    token: str = Field(min_length=1, max_length=512)
+
+    @field_validator("url")
+    @classmethod
+    def validate_bridge_url(cls, value: str) -> str:
+        parsed = urlparse(value.strip())
+        if (
+            parsed.scheme != "http"
+            or parsed.hostname not in {"127.0.0.1", "localhost", "::1"}
+            or parsed.port is None
+            or parsed.username
+            or parsed.password
+            or parsed.path not in ("", "/")
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError(
+                "browser bridge url must be a loopback http://127.0.0.1:<port> endpoint"
+            )
+        return value.strip().rstrip("/")
+
+    @field_validator("token")
+    @classmethod
+    def validate_bridge_token(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("browser bridge token must not be empty")
+        return stripped
+
+
+class BrowserBridgeOut(ApiModel):
+    url: str
+    status: Literal["ok"] = "ok"
 
 
 class BrowserPairIn(ApiModel):

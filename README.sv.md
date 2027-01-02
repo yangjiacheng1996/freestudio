@@ -40,6 +40,7 @@
 | Samarbete med flera uppgifter/sessioner | Flera sessioner per Agent, olika sessioner parallellt, Run inom en session strikt seriellt, steer/queue under körning, checkpoint-återställning efter avbrytande |
 | Schemalagda uppgifter | Femdelad cron + tidszon + huvud-Agent/huvudsession + Prompt; stöder påminnelse om missade uppgifter, skip/queue vid överlappning, begränsade återförsök och paus vid fel |
 | Webbläsarautomatisering på skrivbordet | Inbyggd Chromium BrowserHost (använder appens egen Electron efter paketering) eller Chrome MV3-tilläggsbrygga; flikar/snapshots/sökning/väntan/utvärdering/konsol/nätverk/uppladdning-nedladdning/prestandatrace |
+| Live-tidslinje och webbläsare | Verktygsanrop visas live under körning; kompaktläget fäller ihop efterföljande anrop till en expanderbar sammanfattningsrad; `browser_open()` utan argument öppnar det inbyggda webbläsarfönstret direkt och accepterar även URL eller arbetsytefil; skrivbordsappen uppdaterar den aktiva browser-bryggan automatiskt utan att sondera portar eller token |
 | Kontors- och forskningsuppgifter | Inbyggda `office`-, `research`-mallar och utbyggbara Skills/anpassade verktyg |
 | Utveckling mot flera klienter | Samma runtime HTTP REST + SSE-kontrakt för Web, Electron, CLI, mobil responsiv Web/PWA och VSCode WebView-tunn klient |
 

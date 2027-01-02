@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 from pathlib import Path
 
@@ -837,6 +838,79 @@ def test_child_question_routes_to_main_session(tmp_path: Path) -> None:
         second_child_call = child_model.calls[1]["messages"]
         joined = "\n".join(str(getattr(message, "content", "")) for message in second_child_call)
         assert '"color": "blue"' in joined
+
+
+def test_live_tool_progress_is_persisted_before_run_completes(tmp_path: Path) -> None:
+    app, headers, home = _setup_runtime(tmp_path)
+    with TestClient(app) as client:
+        model_pk = _create_provider_and_model(client, headers)
+        agent, session = _agent_and_session(client, headers, model_pk, "Live Progress")
+        _set_permission(client, headers, agent["id"], "free")
+        workspace = home / ".freestudio" / "agents" / agent["id"] / "default_workspace"
+        second_call_started = threading.Event()
+        release_second_call = threading.Event()
+
+        class BlockingModel(FakeChatModel):
+            def _stream(self, messages, **kwargs):
+                if self._index == 1:
+                    second_call_started.set()
+                    if not release_second_call.wait(5):
+                        raise RuntimeError("test did not release second model call")
+                yield from super()._stream(messages, **kwargs)
+
+        fake_model = BlockingModel(
+            [
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "id": "call_live_write",
+                            "name": "write_file",
+                            "args": {"path": "/live.txt", "content": "live"},
+                        }
+                    ],
+                ),
+                AIMessage(content="live done"),
+            ]
+        )
+        app.state.runner.model_factory = lambda _config, _provider, _model: fake_model
+        result_box: dict[str, object] = {}
+        errors: list[BaseException] = []
+
+        def run_prompt() -> None:
+            try:
+                result_box["result"] = app.state.runner.run_prompt(session["id"], "write live.txt")
+            except BaseException as exc:  # pragma: no cover - surfaced by assertion
+                errors.append(exc)
+
+        thread = threading.Thread(target=run_prompt)
+        thread.start()
+        try:
+            assert second_call_started.wait(timeout=5), "tool did not complete"
+            # The run is still blocked in the second model call, but the live tool
+            # card and its result must already be persisted for incremental UI updates.
+            with app.state.db.connection() as conn:
+                rows = conn.execute(
+                    "SELECT * FROM tool_calls WHERE id='call_live_write'"
+                ).fetchall()
+                event_rows = conn.execute(
+                    "SELECT type FROM events WHERE session_id=? ORDER BY seq",
+                    (session["id"],),
+                ).fetchall()
+            assert len(rows) == 1
+            assert rows[0]["status"] == "completed"
+            assert "live" in str(rows[0]["result_json"])
+            event_types = [str(row["type"]) for row in event_rows]
+            assert "tool.call.started" in event_types
+            assert "tool.call.completed" in event_types
+            assert "run.completed" not in event_types
+            assert (workspace / "live.txt").read_text(encoding="utf-8") == "live"
+        finally:
+            release_second_call.set()
+            thread.join(timeout=5)
+        assert not thread.is_alive()
+        assert not errors
+        assert result_box["result"].status == "completed"
 
 
 def test_subagent_inherits_parent_strict_permission_ignoring_custom_override(

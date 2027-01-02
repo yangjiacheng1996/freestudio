@@ -40,6 +40,7 @@
 | Multi-task/multi-session collaboration | Multiple sessions per Agent, different sessions in parallel, strictly serial Runs within a session, in-run steer/queue, checkpoint recovery after cancellation |
 | Scheduled tasks | Five-field cron + time zone + main Agent/main session + Prompt; missed-task prompts, overlap skip/queue, limited retries, and pause on failure |
 | Desktop browser automation | Built-in Chromium BrowserHost (reuses the app's bundled Electron after packaging) or Chrome MV3 extension bridge; tabs/snapshot/find/wait/evaluate/console/network/upload & download/performance trace |
+| Live timeline & browser | Tool calls stream live while executing; compact mode folds consecutive tool calls into one expandable summary line; `browser_open()` with no arguments opens the built-in browser window directly, and also accepts an URL or workspace file; the desktop app refreshes the active browser bridge automatically without probing ports or tokens |
 | Office and research tasks | Built-in `office` and `research` templates plus extensible Skills/custom tools |
 | Multi-client evolution | The same runtime HTTP REST + SSE contract serves Web, Electron, CLI, mobile responsive Web/PWA, and VSCode WebView thin clients |
 

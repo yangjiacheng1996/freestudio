@@ -69,6 +69,7 @@ import { ToolResultView } from "./ToolResultView";
 import { WebSettingsPage } from "./WebSettingsPage";
 import { WorktreeModal } from "./WorktreeModal";
 import { parseToolResult } from "./toolResultContract";
+import { groupCompactTimelineItems, summarizeToolCalls } from "./timelineGroups";
 import { useAppStore } from "./store";
 
 const SIDEBAR_WIDTH_STORAGE_KEY = "freestudio.sidebarWidth";
@@ -646,6 +647,61 @@ function CopyRawButton({
         </Modal>
       ) : null}
     </>
+  );
+}
+
+function ToolCallGroup({
+  calls,
+  children,
+  onOpen,
+}: {
+  calls: ToolCallApiModel[];
+  children: SubagentSessionApiModel[];
+  onOpen: (sessionId: string) => void;
+}): ReactElement {
+  const [open, setOpen] = useState(false);
+  const summaryParts = summarizeToolCalls(calls);
+  const activeCall = calls.find(
+    (call) =>
+      call.status === "running" || call.status === "pending" || call.status === "awaiting_approval",
+  );
+  return (
+    <details
+      className={activeCall ? "tool-call-group active" : "tool-call-group"}
+      open={open}
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
+      <summary>
+        <span className="tool-call-group-summary">
+          {summaryParts.map((part, index) => (
+            <span key={`${part}-${index}`}>
+              {index > 0 ? " · " : ""}
+              {part}
+            </span>
+          ))}
+        </span>
+        {activeCall ? (
+          <span className="tool-call-group-active">
+            <span className="activity-spinner" aria-hidden="true" />
+            {activeCall.tool_name}
+          </span>
+        ) : null}
+      </summary>
+      <div className="tool-call-group-list">
+        {calls.map((call) =>
+          call.tool_name === "subagent" || call.tool_name === "task" ? (
+            <SubagentToolCallCard
+              key={`tool-${call.id}`}
+              call={call}
+              children={children}
+              onOpen={onOpen}
+            />
+          ) : (
+            <ToolCallCard key={`tool-compact-${call.id}`} call={call} defaultOpen={false} />
+          ),
+        )}
+      </div>
+    </details>
   );
 }
 
@@ -1236,6 +1292,13 @@ export function App(): ReactElement {
       return;
     }
     try {
+      if (window.freestudio?.openBrowser) {
+        const opened = await window.freestudio.openBrowser(activeSessionId);
+        if (!opened) {
+          throw new Error("桌面端未能打开内置浏览器");
+        }
+        return;
+      }
       await client.ensureBrowser(activeSessionId);
     } catch (error) {
       useAppStore.setState({
@@ -1761,6 +1824,8 @@ export function App(): ReactElement {
       }
       return left.order - right.order;
     });
+  const displayTimelineItems =
+    timelinePresetId === "compact" ? groupCompactTimelineItems(timelineItems) : timelineItems;
 
   const activityLabel =
     interactions.length > 0 || activeSession?.status === "waiting_input"
@@ -2234,8 +2299,41 @@ export function App(): ReactElement {
             }}
           >
             {timelineItems.length === 0 ? <p className="hint">发送一条消息开始对话。</p> : null}
-            {timelineItems.map((item) =>
-              item.kind === "event" ? (
+            {displayTimelineItems.map((item) =>
+              "calls" in item ? (
+                item.calls.length === 1 ? (
+                  (() => {
+                    const singleCall = item.calls[0]!;
+                    return singleCall.tool_name === "subagent" ||
+                      singleCall.tool_name === "task" ? (
+                      <SubagentToolCallCard
+                        key={`tool-${singleCall.id}`}
+                        call={singleCall}
+                        children={children}
+                        onOpen={(sessionId) => void selectSession(sessionId)}
+                      />
+                    ) : (
+                      <ToolCallCard
+                        key={`tool-${timelinePresetId}-${singleCall.id}`}
+                        call={singleCall}
+                        defaultOpen={
+                          activeTimelinePreset.categories.tools.defaultOpen ||
+                          activeTimelinePreset.categories[
+                            timelineCategoryForTool(singleCall.tool_name)
+                          ].defaultOpen
+                        }
+                      />
+                    );
+                  })()
+                ) : (
+                  <ToolCallGroup
+                    key={item.key}
+                    calls={item.calls}
+                    children={children}
+                    onOpen={(sessionId) => void selectSession(sessionId)}
+                  />
+                )
+              ) : item.kind === "event" ? (
                 <div
                   key={`event-${item.event.id}`}
                   className="timeline-notice schedule-notice"

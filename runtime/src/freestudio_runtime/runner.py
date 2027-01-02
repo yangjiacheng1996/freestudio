@@ -11,7 +11,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -42,7 +42,12 @@ from freegraph.contracts import GraphInterrupt, ParentCommand, RemoveMessage
 from freegraph.persistence import SqliteSaver, TypeCodec
 
 from .agents import AgentService
-from .browser import BrowserExtensionService, make_browser_tools
+from .browser import (
+    BROWSER_TOOL_GUIDANCE,
+    BrowserBridgeConfig,
+    BrowserExtensionService,
+    make_browser_tools,
+)
 from .cancellation import CancellationMiddleware, RunCancelled
 from .commands import (
     MAX_EXPANDED_PROMPT_CHARS,
@@ -237,6 +242,63 @@ def _now() -> str:
     return datetime.now(UTC).isoformat()
 
 
+class LiveToolCallMiddleware(AgentMiddleware):
+    """Persist and emit live tool lifecycle events while the graph is running.
+
+    The regular final ``_sync_tool_calls`` pass only runs after ``graph.invoke``
+    returns, which makes tool cards appear all at once at the end of a long run.
+    This inner middleware (placed after the permission middleware) records a
+    running tool call immediately before execution and its result immediately
+    after, so SSE clients receive incremental timeline updates.
+    """
+
+    def __init__(
+        self,
+        *,
+        on_start: Callable[[dict[str, Any]], None],
+        on_finish: Callable[[dict[str, Any], Any], None],
+    ) -> None:
+        self._on_start = on_start
+        self._on_finish = on_finish
+
+    @staticmethod
+    def _tool_call(request: Any) -> dict[str, Any] | None:
+        raw = getattr(request, "tool_call", None)
+        if isinstance(raw, Mapping):
+            return dict(raw)
+        return None
+
+    def wrap_tool_call(self, request: Any, handler: Callable[[Any], Any]) -> Any:
+        tool_call = self._tool_call(request)
+        if tool_call is not None:
+            try:
+                self._on_start(tool_call)
+            except Exception as exc:  # live observability must not block tools
+                logger.warning("live tool start failed: %s", type(exc).__name__)
+        result = handler(request)
+        if tool_call is not None:
+            try:
+                self._on_finish(tool_call, result)
+            except Exception as exc:
+                logger.warning("live tool finish failed: %s", type(exc).__name__)
+        return result
+
+    async def awrap_tool_call(self, request: Any, handler: Callable[[Any], Any]) -> Any:
+        tool_call = self._tool_call(request)
+        if tool_call is not None:
+            try:
+                self._on_start(tool_call)
+            except Exception as exc:
+                logger.warning("live tool start failed: %s", type(exc).__name__)
+        result = await handler(request)
+        if tool_call is not None:
+            try:
+                self._on_finish(tool_call, result)
+            except Exception as exc:
+                logger.warning("live tool finish failed: %s", type(exc).__name__)
+        return result
+
+
 class AgentRunner:
     def __init__(
         self,
@@ -247,6 +309,7 @@ class AgentRunner:
         *,
         browser_extensions: BrowserExtensionService | None = None,
         electron_host: ElectronBrowserHost | None = None,
+        browser_bridge_config: BrowserBridgeConfig | None = None,
         web_settings: WebSettingsService | None = None,
         worktrees: WorktreeService | None = None,
         snapshots: StepSnapshotManager | None = None,
@@ -257,6 +320,7 @@ class AgentRunner:
         self.providers = providers
         self.browser_extensions = browser_extensions
         self.electron_host = electron_host
+        self.browser_bridge_config = browser_bridge_config
         self.web_settings = web_settings
         self.worktrees = worktrees
         self.snapshots = snapshots or StepSnapshotManager(db, paths)
@@ -871,6 +935,14 @@ class AgentRunner:
                         )
                     ),
                     FreestudioAskUserQuestionMiddleware(),
+                    LiveToolCallMiddleware(
+                        on_start=lambda tool_call: self._record_live_tool_start(
+                            session_id, run_id, tool_call
+                        ),
+                        on_finish=lambda tool_call, result: self._record_live_tool_finish(
+                            session_id, run_id, tool_call, result
+                        ),
+                    ),
                 ]
             )
             if session_id is not None:
@@ -943,6 +1015,8 @@ class AgentRunner:
             system_prompt = f"{system_prompt}\n\nCapability degradation notice:\n- " + "\n- ".join(
                 capability_warnings
             )
+        if tool_calling_enabled:
+            system_prompt = f"{system_prompt}\n\n{BROWSER_TOOL_GUIDANCE}"
         if (
             tool_calling_enabled
             and session_id is not None
@@ -962,6 +1036,7 @@ class AgentRunner:
                     session_id=session_id,
                     extension_service=self.browser_extensions,
                     electron_host=self.electron_host,
+                    bridge_config=self.browser_bridge_config,
                 ),
                 *make_web_tools(self.web_settings),
                 *make_worktree_tools(
@@ -1492,6 +1567,205 @@ class AgentRunner:
                 ]
         return payload
 
+    def _build_tool_result(
+        self,
+        session_id: str,
+        run_id: str,
+        name: str,
+        args: dict[str, Any],
+        content: str,
+        tool_status: str,
+    ) -> dict[str, Any]:
+        source_name = self._run_tool_sources.get((session_id, run_id), {}).get(name)
+        return {
+            "content": content,
+            "status": tool_status,
+            "render": self._tool_result_render(name, args, content, tool_status, source_name),
+        }
+
+    def _record_live_tool_start(
+        self,
+        session_id: str | None,
+        run_id: str | None,
+        tool_call: dict[str, Any],
+    ) -> None:
+        if not session_id or not run_id:
+            return
+        call_id = tool_call.get("id")
+        name = tool_call.get("name")
+        if not isinstance(call_id, str) or not call_id or not isinstance(name, str) or not name:
+            return
+        raw_args = tool_call.get("args")
+        args = raw_args if isinstance(raw_args, dict) else {"value": raw_args}
+        decision = self._permission_decisions.get((session_id, run_id), {}).get(call_id)
+        permission_action, resources_json, permission_effect, source, reason = (
+            self._permission_columns(decision)
+        )
+        permission_event = self._permission_event_payload(decision)
+        args_json = json.dumps(args, ensure_ascii=False)
+        now = _now()
+        event_type: str | None = "tool.call.started"
+        with self.db.connection() as conn:
+            existing = conn.execute("SELECT * FROM tool_calls WHERE id=?", (call_id,)).fetchone()
+            if existing is None:
+                conn.execute(
+                    "INSERT INTO tool_calls("
+                    "id, run_id, message_id, tool_name, args_json, "
+                    "permission_action, permission_resources_json, permission_effect, "
+                    "permission_source, permission_reason, "
+                    "status, result_json, started_at, finished_at) "
+                    "VALUES(?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, 'running', NULL, ?, NULL)",
+                    (
+                        call_id,
+                        run_id,
+                        name,
+                        args_json,
+                        permission_action,
+                        resources_json,
+                        permission_effect,
+                        source,
+                        reason,
+                        now,
+                    ),
+                )
+            elif existing["status"] in ("pending", "awaiting_approval", "running"):
+                changed = (
+                    existing["status"] != "running"
+                    or existing["args_json"] != args_json
+                    or existing["permission_effect"] is None
+                )
+                conn.execute(
+                    "UPDATE tool_calls SET args_json=?, status='running', "
+                    "started_at=COALESCE(started_at, ?), "
+                    "permission_action=COALESCE(?, permission_action), "
+                    "permission_resources_json=COALESCE(?, permission_resources_json), "
+                    "permission_effect=COALESCE(?, permission_effect), "
+                    "permission_source=COALESCE(?, permission_source), "
+                    "permission_reason=COALESCE(?, permission_reason) WHERE id=?",
+                    (
+                        args_json,
+                        now,
+                        permission_action,
+                        resources_json,
+                        permission_effect,
+                        source,
+                        reason,
+                        call_id,
+                    ),
+                )
+                event_type = "tool.call.updated" if changed else None
+            else:
+                event_type = None
+            conn.commit()
+        if event_type is None:
+            return
+        self._append_event(
+            session_id,
+            event_type,
+            {
+                "tool_call_id": call_id,
+                "tool_name": name,
+                "status": "running",
+                **permission_event,
+            },
+            run_id,
+        )
+
+    def _record_live_tool_finish(
+        self,
+        session_id: str | None,
+        run_id: str | None,
+        tool_call: dict[str, Any],
+        result: Any,
+    ) -> None:
+        if not session_id or not run_id:
+            return
+        if getattr(result, "type", None) != "tool":
+            return
+        call_id = tool_call.get("id")
+        name = tool_call.get("name")
+        if not isinstance(call_id, str) or not call_id or not isinstance(name, str) or not name:
+            return
+        raw_args = tool_call.get("args")
+        args = raw_args if isinstance(raw_args, dict) else {"value": raw_args}
+        content = getattr(result, "content", "")
+        if not isinstance(content, str):
+            content = json.dumps(content, ensure_ascii=False)
+        tool_status = str(getattr(result, "status", "success"))
+        status = "completed" if tool_status != "error" else "failed"
+        result_payload = self._build_tool_result(
+            session_id, run_id, name, args, content, tool_status
+        )
+        result_json = json.dumps(result_payload, ensure_ascii=False)
+        decision = self._permission_decisions.get((session_id, run_id), {}).get(call_id)
+        permission_action, resources_json, permission_effect, source, reason = (
+            self._permission_columns(decision)
+        )
+        permission_event = self._permission_event_payload(decision)
+        now = _now()
+        with self.db.connection() as conn:
+            existing = conn.execute("SELECT * FROM tool_calls WHERE id=?", (call_id,)).fetchone()
+            if existing is None:
+                conn.execute(
+                    "INSERT INTO tool_calls("
+                    "id, run_id, message_id, tool_name, args_json, "
+                    "permission_action, permission_resources_json, permission_effect, "
+                    "permission_source, permission_reason, "
+                    "status, result_json, started_at, finished_at) "
+                    "VALUES(?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        call_id,
+                        run_id,
+                        name,
+                        json.dumps(args, ensure_ascii=False),
+                        permission_action,
+                        resources_json,
+                        permission_effect,
+                        source,
+                        reason,
+                        status,
+                        result_json,
+                        now,
+                        now,
+                    ),
+                )
+            else:
+                if existing["status"] == status and existing["result_json"] == result_json:
+                    conn.commit()
+                    return
+                conn.execute(
+                    "UPDATE tool_calls SET status=?, result_json=?, finished_at=?, "
+                    "permission_action=COALESCE(?, permission_action), "
+                    "permission_resources_json=COALESCE(?, permission_resources_json), "
+                    "permission_effect=COALESCE(?, permission_effect), "
+                    "permission_source=COALESCE(?, permission_source), "
+                    "permission_reason=COALESCE(?, permission_reason) WHERE id=?",
+                    (
+                        status,
+                        result_json,
+                        now,
+                        permission_action,
+                        resources_json,
+                        permission_effect,
+                        source,
+                        reason,
+                        call_id,
+                    ),
+                )
+            conn.commit()
+        event_type = "tool.call.completed" if status == "completed" else "tool.call.failed"
+        self._append_event(
+            session_id,
+            event_type,
+            {
+                "tool_call_id": call_id,
+                "tool_name": name,
+                "status": status,
+                **permission_event,
+            },
+            run_id,
+        )
+
     def _sync_tool_calls(
         self,
         session_id: str,
@@ -1556,14 +1830,9 @@ class AgentRunner:
                             content = json.dumps(content, ensure_ascii=False)
                         tool_status = str(getattr(tool_message, "status", "success"))
                         status = "completed" if tool_status != "error" else "failed"
-                        source_name = self._run_tool_sources.get((session_id, run_id), {}).get(name)
-                        result = {
-                            "content": content,
-                            "status": tool_status,
-                            "render": self._tool_result_render(
-                                name, args, content, tool_status, source_name
-                            ),
-                        }
+                        result = self._build_tool_result(
+                            session_id, run_id, name, args, content, tool_status
+                        )
                     elif call_id == pending_tool_call_id:
                         status = "awaiting_approval"
                     else:

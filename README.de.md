@@ -40,6 +40,7 @@
 | Mehrere Aufgaben/Sitzungen | Mehrere Sitzungen desselben Agents, parallele Sitzungen, streng serielle Runs innerhalb einer Sitzung, steer/queue während der Ausführung, Checkpoint-Wiederherstellung nach Abbruch |
 | Geplante Aufgaben | Fünfteiliges Cron + Zeitzone + Haupt-Agent/Hauptsitzung + Prompt; Hinweise auf verpasste Aufgaben, skip/queue bei Überlappung, begrenzte Wiederholungen und Pause nach Fehlern |
 | Desktop-Browser-Automatisierung | Integrierter Chromium BrowserHost (nutzt nach dem Packaging die mitgelieferte Electron-App) oder Chrome-MV3-Erweiterungsbrücke; Tabs/Snapshots/Suchen/Warten/Auswerten/Konsole/Netzwerk/Upload & Download/Performance-Trace |
+| Echte Timeline & Browser | Tool-Aufrufe werden während der Ausführung live angezeigt; der Kompaktmodus faltet aufeinanderfolgende Tool-Aufrufe in eine erweiterbare Zusammenfassungszeile; `browser_open()` öffnet ohne Argumente direkt das integrierte Browserfenster und akzeptiert auch URL oder Arbeitsbereichsdatei; die Desktop-App aktualisiert ihre aktive Browser-Bridge automatisch, ohne Ports oder Tokens zu sondieren |
 | Büro- und Forschungsaufgaben | Integrierte `office`- und `research`-Templates sowie erweiterbare Skills/benutzerdefinierte Tools |
 | Entwicklung für mehrere Clients | Ein gemeinsamer Runtime-HTTP-REST-+-SSE-Vertrag für Web, Electron, CLI, responsive Mobile-Web/PWA und VSCode-WebView-Thin-Clients |
 

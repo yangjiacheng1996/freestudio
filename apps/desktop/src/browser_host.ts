@@ -1,5 +1,6 @@
 import http from "node:http";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { BrowserWindow, ipcMain, WebContentsView, type WebContents } from "electron";
 
@@ -325,9 +326,16 @@ export class BrowserHost {
     return tab;
   }
 
-  private async loadBrowserUrl(webContents: WebContents, url: string): Promise<string> {
-    const normalized = normalizeBrowserUrl(url);
+  private async loadBrowserUrl(
+    webContents: WebContents,
+    url: string,
+    options: { allowFile?: boolean } = {},
+  ): Promise<string> {
+    const normalized = options.allowFile ? url : normalizeBrowserUrl(url);
     const parsed = new URL(normalized);
+    if (options.allowFile && parsed.protocol !== "file:") {
+      throw new Error("only workspace file URLs are allowed");
+    }
     let timeout: ReturnType<typeof setTimeout> | undefined;
     let cleanup = (): void => {};
     const finished = new Promise<void>((resolve, reject) => {
@@ -508,8 +516,26 @@ export class BrowserHost {
         this.ensure(sessionId);
         return { sessionId };
       case "open": {
-        const url = this.stringParam(params, "url");
+        const url = typeof params["url"] === "string" && params["url"].trim()
+          ? params["url"].trim()
+          : null;
+        const filePath =
+          typeof params["path"] === "string" && params["path"].trim()
+            ? params["path"].trim()
+            : null;
+        if (url && filePath) {
+          throw new Error("open takes url or path, not both");
+        }
         const existing = session.activeTabId ? session.tabs.get(session.activeTabId) : undefined;
+        if (!url && !filePath) {
+          const tab = existing ?? this.createTab(session, sessionId, "about:blank", true);
+          if (!existing) {
+            tab.url = "about:blank";
+          }
+          session.window.show();
+          session.window.focus();
+          return { tabId: tab.tabId, url: tab.url, title: tab.title };
+        }
         const reuseBlank =
           existing &&
           existing.url === "about:blank" &&
@@ -521,12 +547,21 @@ export class BrowserHost {
         } else {
           tab = this.createTab(session, sessionId, "about:blank", true);
         }
-        const loadedUrl = await this.loadBrowserUrl(tab.view.webContents, url);
-        tab.url = loadedUrl;
-        tab.title = tab.view.webContents.getTitle();
+        if (url) {
+          const loadedUrl = await this.loadBrowserUrl(tab.view.webContents, url);
+          tab.url = loadedUrl;
+          tab.title = tab.view.webContents.getTitle();
+        } else {
+          const fileUrl = pathToFileURL(filePath as string).toString();
+          const loadedUrl = await this.loadBrowserUrl(tab.view.webContents, fileUrl, {
+            allowFile: true,
+          });
+          tab.url = loadedUrl;
+          tab.title = tab.view.webContents.getTitle();
+        }
         session.window.show();
         session.window.focus();
-        return { tabId: tab.tabId, url: loadedUrl, title: tab.title };
+        return { tabId: tab.tabId, url: tab.url, title: tab.title };
       }
       case "navigate": {
         const url = this.stringParam(params, "url");

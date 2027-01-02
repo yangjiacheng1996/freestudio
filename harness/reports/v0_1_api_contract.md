@@ -114,7 +114,8 @@
 | GET/POST | `/agents/{id}/sessions` | 列表/创建会话（仅返回顶层用户会话；Sub Agent 子会话通过 `/sessions/{id}/children` 获取） |
 | GET/DELETE | `/sessions/{id}` | 会话详情/删除（删除父会话会级联删除其 Sub Agent 子会话）；详情含 `parent_session_id`、`subagent_type`、`parent_tool_call_id`、`model_pk` |
 | GET | `/sessions/{id}/children` | 直接 Sub Agent 子会话列表：父会话 ID、`subagent_type`、标题、状态、`summary`（最近助手结果）、`last_run_status`、`last_run_error` |
-| POST | `/sessions/{id}/browser/ensure` | 自动启动当前会话的 Electron Chromium 宿主，在同一个原生窗口内显示地址栏和页面视图，或返回已连接扩展状态；不需要用户手动配对 |
+| PUT | `/browser/bridge` | 桌面主进程注册/刷新当前 loopback BrowserHost 地址与一次性 token（仅允许 `http://127.0.0.1:<port>`）；runtime 每次启动或复用旧运行时都会更新，避免沿用已退出桌面进程的旧端口/旧 token；响应不回传 token |
+| POST | `/sessions/{id}/browser/ensure` | 自动启动当前会话的 Electron Chromium 宿主，在同一个原生窗口内显示地址栏和页面视图，或返回已连接扩展状态；优先使用桌面已注册 bridge，失效时回退到 `--freestudio-browser-host` helper；不需要用户手动配对 |
 | GET | `/sessions/{id}/browser/pairing` | 可选扩展模式：返回当前会话独立浏览器实例的一次性配对码、Bridge URL、`sessionId` 和 `browserInstanceId`；不返回 token |
 | GET | `/sessions/{id}/event-cursor` | 返回该会话当前最新事件游标 `{cursor}`，供前端切换会话后从游标之后订阅 SSE，避免重放历史流式事件 |
 | GET | `/sessions/{id}/messages` | 历史消息（含引用与工具结果渲染数据；Sub Agent 回报以 `role="subagent_result"` 存储，`content` 含 `text`、`child_session_id`、`agent`、`description`、`state`、`model_text`） |

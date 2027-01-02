@@ -40,6 +40,7 @@
 | 다중 작업/다중 세션 협업 | 동일 Agent의 다중 세션, 서로 다른 세션의 병렬 실행, 세션 내 Run 엄격 직렬화, 실행 중 steer/queue, 취소 후 checkpoint 복원 |
 | 정기 작업 | 5필드 cron + 시간대 + 메인 Agent/메인 세션 + Prompt; 놓친 작업 안내, 겹침 skip/queue, 제한된 재시도, 실패 시 일시 정지 지원 |
 | 데스크톱 브라우저 자동화 | 내장 Chromium BrowserHost(패키징 후 앱 자체 Electron 재사용) 또는 Chrome MV3 확장 브리지; 탭/스냅샷/찾기/대기/평가/콘솔/네트워크/업로드·다운로드/성능 trace |
+| 실시간 타임라인과 브라우저 | 도구 호출이 실행 중 실시간으로 표시됩니다. 컴팩트 모드는 연속된 도구 호출을 펼칠 수 있는 한 줄 요약으로 접고, `browser_open()`은 인자 없이 내장 브라우저 창을 열거나 URL/작업 영역 파일을 열 수 있습니다. 데스크톱은 브라우저 bridge를 자동 갱신하므로 포트나 token을 탐색할 필요가 없습니다 |
 | 사무 및 연구 작업 | 내장 `office`, `research` 템플릿과 확장 가능한 Skills/사용자 정의 도구 |
 | 다중 클라이언트 진화 | 동일한 runtime HTTP REST + SSE 계약으로 Web, Electron, CLI, 모바일 반응형 Web/PWA, VSCode WebView 씬 클라이언트 지원 |
 

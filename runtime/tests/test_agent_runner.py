@@ -923,6 +923,8 @@ def test_code_agent_prompt_with_tool_and_agents_md(tmp_path: Path) -> None:
         first_call_messages = fake_model.calls[0]["messages"]
         joined = "\n".join(str(getattr(m, "content", "")) for m in first_call_messages)
         assert "Always answer concisely." in joined
+        assert "browser_open()" in joined
+        assert "Never probe runtime ports" in joined
         bound_tools = {
             schema["function"]["name"] for schema in fake_model.calls[0]["kwargs"].get("tools", [])
         }

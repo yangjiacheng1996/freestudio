@@ -40,6 +40,7 @@
 | 多任务/多会话协作 | 同一 Agent 多会话、不同会话并行、会话内 Run 严格串行、运行中 steer/queue、取消后 checkpoint 恢复 |
 | 定时任务 | 五段式 cron + 时区 + 主 Agent/主会话 + Prompt；支持错过任务提示、重叠 skip/queue、有限重试和失败暂停 |
 | 桌面浏览器自动化 | 内置 Chromium BrowserHost（打包后复用应用自带 Electron）或 Chrome MV3 扩展桥接；标签页/快照/查找/等待/求值/控制台/网络/上传下载/性能 trace |
+| 实时时间轴与浏览器 | 工具调用在执行过程中实时显示；紧凑模式将连续工具调用折叠为一行可展开摘要；`browser_open()` 无参数可直接打开内置浏览器窗口，也可传入 URL 或工作区文件，桌面端自动刷新当前浏览器 bridge，无需模型探测端口或 token |
 | 办公与科研任务 | 内置 `office`、`research` 模板与可扩展 Skills/自定义工具 |
 | 多端演进 | 同一 runtime HTTP REST + SSE 契约面向 Web、Electron、CLI、移动端响应式 Web/PWA 与 VSCode WebView 瘦客户端 |
 

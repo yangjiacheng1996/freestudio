@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -18,7 +19,12 @@ from freechain.tools import ToolException
 from . import LOCKED_FREECHAIN_VERSION, __version__
 from .agent_io import AgentIOService
 from .agents import AgentService
-from .browser import BrowserBridgeError, BrowserExtensionService
+from .browser import (
+    BrowserBridgeConfig,
+    BrowserBridgeConnectionError,
+    BrowserBridgeError,
+    BrowserExtensionService,
+)
 from .cleanup import CleanupManager
 from .clipboard import LocalClipboard
 from .config import (
@@ -50,6 +56,8 @@ from .schemas import (
     AgentOut,
     AgentToolsOut,
     AgentUpdate,
+    BrowserBridgeOut,
+    BrowserBridgeUpdate,
     BrowserEnsureOut,
     BrowserPairIn,
     BrowserPairingOut,
@@ -258,6 +266,7 @@ def create_app(
         bridge_host = "127.0.0.1"
     bridge_url = browser_bridge_url or f"http://{bridge_host}:{runtime_port or 20001}"
     browser_extensions = BrowserExtensionService(bridge_url)
+    browser_bridge_config = BrowserBridgeConfig()
     electron_host = ElectronBrowserHost(paths.tmp, config_home=home_dir)
     web_settings = WebSettingsService(paths, cipher)
     worktrees = WorktreeService(paths, db, agents)
@@ -269,6 +278,7 @@ def create_app(
         providers,
         browser_extensions=browser_extensions,
         electron_host=electron_host,
+        browser_bridge_config=browser_bridge_config,
         web_settings=web_settings,
         worktrees=worktrees,
     )
@@ -361,6 +371,7 @@ def create_app(
     app.state.agent_io = agent_io
     app.state.runner = runner
     app.state.browser_extensions = browser_extensions
+    app.state.browser_bridge_config = browser_bridge_config
     app.state.electron_host = electron_host
     app.state.web_settings = web_settings
     app.state.worktrees = worktrees
@@ -1303,6 +1314,21 @@ def create_app(
     def get_session(session_id: str, agent_service: AgentServiceDep) -> SessionOut:
         return agent_service.get_session(session_id)
 
+    @app.put(
+        "/api/v1/browser/bridge",
+        response_model=BrowserBridgeOut,
+        dependencies=[Depends(_require_auth)],
+    )
+    def register_browser_bridge(
+        payload: BrowserBridgeUpdate,
+        request: Request,
+    ) -> dict[str, str]:
+        config: BrowserBridgeConfig = request.app.state.browser_bridge_config
+        config.update(payload.url, payload.token)
+        logger = logging.getLogger("freestudio.runtime.app")
+        logger.info("desktop browser bridge registered on %s", payload.url)
+        return {"url": payload.url, "status": "ok"}
+
     @app.post(
         "/api/v1/sessions/{session_id}/browser/ensure",
         response_model=BrowserEnsureOut,
@@ -1318,9 +1344,23 @@ def create_app(
         paired = extensions.is_paired(session_id)
         if not paired:
             host: ElectronBrowserHost = request.app.state.electron_host
+            bridge: BrowserBridgeConfig = request.app.state.browser_bridge_config
             try:
-                host.ensure_started()
-                host.call("ensure", {}, session_id=session_id)
+                if bridge.configured():
+                    try:
+                        bridge.call("ensure", {}, session_id=session_id)
+                    except BrowserBridgeConnectionError as bridge_exc:
+                        try:
+                            host.ensure_started()
+                            host.call("ensure", {}, session_id=session_id)
+                        except ToolException as host_exc:
+                            raise ToolException(
+                                f"浏览器桥接不可用（{bridge_exc}），"
+                                f"且 Electron 浏览器宿主启动失败：{host_exc}"
+                            ) from host_exc
+                else:
+                    host.ensure_started()
+                    host.call("ensure", {}, session_id=session_id)
             except ToolException as exc:
                 raise ApiError(
                     code="browser.host_unavailable",

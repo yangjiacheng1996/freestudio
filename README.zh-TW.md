@@ -40,6 +40,7 @@
 | 多任務/多工作階段協作 | 同一 Agent 多工作階段、不同工作階段並行、工作階段內 Run 嚴格串行、執行中 steer/queue、取消後 checkpoint 復原 |
 | 排程任務 | 五段式 cron + 時區 + 主 Agent/主工作階段 + Prompt；支援錯過任務提示、重疊 skip/queue、有限重試與失敗暫停 |
 | 桌面瀏覽器自動化 | 內建 Chromium BrowserHost（打包後重用應用程式自帶 Electron）或 Chrome MV3 擴充功能橋接；分頁/快照/尋找/等待/求值/主控台/網路/上傳下載/效能 trace |
+| 即時時間軸與瀏覽器 | 工具呼叫在執行過程中即時顯示；緊湊模式將連續工具呼叫折疊為一行可展開摘要；`browser_open()` 無參數可直接開啟內建瀏覽器視窗，也可傳入 URL 或工作區檔案，桌面端自動重新整理目前瀏覽器 bridge，無須模型探測連接埠或 token |
 | 辦公與研究任務 | 內建 `office`、`research` 模板與可擴充 Skills/自訂工具 |
 | 多端演進 | 同一 runtime HTTP REST + SSE 契約面向 Web、Electron、CLI、行動端響應式 Web/PWA 與 VSCode WebView 瘦用戶端 |
 

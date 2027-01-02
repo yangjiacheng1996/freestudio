@@ -40,6 +40,7 @@
 | Samenwerking bij meerdere taken/sessies | Meerdere sessies per Agent, verschillende sessies parallel, Run binnen een sessie strikt serieel, steer/queue tijdens uitvoering, checkpoint-herstel na annuleren |
 | Geplande taken | Vijfdelige cron + tijdzone + hoofd-Agent/hoofdsessie + Prompt; ondersteuning voor herinnering aan gemiste taken, skip/queue bij overlap, beperkte herhaling en pauze bij fouten |
 | Desktop-browserautomatisering | Ingebouwde Chromium BrowserHost (gebruikt na packaging de eigen Electron van de app) of Chrome MV3-extensiebrug; tabbladen/snapshots/zoeken/wachten/evalueren/console/netwerk/upload/download/prestatie-trace |
+| Live tijdlijn en browser | Toolaanroepen worden tijdens uitvoering live getoond; de compacte modus vouwt opeenvolgende toolaanroepen samen tot één uitklapbare samenvattingsregel; `browser_open()` zonder argumenten opent direct het ingebouwde browservenster en accepteert ook een URL of werkruimtebestand; de desktop-app vernieuwt de actieve browserbridge automatisch zonder poorten of tokens te peilen |
 | Kantoor- en onderzoekstaken | Ingebouwde `office`-, `research`-sjablonen en uitbreidbare Skills/aangepaste tools |
 | Evolutie naar meerdere clients | Hetzelfde runtime HTTP REST + SSE-contract voor Web, Electron, CLI, mobiele responsieve Web/PWA en VSCode WebView-dunne client |
 

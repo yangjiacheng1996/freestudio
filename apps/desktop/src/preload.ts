@@ -11,8 +11,8 @@ const api = Object.freeze({
   platform: process.platform,
   getConnection: (): Promise<RuntimeConnection> =>
     ipcRenderer.invoke("freestudio:get-connection") as Promise<RuntimeConnection>,
-  openBrowser: (): Promise<boolean> =>
-    ipcRenderer.invoke("freestudio:open-browser") as Promise<boolean>,
+  openBrowser: (sessionId?: string): Promise<boolean> =>
+    ipcRenderer.invoke("freestudio:open-browser", sessionId) as Promise<boolean>,
   selectDirectory: (): Promise<string | null> =>
     ipcRenderer.invoke("freestudio:select-directory") as Promise<string | null>,
   openDirectory: (target: string): Promise<boolean> =>

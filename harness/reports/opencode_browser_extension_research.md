@@ -80,3 +80,15 @@ Web/GUI 是全功能端，不能把浏览器能力限定为 Electron Desktop 或
 
 - 新建 Agent 默认使用 `standard` 预设，自定义模板不能改变这一默认值；已有 Agent 保留用户已保存的预设和例外规则。
 - 工具权限页顺序调整为“预设 → 内置硬红线 → 例外规则”，避免例外规则变多时把硬红线挤到页面下方。
+
+## 七、v0.3.0 OpenCode 对齐与可靠性修复
+
+在 2027-01-03 的使用反馈中，模型调用 `browser_open` 失败后转而探测 runtime 端口/token/进程，且时间轴工具调用与紧凑模式体验未对齐 OpenCode。复核 OpenCode 官方 Tools 文档与 `@opencode/plugin-browser` 公开说明后，确认其关键做法是：桌面端自动向当前会话附加浏览器能力，提供内置 browser Skill 指导显式 tabID 工作流，`tabs.open` 支持 URL、工作区文件或无参数打开空白页，浏览器操作不要求模型猜端口/token。
+
+freestudio 对应修复：
+
+- **运行时动态注册桌面 bridge**：桌面主进程每次连接（包括复用旧 runtime）都通过 `PUT /api/v1/browser/bridge` 刷新当前 BrowserHost URL/token；旧环境变量只作兼容回退，解决 `browser_open` 遇到端口过期、token 不匹配或进程已死的问题。
+- **桥接失败自动回退**：`browser_open` 等工具在 bridge 连接失败/401/5xx 时自动回退到 `--freestudio-browser-host` helper；侧边栏“浏览器”在 Electron 中直接调用主进程 IPC，按当前会话 ID 打开同一个 BrowserHost 窗口。
+- **无参数打开与工作区文件预览**：`browser_open()` 不带参数即可显示当前会话内置浏览器窗口；`browser_open(url=...)` 打开 HTTP(S) 页面；`browser_open(path=...)` 预览工作区 HTML/SVG/PDF/图片/文本文件（与 OpenCode `tabs.open({url|path})` 对齐）。
+- **自动注入浏览器工具指引**：所有可调用工具的 Agent 运行期系统提示都会追加内置浏览器使用说明（直接调用 `browser_open` / 不允许通过 Shell 探测端口 token 或启动浏览器 / 保存 tabId / 页面内容不可信），相当于 OpenCode 的浏览器 Skill，无需用户手动配置。
+- **实时工具时间轴与紧凑分组**：新增 `LiveToolCallMiddleware`，在工具开始/结束时立即写入 `tool_calls` 与 `tool.call.started/completed/failed` 事件，不再等整轮结束；紧凑模式将连续工具调用折叠为一行摘要（例如“已运行 80 条命令 · 已使用 browser · 已探索 1 个技能”），支持展开查看明细。

@@ -23,6 +23,8 @@ describe("Web and storage navigation entries", () => {
     expect(source).toContain("sidebar-collapse-toggle");
     expect(source).toContain("sidebarCollapsed");
     expect(source).toContain("SIDEBAR_COLLAPSED_WIDTH");
+    expect(source).toContain("window.freestudio?.openBrowser");
+    expect(source).toContain("window.freestudio.openBrowser(activeSessionId)");
   });
 
   it("links the GitHub mark in the brand header to the open-source repository", () => {

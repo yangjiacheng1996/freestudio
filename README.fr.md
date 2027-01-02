@@ -40,6 +40,7 @@
 | Collaboration multitâche/multisession | Plusieurs sessions par agent, sessions parallèles, Runs strictement séquentiels dans une session, steer/queue en cours d'exécution, reprise par checkpoint après annulation |
 | Tâches planifiées | Cron à cinq champs + fuseau horaire + agent principal/session principale + Prompt ; rappel des tâches manquées, skip/queue en cas de chevauchement, nouvelles tentatives limitées et mise en pause après échec |
 | Automatisation du navigateur de bureau | Chromium BrowserHost intégré (réutilise l'Electron embarqué après empaquetage) ou pont d'extension Chrome MV3 ; onglets/snapshots/recherche/attente/évaluation/console/réseau/téléversement/téléchargement/trace de performance |
+| Timeline en direct et navigateur | Les appels d’outils s’affichent en direct pendant l’exécution ; le mode compact replie les appels consécutifs en une ligne de résumé dépliable ; `browser_open()` sans argument ouvre directement la fenêtre de navigateur intégrée et accepte aussi une URL ou un fichier de l’espace de travail ; l’application de bureau actualise automatiquement le bridge actif sans sonder les ports ni les tokens |
 | Tâches bureautiques et de recherche | Templates intégrés `office` et `research`, Skills/outils personnalisés extensibles |
 | Évolution multi-clients | Un contrat runtime HTTP REST + SSE unique pour Web, Electron, CLI, Web/PWA responsive mobile et clients légers VSCode WebView |
 
