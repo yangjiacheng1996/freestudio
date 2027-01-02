@@ -69,3 +69,18 @@ def test_electron_host_automatically_starts_calls_and_closes(tmp_path: Path) -> 
     finally:
         host.close()
     assert host._process is None
+
+
+def test_explicit_packaged_electron_binary_and_helper_entry(tmp_path: Path) -> None:
+    binary = tmp_path / "freestudio"
+    binary.write_text("#!/bin/sh\n", encoding="utf-8")
+    binary.chmod(0o755)
+    entry = tmp_path / "resources" / "browser-host" / "browser_host_main.js"
+    entry.parent.mkdir(parents=True)
+    entry.write_text("console.log('helper')\n", encoding="utf-8")
+    host = ElectronBrowserHost(
+        tmp_path / "tmp",
+        electron_bin=str(binary),
+        entry=str(entry),
+    )
+    assert host._command() == (str(binary), str(entry))

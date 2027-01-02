@@ -66,8 +66,8 @@ function activateScheduleNotifications(connection: RuntimeConnection): void {
 
 Menu.setApplicationMenu(null);
 
+const BROWSER_HOST_FLAG = "--freestudio-browser-host";
 const browserHost = new BrowserHost();
-browserHost.registerControllerIpc();
 
 function projectRoot(): string {
   return path.resolve(__dirname, "../../..");
@@ -178,6 +178,13 @@ async function tryExistingConnection(): Promise<RuntimeConnection | null> {
   }
 }
 
+function browserHostEntry(): string {
+  if (app.isPackaged) {
+    return BROWSER_HOST_FLAG;
+  }
+  return path.join(__dirname, "browser_host_main.js");
+}
+
 function startRuntimeProcess(): void {
   if (runtimeProcess && runtimeProcess.exitCode === null) {
     return;
@@ -200,7 +207,7 @@ function startRuntimeProcess(): void {
         ...process.env,
         PYTHONUNBUFFERED: "1",
         FREESTUDIO_ELECTRON_BIN: process.execPath,
-        FREESTUDIO_BROWSER_HOST_ENTRY: path.join(__dirname, "browser_host_main.js"),
+        FREESTUDIO_BROWSER_HOST_ENTRY: browserHostEntry(),
         ...(bridgePort > 0
           ? {
               FREESTUDIO_BRIDGE_URL: `http://127.0.0.1:${bridgePort}`,
@@ -345,89 +352,134 @@ function createWindow(): void {
   void window.loadFile(path.join(__dirname, "web", "index.html"));
 }
 
-void app.whenReady().then(async () => {
-  await startBrowserBridge().catch((error) => {
-    console.error("Failed to start browser bridge", error);
+function runBrowserHostHelper(): void {
+  const token = process.env.FREESTUDIO_BROWSER_HOST_TOKEN || "";
+  const readyPath = process.env.FREESTUDIO_BROWSER_HOST_READY || "";
+  if (!token) {
+    throw new Error("FREESTUDIO_BROWSER_HOST_TOKEN is required");
+  }
+  browserHost.registerControllerIpc();
+  const server = createBrowserHostServer(browserHost, token);
+  void app
+    .whenReady()
+    .then(async () => {
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(0, "127.0.0.1", () => resolve());
+      });
+      if (readyPath) {
+        const address = server.address();
+        if (address && typeof address === "object") {
+          fs.writeFileSync(readyPath, JSON.stringify({ port: address.port }), "utf8");
+        }
+      }
+    })
+    .catch((error) => {
+      console.error("Failed to start Electron browser host", error);
+      app.quit();
+    });
+  app.on("before-quit", () => {
+    browserHost.close();
+    server.close();
   });
-  void ensureRuntimeConnection()
-    .then(activateScheduleNotifications)
-    .catch(() => console.error("Failed to start schedule notifications"));
-  ipcMain.handle("freestudio:get-connection", async () => {
-    const connection = await ensureRuntimeConnection();
-    activateScheduleNotifications(connection);
-    return connection;
-  });
-  ipcMain.handle("freestudio:open-browser", () => {
-    browserHost.ensure("default");
-    return true;
-  });
-  ipcMain.handle("freestudio:write-clipboard", (_event, text: unknown) => {
-    if (typeof text !== "string") {
-      return false;
+  app.on("window-all-closed", () => {
+    if (process.platform !== "darwin") {
+      app.quit();
     }
-    clipboard.writeText(text);
-    return true;
   });
-  ipcMain.handle("freestudio:select-directory", async () => {
-    const parent = BrowserWindow.getFocusedWindow();
-    const options: OpenDialogOptions = {
-      title: "选择工作区目录",
-      properties: ["openDirectory", "createDirectory"],
-    };
-    const result = parent
-      ? await dialog.showOpenDialog(parent, options)
-      : await dialog.showOpenDialog(options);
-    if (result.canceled || result.filePaths.length === 0) {
-      return null;
-    }
-    return result.filePaths[0] ?? null;
-  });
-  ipcMain.handle("freestudio:open-directory", async (_event, target: unknown) => {
-    if (typeof target !== "string" || !target.trim()) {
-      return false;
-    }
-    const directory = path.resolve(target);
-    try {
-      const stat = await fs.promises.stat(directory);
-      if (!stat.isDirectory()) {
+  process.on("SIGTERM", () => app.quit());
+}
+
+if (process.argv.includes(BROWSER_HOST_FLAG)) {
+  // Packaged Electron executables ignore a JS entry argument, so the main
+  // process doubles as the browser-host helper when launched with this flag.
+  runBrowserHostHelper();
+} else {
+  browserHost.registerControllerIpc();
+  void app.whenReady().then(async () => {
+    await startBrowserBridge().catch((error) => {
+      console.error("Failed to start browser bridge", error);
+    });
+    void ensureRuntimeConnection()
+      .then(activateScheduleNotifications)
+      .catch(() => console.error("Failed to start schedule notifications"));
+    ipcMain.handle("freestudio:get-connection", async () => {
+      const connection = await ensureRuntimeConnection();
+      activateScheduleNotifications(connection);
+      return connection;
+    });
+    ipcMain.handle("freestudio:open-browser", () => {
+      browserHost.ensure("default");
+      return true;
+    });
+    ipcMain.handle("freestudio:write-clipboard", (_event, text: unknown) => {
+      if (typeof text !== "string") {
         return false;
       }
-      return (await shell.openPath(directory)) === "";
-    } catch {
-      return false;
+      clipboard.writeText(text);
+      return true;
+    });
+    ipcMain.handle("freestudio:select-directory", async () => {
+      const parent = BrowserWindow.getFocusedWindow();
+      const options: OpenDialogOptions = {
+        title: "选择工作区目录",
+        properties: ["openDirectory", "createDirectory"],
+      };
+      const result = parent
+        ? await dialog.showOpenDialog(parent, options)
+        : await dialog.showOpenDialog(options);
+      if (result.canceled || result.filePaths.length === 0) {
+        return null;
+      }
+      return result.filePaths[0] ?? null;
+    });
+    ipcMain.handle("freestudio:open-directory", async (_event, target: unknown) => {
+      if (typeof target !== "string" || !target.trim()) {
+        return false;
+      }
+      const directory = path.resolve(target);
+      try {
+        const stat = await fs.promises.stat(directory);
+        if (!stat.isDirectory()) {
+          return false;
+        }
+        return (await shell.openPath(directory)) === "";
+      } catch {
+        return false;
+      }
+    });
+    createWindow();
+
+    app.on("activate", () => {
+      if (BrowserWindow.getAllWindows().length === 0) {
+        createWindow();
+      }
+    });
+  });
+
+  app.on("before-quit", () => {
+    notificationConnectionKey = null;
+    scheduleNotifications.stop();
+    browserHost.close();
+    bridgeServer?.close();
+    const childToStop = runtimeProcess;
+    if (childToStop && childToStop.exitCode === null) {
+      if (process.platform === "win32" && childToStop.pid) {
+        // The runtime supervisor owns a child process. taskkill /T prevents an
+        // orphaned runtime child when the Electron parent is forcibly terminated.
+        const killer = spawn("taskkill", ["/pid", String(childToStop.pid), "/T", "/F"], {
+          stdio: "ignore",
+        });
+        killer.on("error", () => childToStop.kill());
+      } else {
+        childToStop.kill();
+      }
     }
   });
-  createWindow();
 
-  app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      createWindow();
+  app.on("window-all-closed", () => {
+    if (process.platform !== "darwin") {
+      app.quit();
     }
   });
-});
-
-app.on("before-quit", () => {
-  notificationConnectionKey = null;
-  scheduleNotifications.stop();
-  browserHost.close();
-  bridgeServer?.close();
-  const childToStop = runtimeProcess;
-  if (childToStop && childToStop.exitCode === null) {
-    if (process.platform === "win32" && childToStop.pid) {
-      // The runtime supervisor owns a child process. taskkill /T prevents an
-      // orphaned runtime child when the Electron parent is forcibly terminated.
-      const killer = spawn("taskkill", ["/pid", String(childToStop.pid), "/T", "/F"], {
-        stdio: "ignore",
-      });
-      killer.on("error", () => childToStop.kill());
-    } else {
-      childToStop.kill();
-    }
-  }
-});
-
-app.on("window-all-closed", () => {
-  if (process.platform !== "darwin") {
-    app.quit();
-  }
-});
+}

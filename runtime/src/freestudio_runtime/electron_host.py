@@ -51,9 +51,13 @@ class ElectronBrowserHost:
         self._project_root = Path(__file__).resolve().parents[3]
 
     def _command(self) -> tuple[str, str]:
-        entry = Path(self.entry).expanduser() if self.entry else None
-        if entry is None:
-            entry = self._project_root / "apps/desktop/dist/browser_host_main.js"
+        raw_entry = str(self.entry).strip() if self.entry else ""
+        entry_flag = raw_entry if raw_entry.startswith("--") else None
+        entry: Path | str | None = None
+        if entry_flag is None:
+            entry = Path(raw_entry).expanduser() if raw_entry else None
+            if entry is None:
+                entry = self._project_root / "apps/desktop/dist/browser_host_main.js"
         if self.electron_bin:
             binary = Path(self.electron_bin).expanduser()
         else:
@@ -78,7 +82,8 @@ class ElectronBrowserHost:
             if binary is None:
                 discovered = shutil.which("electron")
                 binary = Path(discovered) if discovered else None
-        if binary is None or not binary.exists() or not entry.exists():
+        entry_ok = True if entry_flag is not None else bool(entry and Path(entry).exists())
+        if binary is None or not binary.exists() or not entry_ok:
             raise ToolException(
                 "未找到 Electron 浏览器宿主；请先构建 Desktop 或配置 FREESTUDIO_ELECTRON_BIN"
             )
@@ -91,7 +96,7 @@ class ElectronBrowserHost:
         names = ("electron.exe",) if os.name == "nt" else ("electron",)
         if dist is not None and not any((dist / name).exists() for name in names):
             raise ToolException("Electron 二进制未安装；请完成现有 electron 依赖安装后重试")
-        return str(binary), str(entry)
+        return str(binary), str(entry_flag if entry_flag is not None else entry)
 
     def _stop_locked(self) -> None:
         process = self._process
