@@ -20,4 +20,13 @@ describe("Web and storage navigation entries", () => {
     expect(source).toContain("sidebarCollapsed");
     expect(source).toContain("SIDEBAR_COLLAPSED_WIDTH");
   });
+
+  it("links the GitHub mark in the brand header to the open-source repository", () => {
+    const source = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
+    expect(source).toContain('href="https://github.com/yangjiacheng1996/freestudio"');
+    expect(source).toContain('target="_blank"');
+    expect(source).toContain('rel="noopener noreferrer"');
+    expect(source).toContain("github-link");
+    expect(source).toContain('aria-label="打开 freestudio GitHub 开源仓库"');
+  });
 });
